@@ -18,7 +18,7 @@ import photo_vault_ui as pvu  # noqa: E402
 
 class TestPhotoVaultUI(unittest.TestCase):
     def test_routes_strict_search_face_assign_map_pin_thumbs_and_security(self) -> None:
-        _, pai, _ = pvu._load_photo_modules()
+        _, pai, _, _ = pvu._load_photo_modules()
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             (root / "2024" / "2024-07").mkdir(parents=True)
@@ -70,15 +70,16 @@ class TestPhotoVaultUI(unittest.TestCase):
                 self.assertEqual(r_bad.status_code, 404, f"Expected 404 for {forbidden}")
                 r_bad.close()
 
-            # Valid photo thumbnail MUST succeed AND write disk cache under .thumbs/120/
-            for allowed in (
-                "/api/photo-vault/media/2024/2024-07/receipt.jpg?w=120",
-                "/api/photo-vault/media/.face_crops/1.jpg",
-            ):
-                r_ok = cli.get(allowed)
-                self.assertEqual(r_ok.status_code, 200, f"Expected 200 for {allowed}")
-                r_ok.close()
-            self.assertTrue(any((root / ".thumbs" / "120").rglob("*.jpg")))
+            # Valid photo thumbnail MUST succeed as immutable WebP AND write disk cache under .thumbs/webp/360/
+            r_t = cli.get("/api/photo-vault/media/2024/2024-07/receipt.jpg?w=360")
+            self.assertEqual(r_t.status_code, 200)
+            self.assertEqual(r_t.mimetype, "image/webp")
+            self.assertIn("immutable", r_t.headers.get("Cache-Control", ""))
+            r_t.close()
+            r_fc = cli.get("/api/photo-vault/media/.face_crops/1.jpg")
+            self.assertEqual(r_fc.status_code, 200)
+            r_fc.close()
+            self.assertTrue(any((root / ".thumbs" / "webp" / "360").rglob("*.webp")))
 
             # Malformed numeric inputs must safely clamp (never HTTP 500)
             r_mal = cli.post("/api/photo-vault/search", json={"min_visual": "not-a-num", "limit": "bad", "offset": -10})

@@ -57,9 +57,10 @@ def _load_photo_modules():
         sys.path.insert(0, sdir)
     import photo_ai_index as pai  # type: ignore
     import photo_places as ppl  # type: ignore
+    import photo_thumbs as pth  # type: ignore
     import sync_photo_archive as spa  # type: ignore
 
-    return spa, pai, ppl
+    return spa, pai, ppl, pth
 
 
 def _load_gemini_key(secrets_path: Path = DEFAULT_SECRETS_PATH) -> str:
@@ -1012,7 +1013,7 @@ footer.rev{text-align:center;font-size:11px;color:#627086;padding:18px 8px 24px}
   </section>
 </main>
 
-<footer class="rev">Photo Vault Rev v3.1 — 2026-12-22 · Local Strict AI Search, Photo Map &amp; Friendly Places</footer>
+<footer class="rev">Photo Vault Rev v3.2 — 2026-12-22 · Local Strict AI Search, Photo Map &amp; Unified WebP Cache</footer>
 
 <!-- CINEMA FULL-BLEED LIGHTBOX -->
 <div id="lb" role="dialog" aria-modal="true" aria-label="Photo viewer">
@@ -1165,7 +1166,8 @@ function fmtCompactCount(n){
   return String(n);
 }
 function thumbWidthForSize(sz){
-  return sz === 's' ? 240 : (sz === 'l' ? 640 : 420);
+  // Unified pre-warmed w=360 WebP across S/M/Map/Spots (zero cache miss when toggling S<->M or Map); L uses w=640
+  return sz === 'l' ? 640 : 360;
 }
 function initialsOf(name){
   const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
@@ -1714,6 +1716,14 @@ function applyLbTransform(animate=false){
     img.style.transform = `translate3d(${LB_TX.toFixed(1)}px, ${LB_TY.toFixed(1)}px, 0) scale(${LB_SCALE.toFixed(3)})`;
     $('#lbZoomHint').textContent = `${LB_SCALE.toFixed(1)}×`;
     $('#lbZoomHint').classList.add('on');
+    // When zoomed deep (>=2x), seamlessly upgrade preview from 1440px WebP to the untouched original
+    if (LB_SCALE >= 2.0 && img.dataset.fullSrc && img.dataset.upgraded !== '1'){
+      img.dataset.upgraded = '1';
+      const origUrl = img.dataset.fullSrc;
+      const hi = new Image();
+      hi.onload = () => { if ($('#lbImg').dataset.fullSrc === origUrl) $('#lbImg').src = origUrl; };
+      hi.src = origUrl;
+    }
   }
 }
 function resetLbZoom(){ LB_SCALE = 1; LB_TX = 0; LB_TY = 0; applyLbTransform(true); }
@@ -1728,7 +1738,7 @@ function toggleLbPanel(id){
 function preloadNeighbor(idx){
   if (idx >= 0 && idx < LB_ITEMS.length && LB_ITEMS[idx] && LB_ITEMS[idx].rel_path){
     const pre = new Image();
-    pre.src = mediaUrl(LB_ITEMS[idx].rel_path);
+    pre.src = mediaUrl(LB_ITEMS[idx].rel_path, 1440);
   }
 }
 
@@ -1743,7 +1753,10 @@ function openLightboxAt(idx){
   const it = LB_ITEMS[idx];
   const wasClosed = !$('#lb').classList.contains('on');
   resetLbZoom();
-  $('#lbImg').src = mediaUrl(it.rel_path);
+  const lbImg = $('#lbImg');
+  lbImg.dataset.fullSrc = mediaUrl(it.rel_path);
+  lbImg.dataset.upgraded = '0';
+  lbImg.src = mediaUrl(it.rel_path, 1440);
   preloadNeighbor(idx + 1);
   preloadNeighbor(idx - 1);
 
@@ -2010,7 +2023,7 @@ async function runSimilar(sha, srcItem){
   pushCurrentView({
     type: 'similar',
     label: `Visually Similar · ${srcItem ? (fmtShortDate(srcItem.local_date) + (srcItem.place_name ? ' · ' + srcItem.place_name : '')) : sha.slice(0,8)}`,
-    thumbUrl: srcItem ? mediaUrl(srcItem.rel_path, 120) : '',
+    thumbUrl: srcItem ? mediaUrl(srcItem.rel_path, 360) : '',
   });
   $('#resMeta').textContent = 'Finding visually similar photos…';
   $('#btnOcrHint').style.display = 'none';
@@ -2031,7 +2044,7 @@ async function openBurstStack(gid, srcItem){
   pushCurrentView({
     type: 'burst',
     label: `Burst Stack · ${srcItem ? fmtShortDate(srcItem.local_date) : ''} (${srcItem ? srcItem.burst_size : ''} shots)`,
-    thumbUrl: srcItem ? mediaUrl(srcItem.rel_path, 120) : '',
+    thumbUrl: srcItem ? mediaUrl(srcItem.rel_path, 360) : '',
   });
   $('#resMeta').textContent = 'Loading burst stack…';
   $('#loadMoreWrap').style.display = 'none';
@@ -2339,7 +2352,7 @@ async function loadMapPins(){
         const kids = cluster.getAllChildMarkers();
         const cnt = kids.length;
         const rep = kids[0] && kids[0]._pvPt;
-        const imgHtml = rep ? `<img src="${mediaUrl(rep.rel_path, 160)}" alt="">` : '';
+        const imgHtml = rep ? `<img src="${mediaUrl(rep.rel_path, 360)}" alt="">` : '';
         return L.divIcon({
           html: `<div class="mp-pin mp-cluster">${imgHtml}<span class="mp-cnt">${fmtCompactCount(cnt)}</span></div>`,
           className: 'pv-pin-icon',
@@ -2379,7 +2392,7 @@ async function loadMapPins(){
   const markers = [];
   MAP_PTS.forEach((pt, idx) => {
     const icon = L.divIcon({
-      html: `<div class="mp-pin"><img src="${mediaUrl(pt.rel_path, 160)}" alt=""></div>`,
+      html: `<div class="mp-pin"><img src="${mediaUrl(pt.rel_path, 360)}" alt=""></div>`,
       className: 'pv-pin-icon',
       iconSize: [44, 50],
       iconAnchor: [22, 48],
@@ -2454,7 +2467,7 @@ function renderFrequentSpots(){
     const yrSpan = (y1 && y2) ? (y1 === y2 ? y1 : `${y1}–${y2}`) : '';
     const mapsUrl = `https://www.google.com/maps?q=${encodeURIComponent(sp.lat + ',' + sp.lon)}`;
     const thumbs = (sp.samples || []).map((ph, pidx) =>
-      `<img loading="lazy" src="${mediaUrl(ph.rel_path, 220)}" data-sidx="${sidx}" data-pidx="${pidx}" alt="${esc(ph.orig_name)}" title="${esc(fmtShortDate(ph.local_date))}">`
+      `<img loading="lazy" src="${mediaUrl(ph.rel_path, 360)}" data-sidx="${sidx}" data-pidx="${pidx}" alt="${esc(ph.orig_name)}" title="${esc(fmtShortDate(ph.local_date))}">`
     ).join('');
     return `<div class="spot-card" data-sidx="${sidx}">
       <div class="spot-hdr">
@@ -2686,7 +2699,7 @@ def register_photo_vault_routes(
 ) -> None:
     if prewarm:
         try:
-            _, pai, _ = _load_photo_modules()
+            _, pai, _, _ = _load_photo_modules()
             pai.warm_siglip_text_async(archive_root)
         except Exception:
             pass
@@ -2703,7 +2716,7 @@ def register_photo_vault_routes(
 
     @app.get("/api/photo-vault/summary")
     def api_photo_vault_summary() -> Response:
-        spa, pai, _ = _load_photo_modules()
+        spa, pai, _, _ = _load_photo_modules()
         summ = pai.get_ai_summary(archive_root)
         st = spa.get_archive_status(archive_root)
         summ["unpack_status"] = st.get("unpack_status") or {}
@@ -2712,7 +2725,7 @@ def register_photo_vault_routes(
 
     @app.post("/api/photo-vault/search")
     def api_photo_vault_search() -> Response:
-        _, pai, _ = _load_photo_modules()
+        _, pai, _, _ = _load_photo_modules()
         body = request.get_json(silent=True) or {}
         f = _parse_search_filters(pai, archive_root, body)
         limit = _safe_int(body.get("limit"), 60, 1, 120)
@@ -2762,7 +2775,7 @@ def register_photo_vault_routes(
 
     @app.post("/api/photo-vault/map-points")
     def api_photo_vault_map_points() -> Response:
-        _, pai, _ = _load_photo_modules()
+        _, pai, _, _ = _load_photo_modules()
         body = request.get_json(silent=True) or {}
         f = _parse_search_filters(pai, archive_root, body)
         max_pts = _safe_int(body.get("limit"), 8000, 1, 15000)
@@ -2786,31 +2799,31 @@ def register_photo_vault_routes(
 
     @app.get("/api/photo-vault/burst/<int:burst_group_id>")
     def api_photo_vault_burst(burst_group_id: int) -> Response:
-        _, pai, _ = _load_photo_modules()
+        _, pai, _, _ = _load_photo_modules()
         return jsonify(pai.get_burst_members(archive_root, burst_group_id))
 
     @app.get("/api/photo-vault/similar/<sha256>")
     def api_photo_vault_similar(sha256: str) -> Response:
-        _, pai, _ = _load_photo_modules()
+        _, pai, _, _ = _load_photo_modules()
         limit = min(120, max(1, request.args.get("limit", default=40, type=int)))
         min_sim = max(0.20, min(0.99, request.args.get("min_sim", default=0.55, type=float)))
         return jsonify(pai.find_similar_photos(archive_root, sha256, limit=limit, min_sim=min_sim))
 
     @app.post("/api/photo-vault/photos/<sha256>/people")
     def api_photo_vault_tag_person(sha256: str) -> Response:
-        _, pai, _ = _load_photo_modules()
+        _, pai, _, _ = _load_photo_modules()
         body = request.get_json(silent=True) or {}
         res = pai.tag_photo_person(archive_root, sha256, str(body.get("name") or ""), remove=bool(body.get("remove", False)))
         return jsonify(res), (200 if res.get("ok") else 400)
 
     @app.get("/api/photo-vault/saved-places")
     def api_photo_vault_saved_places_get() -> Response:
-        _, _, ppl = _load_photo_modules()
+        _, _, ppl, _ = _load_photo_modules()
         return jsonify({"places": ppl.load_saved_places(archive_root, seed_default=False)})
 
     @app.get("/api/photo-vault/frequent-spots")
     def api_photo_vault_frequent_spots() -> Response:
-        _, pai, ppl = _load_photo_modules()
+        _, pai, ppl, _ = _load_photo_modules()
         min_p = _safe_int(request.args.get("min_photos"), 10, 2, 500)
         lim = _safe_int(request.args.get("limit"), 30, 1, 60)
         conn = pai.open_ai_db(archive_root)
@@ -2820,7 +2833,7 @@ def register_photo_vault_routes(
 
     @app.post("/api/photo-vault/frequent-spots/dismiss")
     def api_photo_vault_frequent_spots_dismiss() -> Response:
-        _, _, ppl = _load_photo_modules()
+        _, _, ppl, _ = _load_photo_modules()
         body = request.get_json(silent=True) or {}
         try:
             lat = float(body["lat"])
@@ -2833,7 +2846,7 @@ def register_photo_vault_routes(
 
     @app.post("/api/photo-vault/saved-places")
     def api_photo_vault_saved_places_post() -> Response:
-        _, pai, ppl = _load_photo_modules()
+        _, pai, ppl, _ = _load_photo_modules()
         body = request.get_json(silent=True) or {}
         try:
             lat = float(body["lat"])
@@ -2867,7 +2880,7 @@ def register_photo_vault_routes(
 
     @app.delete("/api/photo-vault/saved-places/<place_id>")
     def api_photo_vault_saved_places_del(place_id: str) -> Response:
-        _, pai, ppl = _load_photo_modules()
+        _, pai, ppl, _ = _load_photo_modules()
         res = ppl.delete_saved_place(archive_root, place_id)
         pai.index_places_and_kinds(archive_root, recover_gps=False, allow_network=False, force_retag=True, progress_cb=None)
         return jsonify(res)
@@ -2878,7 +2891,7 @@ def register_photo_vault_routes(
         from PIL import Image, ImageOps
 
         t0 = _time.perf_counter()
-        _, pai, _ = _load_photo_modules()
+        _, pai, _, _ = _load_photo_modules()
         body = request.get_json(silent=True) or {}
         question = str(body.get("question") or "").strip()
         shas_in = body.get("shas") or []
@@ -2966,7 +2979,7 @@ def register_photo_vault_routes(
 
     @app.get("/api/photo-vault/clusters")
     def api_photo_vault_clusters() -> Response:
-        _, pai, _ = _load_photo_modules()
+        _, pai, _, _ = _load_photo_modules()
         conn = pai.open_ai_db(archive_root)
         rows = conn.execute(
             """
@@ -3014,14 +3027,14 @@ def register_photo_vault_routes(
 
     @app.post("/api/photo-vault/clusters/<int:cluster_id>/assign")
     def api_photo_vault_assign(cluster_id: int) -> Response:
-        _, pai, _ = _load_photo_modules()
+        _, pai, _, _ = _load_photo_modules()
         body = request.get_json(silent=True) or {}
         res = pai.assign_cluster_to_person(archive_root, cluster_id, str(body.get("name") or ""))
         return jsonify(res), (200 if res.get("ok") else 400)
 
     @app.post("/api/photo-vault/clusters/<int:cluster_id>/ignore")
     def api_photo_vault_ignore(cluster_id: int) -> Response:
-        _, pai, _ = _load_photo_modules()
+        _, pai, _, _ = _load_photo_modules()
         return jsonify(pai.ignore_cluster(archive_root, cluster_id))
 
     @app.get("/api/photo-vault/media/<path:rel_path>")
@@ -3043,37 +3056,16 @@ def register_photo_vault_routes(
             abort(404)
         w_req = request.args.get("w", type=int)
         is_heic = suf in (".heic", ".heif") and _HEIF_READY
-        if (w_req and 64 <= w_req <= 1200 and suf in (".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif")) or is_heic:
-            # Server-side disk thumbnail cache under S:\PhotoArchive\.thumbs\<w>\<hash>.jpg for instant scrolling!
-            st = target.stat()
-            w_bucket = w_req if (w_req and 64 <= w_req <= 1200) else 2200
-            ckey = hashlib.sha1(f"{rel_norm.as_posix()}|{st.st_size}|{int(st.st_mtime)}|{w_bucket}".encode("utf-8")).hexdigest()
-            thumb_p = base / ".thumbs" / str(w_bucket) / ckey[:2] / f"{ckey}.jpg"
-            if thumb_p.exists() and thumb_p.stat().st_size > 0:
-                return send_file(thumb_p, mimetype="image/jpeg", max_age=86400)
-            try:
-                from PIL import Image, ImageOps
-
-                with Image.open(target) as im:
-                    im = ImageOps.exif_transpose(im)
-                    if im.mode != "RGB":
-                        im = im.convert("RGB")
-                    im.thumbnail((w_bucket, w_bucket), Image.Resampling.BILINEAR)
-                    thumb_p.parent.mkdir(parents=True, exist_ok=True)
-                    tmp_t = thumb_p.with_name(f".{ckey}.{os.getpid()}.tmp")
-                    im.save(tmp_t, format="JPEG", quality=84)
-                    try:
-                        os.replace(tmp_t, thumb_p)
-                        return send_file(thumb_p, mimetype="image/jpeg", max_age=86400)
-                    except OSError:
-                        tmp_t.unlink(missing_ok=True)
-                        buf = io.BytesIO()
-                        im.save(buf, format="JPEG", quality=84)
-                        buf.seek(0)
-                        return send_file(buf, mimetype="image/jpeg", max_age=86400)
-            except Exception:
-                pass
-        return send_file(target, max_age=86400)
+        if (w_req and 64 <= w_req <= 1600) or is_heic:
+            _, _, _, pth = _load_photo_modules()
+            w_bucket = w_req if (w_req and 64 <= w_req <= 1600) else 1600
+            thumb_p, mime = pth.get_or_build_thumb(base, target, rel_norm, width=w_bucket)
+            if thumb_p is not None and thumb_p.exists():
+                resp = send_file(thumb_p, mimetype=mime, max_age=31536000, conditional=True)
+                resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+                return resp
+        resp = send_file(target, max_age=86400, conditional=True)
+        return resp
 
     @app.get("/api/photo-vault/syncthing-qr.png")
     def api_syncthing_qr() -> Response:
