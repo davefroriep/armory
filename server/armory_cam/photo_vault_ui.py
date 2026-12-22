@@ -182,6 +182,8 @@ input[type=range]{width:100%;accent-color:var(--acc)}
 .filter-drawers summary{margin-top:0;display:inline-flex;align-items:center;gap:4px;padding:4px 9px;border:1px solid var(--bd);border-radius:999px;background:var(--card2);color:var(--tx);font-size:12px;list-style:none}
 .filter-drawers summary::-webkit-details-marker{display:none}
 .filter-drawers details[open] > summary{border-color:var(--acc);color:var(--acc);margin-bottom:6px}
+.sort-sel{width:auto;padding:4px 8px;font-size:12px;border-radius:8px;background:var(--card2);border:1px solid var(--bd);color:var(--tx);cursor:pointer;font-weight:600}
+.sort-sel.active{border-color:var(--acc);color:var(--acc)}
 details summary{cursor:pointer;font-size:12px;color:var(--acc);font-weight:600;user-select:none;margin-top:8px}
 .cluster-card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:10px;margin-bottom:10px}
 .crop-strip{display:flex;gap:6px;overflow-x:auto;padding-bottom:6px}
@@ -286,13 +288,6 @@ footer.rev{text-align:center;font-size:11px;color:var(--mut);padding:14px 8px 20
             <label>To Date
               <input id="fUntil" type="date">
             </label>
-            <label>Sort Order
-              <select id="fSort">
-                <option value="relevance">Best Visual Match</option>
-                <option value="newest">Newest First</option>
-                <option value="oldest">Oldest First</option>
-              </select>
-            </label>
             <label>Visual Floor: <strong id="minVisVal">0.08</strong>
               <input id="fMinVis" type="range" min="0.02" max="0.22" step="0.01" value="0.08">
             </label>
@@ -340,6 +335,11 @@ footer.rev{text-align:center;font-size:11px;color:var(--mut);padding:14px 8px 20
     <div class="bar" style="margin:0 0 8px">
       <div class="meta" id="resMeta"></div>
       <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+        <select id="fSort" class="sort-sel" aria-label="Sort results" title="Sort order">
+          <option value="relevance">↕ Best Match</option>
+          <option value="newest">↓ Newest First</option>
+          <option value="oldest">↑ Oldest First</option>
+        </select>
         <button class="btn xs" id="btnOcrHint" type="button" style="display:none;border-color:var(--purp);color:var(--purp)"></button>
         <button class="btn xs" id="btnClearNear" type="button" style="display:none;border-color:var(--warn);color:var(--warn)">✕ Clear Map Radius</button>
       </div>
@@ -415,7 +415,7 @@ footer.rev{text-align:center;font-size:11px;color:var(--mut);padding:14px 8px 20
   </section>
 </main>
 
-<footer class="rev">Photo Vault Rev v2.1 — 2026-12-22 · Local Strict AI Search, Map &amp; Friendly Places</footer>
+<footer class="rev">Photo Vault Rev v2.2 — 2026-12-22 · Local Strict AI Search, Map &amp; Friendly Places</footer>
 
 <div id="lb">
   <div class="lb-inner" id="lbInner">
@@ -514,6 +514,11 @@ document.querySelectorAll('.tab').forEach(btn => {
 
 $('#fMinVis').addEventListener('input', () => { $('#minVisVal').textContent = Number($('#fMinVis').value).toFixed(2); });
 $('#fCollapseBursts').addEventListener('change', () => runSearch({ reset: true }));
+function syncSortStyle(){
+  const s = $('#fSort');
+  s.classList.toggle('active', s.value !== 'relevance');
+}
+$('#fSort').addEventListener('change', () => { syncSortStyle(); runSearch({ reset: true }); });
 $('#lb').addEventListener('click', e => { if (e.target === $('#lb')) closeLightbox(); });
 $('#lbClose').addEventListener('click', () => closeLightbox());
 $('#lbPrev').addEventListener('click', () => stepLightbox(-1));
@@ -548,11 +553,14 @@ window.addEventListener('popstate', () => {
 
 function updateSubViewBanner(){
   const ban = $('#subViewBanner');
+  const sortEl = $('#fSort');
   if (!SUB_VIEW){
     ban.classList.remove('on');
+    if (sortEl) sortEl.style.display = 'inline-block';
     return;
   }
   ban.classList.add('on');
+  if (sortEl) sortEl.style.display = 'none';
   $('#svTitle').textContent = SUB_VIEW.label || 'Sub-view';
   const th = $('#svThumb');
   if (SUB_VIEW.thumbUrl){
@@ -1105,7 +1113,7 @@ $('#btnSearch').addEventListener('click', () => runSearch({ reset: true }));
 $('#btnApplyAdv').addEventListener('click', () => runSearch({ reset: true }));
 $('#btnClear').addEventListener('click', () => {
   $('#fSmart').value = ''; $('#fVisual').value = ''; $('#fOcr').value = ''; $('#fPlace').value = '';
-  $('#fSince').value = ''; $('#fUntil').value = ''; $('#fKind').value = ''; $('#fSort').value = 'relevance';
+  $('#fSince').value = ''; $('#fUntil').value = ''; $('#fKind').value = ''; $('#fSort').value = 'relevance'; syncSortStyle();
   $('#fFav').checked = false; $('#fCollapseBursts').checked = true;
   INCLUDE_PEOPLE.clear(); EXCLUDE_PEOPLE.clear(); SELECTED_PLACE = ''; NEAR_FILTER = null;
   $('#askAiBox').classList.remove('on');
