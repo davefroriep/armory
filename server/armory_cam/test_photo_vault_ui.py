@@ -123,6 +123,21 @@ class TestPhotoVaultUI(unittest.TestCase):
             self.assertTrue(r_fc2["ok"])
             self.assertNotIn("Hunter Froriep", r_fc2["people"])
 
+            # Rename & Merge people cleanly
+            r_fa2 = cli.post(f"/api/photo-vault/faces/{fid0}/assign", json={"name": "Mike"}).get_json()
+            self.assertTrue(r_fa2["ok"])
+            ppl_map = {p["name"]: p["person_id"] for p in cli.get("/api/photo-vault/summary").get_json()["named_people"]}
+            r_ren = cli.post(f"/api/photo-vault/people/{ppl_map['Mike']}/rename", json={"name": "Mike Curry"}).get_json()
+            self.assertTrue(r_ren["ok"])
+            self.assertEqual(r_ren["action"], "renamed")
+            # Merge Mike Curry into Jenna Froriep
+            r_mrg = cli.post("/api/photo-vault/people/merge", json={"source_id": ppl_map["Mike"], "target_id": ppl_map["Jenna Froriep"]}).get_json()
+            self.assertTrue(r_mrg["ok"])
+            self.assertEqual(r_mrg["action"], "merged")
+            names_after = {p["name"] for p in cli.get("/api/photo-vault/summary").get_json()["named_people"]}
+            self.assertNotIn("Mike Curry", names_after)
+            self.assertIn("Jenna Froriep", names_after)
+
             # Pin Saved Place -> re-tags s1 cleanly + searchable by friendly name & map-points
             r_pin = cli.post("/api/photo-vault/saved-places", json={"name": "Home", "lat": 39.97635, "lon": -74.16680, "radius_m": 80, "town": "Toms River, NJ"}).get_json()
             self.assertTrue(r_pin["ok"])

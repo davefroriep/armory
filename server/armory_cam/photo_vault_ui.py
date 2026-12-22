@@ -1015,7 +1015,39 @@ footer.rev{text-align:center;font-size:11px;color:#627086;padding:18px 8px 24px}
         <button type="button" class="ppl-seg-btn on" id="btnPplNamed">Named (0)</button>
         <button type="button" class="ppl-seg-btn" id="btnPplAssign">Name Faces (0)</button>
       </div>
-      <button type="button" class="btn xs" id="btnReloadPeople">Refresh</button>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <button type="button" class="btn xs" id="btnManagePeople">Merge / Rename</button>
+        <button type="button" class="btn xs" id="btnReloadPeople">Refresh</button>
+      </div>
+    </div>
+
+    <div class="box" id="pplManageBox" style="display:none">
+      <div style="font-weight:700;font-size:14px;margin-bottom:8px">Merge Duplicate People or Rename</div>
+      <div class="grid-form">
+        <label>Merge Duplicate (Removed)
+          <select id="selMergeFrom"></select>
+        </label>
+        <label>Into Person (Kept)
+          <select id="selMergeInto"></select>
+        </label>
+      </div>
+      <div class="bar" style="margin-top:8px;margin-bottom:14px">
+        <span class="meta">Moves all face tags &amp; photo tags cleanly into the kept person.</span>
+        <button type="button" class="btn ok xs" id="btnDoMerge">Merge People</button>
+      </div>
+
+      <div class="grid-form" style="padding-top:10px;border-top:1px solid var(--bd)">
+        <label>Rename Person
+          <select id="selRenamePerson"></select>
+        </label>
+        <label>New Name (typing an existing name merges them)
+          <input id="inpRenameNew" type="text" placeholder="Enter corrected spelling…" list="knownPeopleDatalist">
+        </label>
+      </div>
+      <div class="bar" style="margin-top:8px">
+        <span class="meta">Updates every photo &amp; face tagged with this person immediately.</span>
+        <button type="button" class="btn acc xs" id="btnDoRename">Rename</button>
+      </div>
     </div>
 
     <div id="pplNamedView">
@@ -1078,7 +1110,7 @@ footer.rev{text-align:center;font-size:11px;color:#627086;padding:18px 8px 24px}
   </section>
 </main>
 
-<footer class="rev">Photo Vault Rev v3.4 — 2026-12-22 · Per-Face Tagger, Photo Map &amp; Unified WebP Cache</footer>
+<footer class="rev">Photo Vault Rev v3.5 — 2026-12-22 · Per-Face Tagger, Merge/Rename &amp; Unified WebP Cache</footer>
 
 <!-- CINEMA FULL-BLEED LIGHTBOX -->
 <div id="lb" role="dialog" aria-modal="true" aria-label="Photo viewer">
@@ -2083,11 +2115,14 @@ function updateLbSubline(it){
   $('#lbSubline').textContent = subParts.join(' · ');
 }
 
-function renderLbQuickPeople(it){
+function renderLbQuickPeople(it, filterQ=''){
   const qbox = $('#lbQuickPeople');
   const selFace = LB_FACES.find(f => f.face_id === LB_SEL_FACE_ID);
-  const topNames = NAMED_PEOPLE.slice(0, 14);
-  qbox.innerHTML = topNames.map(p => {
+  const fq = String(filterQ || '').trim().toLowerCase();
+  const list = fq
+    ? NAMED_PEOPLE.filter(p => p.name.toLowerCase().includes(fq)).slice(0, 16)
+    : NAMED_PEOPLE.slice(0, 14);
+  qbox.innerHTML = list.map(p => {
     const isCur = selFace && selFace.person_name && selFace.person_name.toLowerCase() === p.name.toLowerCase();
     const av = p.avatar_crop ? `<img class="chip-av" loading="lazy" src="${mediaUrl(p.avatar_crop)}" alt="">` : '';
     return `<button type="button" class="chip ${p.avatar_crop ? 'has-av' : ''} ${isCur ? 'on' : ''}" data-qname="${esc(p.name)}">${av}${esc(p.name)}</button>`;
@@ -2226,6 +2261,10 @@ $('#lbAddPersonBtn').addEventListener('click', () => {
   const nm = $('#lbAddPersonInp').value.trim();
   if (!nm){ toast('Tap a name chip or type a new name first'); return; }
   assignSelectedOrPhotoPerson(it, nm, false);
+});
+$('#lbAddPersonInp').addEventListener('input', () => {
+  const it = LB_ITEMS[CURRENT_LB_IDX];
+  if (it) renderLbQuickPeople(it, $('#lbAddPersonInp').value);
 });
 $('#lbAddPersonInp').addEventListener('keydown', e => {
   if (e.key === 'Enter'){
@@ -2846,6 +2885,94 @@ function setPeopleMode(mode){
 $('#btnPplNamed').addEventListener('click', () => setPeopleMode('named'));
 $('#btnPplAssign').addEventListener('click', () => setPeopleMode('assign'));
 $('#btnReloadPeople').addEventListener('click', () => loadClusters());
+$('#btnManagePeople').addEventListener('click', () => {
+  const box = $('#pplManageBox');
+  const show = box.style.display === 'none';
+  box.style.display = show ? 'block' : 'none';
+  $('#btnManagePeople').classList.toggle('acc', show);
+  if (show) populateManagePeopleSelects();
+});
+
+function populateManagePeopleSelects(){
+  const opts = NAMED_PEOPLE.map(p =>
+    `<option value="${p.person_id}">${esc(p.name)} (${Number(p.photos || 0).toLocaleString()} photos)</option>`
+  ).join('');
+  $('#selMergeFrom').innerHTML = opts;
+  $('#selMergeInto').innerHTML = opts;
+  $('#selRenamePerson').innerHTML = opts;
+  if (NAMED_PEOPLE.length >= 2) $('#selMergeFrom').selectedIndex = NAMED_PEOPLE.length - 1;
+}
+
+$('#btnDoMerge').addEventListener('click', async () => {
+  const srcId = Number($('#selMergeFrom').value || 0);
+  const tgtId = Number($('#selMergeInto').value || 0);
+  if (!srcId || !tgtId || srcId === tgtId){ toast('Pick two different people to merge'); return; }
+  const btn = $('#btnDoMerge');
+  btn.disabled = true; btn.textContent = 'Merging…';
+  try {
+    const resp = await fetch('/api/photo-vault/people/merge', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ source_id: srcId, target_id: tgtId })
+    });
+    const r = await resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }));
+    if (r.ok){
+      toast(`Merged "${r.source_name}" → "${r.target_name}" (${r.faces_moved} faces)`);
+      await loadClusters();
+      loadSummary();
+    } else {
+      toast('Merge failed: ' + (r.error || `HTTP ${resp.status}`));
+    }
+  } catch(err){
+    toast('Merge failed: ' + err);
+  } finally {
+    btn.disabled = false; btn.textContent = 'Merge People';
+  }
+});
+
+$('#btnDoRename').addEventListener('click', async () => {
+  const pid = Number($('#selRenamePerson').value || 0);
+  const nm = $('#inpRenameNew').value.trim();
+  if (!pid || !nm){ toast('Pick a person and type their new name'); return; }
+  const btn = $('#btnDoRename');
+  btn.disabled = true; btn.textContent = 'Saving…';
+  try {
+    const resp = await fetch(`/api/photo-vault/people/${pid}/rename`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: nm })
+    });
+    const r = await resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }));
+    if (r.ok){
+      $('#inpRenameNew').value = '';
+      toast(r.action === 'merged' ? `Merged "${r.source_name}" → "${r.target_name}"` : `Renamed "${r.old_name}" → "${r.name}"`);
+      await loadClusters();
+      loadSummary();
+    } else {
+      toast('Rename failed: ' + (r.error || `HTTP ${resp.status}`));
+    }
+  } catch(err){
+    toast('Rename failed: ' + err);
+  } finally {
+    btn.disabled = false; btn.textContent = 'Rename';
+  }
+});
+
+function renderClusterQuickChips(chipBox, inp, filterQ=''){
+  const fq = String(filterQ || '').trim().toLowerCase();
+  const avByName = new Map(NAMED_PEOPLE.map(p => [p.name, p.avatar_crop || '']));
+  const allNames = NAMED_PEOPLE.map(p => p.name);
+  const shown = fq
+    ? allNames.filter(n => n.toLowerCase().includes(fq)).slice(0, 14)
+    : allNames.slice(0, 12);
+  chipBox.innerHTML = shown.map(n => {
+    const av = avByName.get(n) ? `<img class="chip-av" loading="lazy" src="${mediaUrl(avByName.get(n))}" alt="">` : '';
+    const on = inp.value.trim().toLowerCase() === n.toLowerCase();
+    return `<button type="button" class="chip ${av ? 'has-av' : ''} ${on ? 'acc' : ''}" data-quick="${esc(n)}">${av}${esc(n)}</button>`;
+  }).join('') || (fq ? `<span class="meta">New person: "${esc(inp.value.trim())}" — tap Save</span>` : '');
+  chipBox.querySelectorAll('[data-quick]').forEach(q => q.addEventListener('click', () => {
+    inp.value = q.dataset.quick;
+    renderClusterQuickChips(chipBox, inp, '');
+  }));
+}
 
 async function loadClusters(){
   const d = await (await fetch('/api/photo-vault/clusters')).json();
@@ -2853,6 +2980,7 @@ async function loadClusters(){
   const cl = d.clusters || [];
   $('#btnPplNamed').textContent = `Named (${NAMED_PEOPLE.length})`;
   $('#btnPplAssign').textContent = `Name Faces (${cl.length})`;
+  populateManagePeopleSelects();
   renderPeopleChips();
   $('#namedSummary').innerHTML = NAMED_PEOPLE.map(p => {
     const av = p.avatar_crop
@@ -2879,27 +3007,20 @@ async function loadClusters(){
     $('#clusterList').innerHTML = '<div class="box meta">All recurring face clusters are named!</div>';
     return;
   }
-  const avByName = new Map(NAMED_PEOPLE.map(p => [p.name, p.avatar_crop || '']));
-  const presets = [...NAMED_PEOPLE.slice(0, 12).map(p => p.name), 'David Froriep', 'Jenna Froriep', 'Avenleigh Froriep', 'Brynn Froriep', 'Hunter Froriep']
-    .filter((v, i, a) => a.indexOf(v) === i);
   $('#clusterList').innerHTML = cl.map((c, cidx) => {
     const samps = c.samples && c.samples.length ? c.samples : (c.crops || []).map(cr => ({ crop_rel: cr }));
     const cropHtml = samps.map((s, sidx) =>
       `<img loading="lazy" src="${mediaUrl(s.crop_rel)}" data-cidx="${cidx}" data-sidx="${sidx}" title="${s.local_date ? esc(fmtShortDate(s.local_date)) + ' · Tap to view full photo' : 'Face crop'}">`
     ).join('');
-    const chipHtml = presets.map(n => {
-      const av = avByName.get(n) ? `<img class="chip-av" loading="lazy" src="${mediaUrl(avByName.get(n))}" alt="">` : '';
-      return `<button type="button" class="chip ${av ? 'has-av' : ''}" data-quick="${esc(n)}">${av}${esc(n)}</button>`;
-    }).join('');
     return `<div class="cluster-card" data-cid="${c.cluster_id}" data-cidx="${cidx}">
       <div class="bar" style="margin-bottom:8px">
         <div style="font-size:13px;font-weight:700;color:var(--tx)">Cluster #${c.cluster_id} <span class="pill acc" style="margin-left:4px">${Number(c.face_count || 0).toLocaleString()} faces</span></div>
         <div class="meta">Tap any crop for full photo</div>
       </div>
       <div class="crop-strip">${cropHtml}</div>
-      <div class="chips">${chipHtml}</div>
+      <div class="chips" data-qchips="1"></div>
       <div class="assign-row">
-        <input type="text" placeholder="Tap chip above or type new name…">
+        <input type="text" list="knownPeopleDatalist" placeholder="Type to search all ${NAMED_PEOPLE.length} people or add new…">
         <button type="button" class="btn ok xs" data-act="save">Save</button>
         <button type="button" class="btn bad xs" data-act="ignore">Ignore</button>
       </div>
@@ -2910,7 +3031,10 @@ async function loadClusters(){
     const cid = Number(card.dataset.cid);
     const cidx = Number(card.dataset.cidx);
     const inp = $('input', card);
+    const chipBox = $('[data-qchips]', card);
     const clObj = cl[cidx];
+    renderClusterQuickChips(chipBox, inp, '');
+    inp.addEventListener('input', () => renderClusterQuickChips(chipBox, inp, inp.value));
     card.querySelectorAll('.crop-strip img').forEach(img => {
       img.addEventListener('click', () => {
         const samps = (clObj && clObj.samples || []).filter(s => s.rel_path);
@@ -2920,10 +3044,6 @@ async function loadClusters(){
         }
       });
     });
-    card.querySelectorAll('[data-quick]').forEach(q => q.addEventListener('click', () => {
-      inp.value = q.dataset.quick;
-      card.querySelectorAll('[data-quick]').forEach(b => b.classList.toggle('acc', b === q));
-    }));
     const saveBtn = $('[data-act="save"]', card);
     const ignBtn = $('[data-act="ignore"]', card);
     const doSave = async () => {
@@ -3438,6 +3558,41 @@ def register_photo_vault_routes(
         _, pai, _, _ = _load_photo_modules()
         try:
             return jsonify(pai.ignore_cluster(archive_root, cluster_id))
+        except Exception as exc:
+            return jsonify({"ok": False, "error": str(exc)[:180]}), 500
+
+    @app.post("/api/photo-vault/people/<int:person_id>/rename")
+    def api_photo_vault_person_rename(person_id: int) -> Response:
+        _, pai, _, _ = _load_photo_modules()
+        body = request.get_json(silent=True) or {}
+        try:
+            res = pai.rename_or_merge_person(
+                archive_root,
+                person_id,
+                new_name=str(body.get("name") or ""),
+                async_recluster=bool(prewarm),
+            )
+            return jsonify(res), (200 if res.get("ok") else 400)
+        except Exception as exc:
+            return jsonify({"ok": False, "error": str(exc)[:180]}), 500
+
+    @app.post("/api/photo-vault/people/merge")
+    def api_photo_vault_person_merge() -> Response:
+        _, pai, _, _ = _load_photo_modules()
+        body = request.get_json(silent=True) or {}
+        try:
+            src_id = int(body.get("source_id") or 0)
+            tgt_id = int(body.get("target_id") or 0)
+        except Exception:
+            return jsonify({"ok": False, "error": "invalid_person_ids"}), 400
+        try:
+            res = pai.rename_or_merge_person(
+                archive_root,
+                src_id,
+                target_person_id=tgt_id,
+                async_recluster=bool(prewarm),
+            )
+            return jsonify(res), (200 if res.get("ok") else 400)
         except Exception as exc:
             return jsonify({"ok": False, "error": str(exc)[:180]}), 500
 
