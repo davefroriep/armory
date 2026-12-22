@@ -146,6 +146,14 @@ class TestPhotoVaultUI(unittest.TestCase):
             self.assertEqual(len(summ["saved_places"]), 1)
             self.assertTrue(summ["syncthing_device_id"].startswith("TESTDEV-"))
 
+            # Frequent unpinned spots endpoint + dismiss validation
+            r_fs = cli.get("/api/photo-vault/frequent-spots?min_photos=2")
+            self.assertEqual(r_fs.status_code, 200)
+            self.assertIn("spots", r_fs.get_json())
+            r_dis = cli.post("/api/photo-vault/frequent-spots/dismiss", json={"lat": 40.3292, "lon": -74.0626, "label": "Test Spot"})
+            self.assertEqual(r_dis.status_code, 200)
+            self.assertTrue(r_dis.get_json()["ok"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

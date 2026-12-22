@@ -247,8 +247,8 @@ main{max-width:1360px;margin:0 auto;padding:10px 10px 28px}
   display:flex;gap:6px 8px;flex-wrap:wrap;align-items:flex-start;
   margin-top:8px;
 }
-.filter-drawers details{flex:0 1 auto}
-.filter-drawers details[open]{flex:1 1 100%}
+.filter-drawers details{flex:0 1 auto;min-width:0;max-width:100%}
+.filter-drawers details[open]{flex:1 1 100%;width:100%;min-width:0;max-width:100%}
 .filter-drawers summary{
   display:inline-flex;align-items:center;gap:5px;
   padding:5px 11px;border-radius:999px;
@@ -266,6 +266,7 @@ main{max-width:1360px;margin:0 auto;padding:10px 10px 28px}
 .drawer-body{
   background:var(--surface-solid);border:1px solid var(--bd);
   border-radius:var(--radius);padding:12px;
+  width:100%;max-width:100%;min-width:0;overflow:hidden;
   box-shadow:0 8px 28px rgba(0,0,0,.32);
 }
 
@@ -559,6 +560,25 @@ input[type=range]{width:100%;accent-color:var(--acc)}
   display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
   margin:12px 2px 8px;
 }
+.spot-card{
+  background:rgba(255,255,255,.025);border:1px solid var(--bd);
+  border-radius:12px;padding:11px;margin-bottom:9px;
+  width:100%;max-width:100%;min-width:0;overflow:hidden;
+}
+.spot-card:last-child{margin-bottom:0}
+.spot-hdr{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+.spot-title{font-size:13px;font-weight:700;color:var(--tx);display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
+.spot-strip{display:flex;gap:6px;overflow-x:auto;max-width:100%;padding-bottom:6px;margin-bottom:8px}
+.spot-strip img{
+  width:72px;height:72px;border-radius:10px;object-fit:cover;flex:0 0 auto;
+  border:1px solid var(--bd-hi);cursor:pointer;background:var(--surface2);
+  transition:transform .14s var(--ease),border-color .14s var(--ease);
+}
+.spot-strip img:hover{transform:scale(1.04);border-color:var(--acc)}
+.spot-form{display:flex;gap:6px;flex-wrap:wrap;align-items:center;max-width:100%}
+.spot-form input[data-sf="name"]{flex:1 1 100%;min-width:0}
+.spot-form input[data-sf="town"]{flex:1 1 120px;min-width:0}
+.spot-form input[data-sf="rad"]{width:68px;flex:0 0 68px}
 
 /* People Tab Face Portrait Grid */
 .people-grid{
@@ -905,6 +925,17 @@ footer.rev{text-align:center;font-size:11px;color:#627086;padding:18px 8px 24px}
           <div class="chips" id="savedPlacesList"><span class="meta">Loading…</span></div>
         </div>
       </details>
+
+      <details id="unpinnedSpotsDrawer">
+        <summary id="unpinnedSpotsSum">Name Frequent Spots</summary>
+        <div class="drawer-body">
+          <div class="bar" style="margin-bottom:10px">
+            <div class="meta">Your most-photographed unnamed spots — name once to re-tag every photo there instantly.</div>
+            <button type="button" class="btn xs" id="btnReloadSpots">Refresh</button>
+          </div>
+          <div id="unpinnedSpotsList"><div class="meta">Tap to load frequent unpinned spots…</div></div>
+        </div>
+      </details>
     </div>
 
     <div class="map-grid-hdr">
@@ -981,7 +1012,7 @@ footer.rev{text-align:center;font-size:11px;color:#627086;padding:18px 8px 24px}
   </section>
 </main>
 
-<footer class="rev">Photo Vault Rev v3.0 — 2026-12-22 · Local Strict AI Search, Photo Map &amp; Friendly Places</footer>
+<footer class="rev">Photo Vault Rev v3.1 — 2026-12-22 · Local Strict AI Search, Photo Map &amp; Friendly Places</footer>
 
 <!-- CINEMA FULL-BLEED LIGHTBOX -->
 <div id="lb" role="dialog" aria-modal="true" aria-label="Photo viewer">
@@ -2392,6 +2423,141 @@ async function loadMapPins(){
   syncMapViewportGrid();
 }
 
+/* ---------- Frequent Unpinned Spots ("Name This Place" Queue) ---------- */
+let SPOTS_LOADED = false;
+let SPOTS_DATA = [];
+
+async function loadFrequentSpots(force=false){
+  if (SPOTS_LOADED && !force) return;
+  const listEl = $('#unpinnedSpotsList');
+  listEl.innerHTML = '<div class="meta">Scanning frequent unnamed GPS spots…</div>';
+  try {
+    const d = await (await fetch('/api/photo-vault/frequent-spots?min_photos=10&limit=30')).json();
+    SPOTS_DATA = d.spots || [];
+    SPOTS_LOADED = true;
+    renderFrequentSpots();
+  } catch(err){
+    listEl.innerHTML = `<div class="meta">Could not load frequent spots: ${esc(err)}</div>`;
+  }
+}
+
+function renderFrequentSpots(){
+  const listEl = $('#unpinnedSpotsList');
+  $('#unpinnedSpotsSum').textContent = `Name Frequent Spots (${SPOTS_DATA.length})`;
+  if (!SPOTS_DATA.length){
+    listEl.innerHTML = '<div class="meta">All frequent GPS spots are either named or dismissed!</div>';
+    return;
+  }
+  listEl.innerHTML = SPOTS_DATA.map((sp, sidx) => {
+    const y1 = String(sp.date_min || '').slice(0, 4);
+    const y2 = String(sp.date_max || '').slice(0, 4);
+    const yrSpan = (y1 && y2) ? (y1 === y2 ? y1 : `${y1}–${y2}`) : '';
+    const mapsUrl = `https://www.google.com/maps?q=${encodeURIComponent(sp.lat + ',' + sp.lon)}`;
+    const thumbs = (sp.samples || []).map((ph, pidx) =>
+      `<img loading="lazy" src="${mediaUrl(ph.rel_path, 220)}" data-sidx="${sidx}" data-pidx="${pidx}" alt="${esc(ph.orig_name)}" title="${esc(fmtShortDate(ph.local_date))}">`
+    ).join('');
+    return `<div class="spot-card" data-sidx="${sidx}">
+      <div class="spot-hdr">
+        <div class="spot-title">
+          <span>${esc(sp.current_label)}</span>
+          <span class="pill acc">${Number(sp.photo_count || 0).toLocaleString()} photos</span>
+          ${yrSpan ? `<span class="meta">${esc(yrSpan)}</span>` : ''}
+        </div>
+        <div style="display:flex;gap:5px;flex-wrap:wrap">
+          <button type="button" class="btn xs" data-sact="locate">Show on Map</button>
+          <a class="btn xs" href="${mapsUrl}" target="_blank" rel="noopener">Maps</a>
+        </div>
+      </div>
+      <div class="spot-strip">${thumbs}</div>
+      <div class="spot-form">
+        <input type="text" data-sf="name" placeholder="Friendly name (e.g. Mom's House, Lake House)">
+        <input type="text" data-sf="town" value="${esc(sp.town || '')}" placeholder="Town, NJ">
+        <input type="number" data-sf="rad" value="${Number(sp.suggested_radius_m || 90)}" min="20" max="2000" step="10" title="Radius in meters">
+        <button type="button" class="btn ok xs" data-sact="save">Save Name</button>
+        <button type="button" class="btn ghost xs" data-sact="dismiss">Dismiss</button>
+      </div>
+    </div>`;
+  }).join('');
+
+  listEl.querySelectorAll('.spot-strip img').forEach(img => {
+    img.addEventListener('click', () => {
+      const sp = SPOTS_DATA[Number(img.dataset.sidx)];
+      if (sp && sp.samples) openLightboxFrom(sp.samples, Number(img.dataset.pidx));
+    });
+  });
+
+  listEl.querySelectorAll('.spot-card').forEach(card => {
+    const sidx = Number(card.dataset.sidx);
+    const sp = SPOTS_DATA[sidx];
+    const nameInp = $('[data-sf="name"]', card);
+    const townInp = $('[data-sf="town"]', card);
+    const radInp = $('[data-sf="rad"]', card);
+
+    const doSave = async () => {
+      const nm = nameInp.value.trim();
+      if (!nm){ toast('Type a friendly name first'); nameInp.focus(); return; }
+      const saveBtn = $('[data-sact="save"]', card);
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Saving…';
+      try {
+        const r = await (await fetch('/api/photo-vault/saved-places', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: nm, lat: sp.lat, lon: sp.lon,
+            radius_m: Number(radInp.value || sp.suggested_radius_m || 90),
+            town: townInp.value.trim(),
+          })
+        })).json();
+        if (r.ok){
+          toast(`Named "${nm}" & re-tagged ${Number(r.retagged || 0).toLocaleString()} photo(s)`);
+          MAP_LOADED = false;
+          SPOTS_LOADED = false;
+          loadSummary();
+          loadFrequentSpots(true);
+          loadMapPins();
+        } else {
+          toast(r.error || 'Could not save place');
+          saveBtn.disabled = false;
+          saveBtn.textContent = 'Save Name';
+        }
+      } catch(err){
+        toast('Save failed: ' + err);
+        saveBtn.disabled = false;
+        saveBtn.textContent = 'Save Name';
+      }
+    };
+
+    $('[data-sact="save"]', card).addEventListener('click', doSave);
+    nameInp.addEventListener('keydown', e => { if (e.key === 'Enter') doSave(); });
+
+    $('[data-sact="locate"]', card).addEventListener('click', () => {
+      if (MAP_INST){
+        MAP_CLUSTER_FILTER = null;
+        MAP_INST.setView([sp.lat, sp.lon], 16, { animate: true });
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        toast(`Centered map on ${sp.current_label}`);
+      }
+    });
+
+    $('[data-sact="dismiss"]', card).addEventListener('click', async () => {
+      const r = await (await fetch('/api/photo-vault/frequent-spots/dismiss', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ lat: sp.lat, lon: sp.lon, radius_m: 140, label: sp.current_label })
+      })).json();
+      if (r.ok){
+        SPOTS_DATA.splice(sidx, 1);
+        renderFrequentSpots();
+        toast(`Dismissed ${sp.current_label}`);
+      }
+    });
+  });
+}
+
+$('#unpinnedSpotsDrawer').addEventListener('toggle', () => {
+  if ($('#unpinnedSpotsDrawer').open) loadFrequentSpots(false);
+});
+$('#btnReloadSpots').addEventListener('click', () => loadFrequentSpots(true));
+
 /* ---------- People & Clusters Tab ---------- */
 async function loadClusters(){
   const d = await (await fetch('/api/photo-vault/clusters')).json();
@@ -2642,6 +2808,29 @@ def register_photo_vault_routes(
         _, _, ppl = _load_photo_modules()
         return jsonify({"places": ppl.load_saved_places(archive_root, seed_default=False)})
 
+    @app.get("/api/photo-vault/frequent-spots")
+    def api_photo_vault_frequent_spots() -> Response:
+        _, pai, ppl = _load_photo_modules()
+        min_p = _safe_int(request.args.get("min_photos"), 10, 2, 500)
+        lim = _safe_int(request.args.get("limit"), 30, 1, 60)
+        conn = pai.open_ai_db(archive_root)
+        spots = ppl.get_frequent_unpinned_spots(conn, archive_root, min_photos=min_p, limit=lim)
+        conn.close()
+        return jsonify({"spots": spots, "count": len(spots)})
+
+    @app.post("/api/photo-vault/frequent-spots/dismiss")
+    def api_photo_vault_frequent_spots_dismiss() -> Response:
+        _, _, ppl = _load_photo_modules()
+        body = request.get_json(silent=True) or {}
+        try:
+            lat = float(body["lat"])
+            lon = float(body["lon"])
+        except Exception:
+            return jsonify({"ok": False, "error": "invalid_lat_lon"}), 400
+        rad = _safe_float(body.get("radius_m"), 140.0, 50.0, 500.0)
+        res = ppl.dismiss_unpinned_spot(archive_root, lat=lat, lon=lon, radius_m=rad, label=str(body.get("label") or ""))
+        return jsonify(res)
+
     @app.post("/api/photo-vault/saved-places")
     def api_photo_vault_saved_places_post() -> Response:
         _, pai, ppl = _load_photo_modules()
@@ -2664,8 +2853,16 @@ def register_photo_vault_routes(
         if not res.get("ok"):
             return jsonify(res), 400
         # Immediately re-tag affected photos locally (allow_network=False so response stays <1s!)
-        retag = pai.index_places_and_kinds(archive_root, recover_gps=False, allow_network=False, force_retag=True, progress_cb=None)
-        res["retagged"] = int((retag.get("places_detail") or {}).get("saved_hits") or 0)
+        pai.index_places_and_kinds(archive_root, recover_gps=False, allow_network=False, force_retag=True, progress_cb=None)
+        c_cnt = pai.open_ai_db(archive_root)
+        hit_n = int(
+            c_cnt.execute(
+                "SELECT COUNT(*) FROM photo_meta_ext WHERE place_source='saved_place' AND venue_name=?",
+                (res["place"]["name"],),
+            ).fetchone()[0]
+        )
+        c_cnt.close()
+        res["retagged"] = hit_n
         return jsonify(res)
 
     @app.delete("/api/photo-vault/saved-places/<place_id>")
