@@ -77,11 +77,33 @@ class TestPhotoVaultUI(unittest.TestCase):
             self.assertEqual(len(cl["clusters"]), 1)
             self.assertEqual(cl["clusters"][0]["cluster_id"], 7)
 
-            asn = cli.post("/api/photo-vault/clusters/7/assign", json={"name": "Jenna"}).get_json()
+            asn = cli.post("/api/photo-vault/clusters/7/assign", json={"name": "Jenna Froriep"}).get_json()
             self.assertTrue(asn["ok"])
-            r_ppl = cli.post("/api/photo-vault/search", json={"people": ["Jenna"], "ocr": "cabinets"}).get_json()
+            r_ppl = cli.post("/api/photo-vault/search", json={"people": ["Jenna"], "ocr": "cabinet"}).get_json()
             self.assertEqual(r_ppl["count"], 1)
-            self.assertEqual(r_ppl["items"][0]["people"], ["Jenna"])
+            self.assertEqual(r_ppl["items"][0]["people"], ["Jenna Froriep"])
+
+            # Smart NL search ("receipt for cabinets from Woodhaven") -> transparent parsed OCR match
+            r_smart = cli.post("/api/photo-vault/search", json={"smart": "receipt for cabinets from Woodhaven"}).get_json()
+            self.assertEqual(r_smart["count"], 1)
+            self.assertIn("woodhaven", r_smart["effective_filters"]["ocr"].lower())
+
+            # Exclude people ("NOT Jenna") -> 0 matches
+            r_excl = cli.post("/api/photo-vault/search", json={"exclude_people": ["Jenna"]}).get_json()
+            self.assertEqual(r_excl["count"], 0)
+
+            # Visual similarity endpoint
+            embs = np.array([[1.0, 0.0, 0.0]], dtype=np.float16)
+            pai._save_siglip_store(root, ["s1"], embs, "mock", "mock")
+            r_sim = cli.get("/api/photo-vault/similar/s1").get_json()
+            self.assertEqual(r_sim["count"], 0)
+            self.assertEqual(r_sim["source_sha256"], "s1")
+
+            # Summary includes places & takeout fields cleanly
+            summ = cli.get("/api/photo-vault/summary").get_json()
+            self.assertIn("places_indexed", summ)
+            self.assertIn("top_places", summ)
+            self.assertEqual(summ["named_people"][0]["name"], "Jenna Froriep")
 
 
 if __name__ == "__main__":
