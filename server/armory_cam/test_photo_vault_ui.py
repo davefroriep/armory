@@ -51,20 +51,38 @@ class TestPhotoVaultUI(unittest.TestCase):
             conn.close()
 
             app = Flask(__name__)
-            pvu.register_photo_vault_routes(app, archive_root=root, syncthing_cfg=cfg_p)
+            pvu.register_photo_vault_routes(app, archive_root=root, syncthing_cfg=cfg_p, prewarm=False)
             cli = app.test_client()
 
             self.assertEqual(cli.get("/photo-search").status_code, 200)
             self.assertEqual(cli.get("/api/photo-vault/syncthing-qr.png").status_code, 200)
 
-            # Path traversal MUST be rejected
-            r_bad = cli.get("/api/photo-vault/media/../../etc/passwd")
-            self.assertEqual(r_bad.status_code, 404)
-            r_bad.close()
+            # Path traversal & internal DB/JSON/hidden-file exposure MUST be rejected
+            (root / ".models").mkdir()
+            Image.new("RGB", (16, 16), (0, 0, 0)).save(root / ".models" / "secret.jpg", format="JPEG")
+            for forbidden in (
+                "/api/photo-vault/media/../../etc/passwd",
+                "/api/photo-vault/media/photo_ai.sqlite",
+                "/api/photo-vault/media/photo_index.sqlite",
+                "/api/photo-vault/media/.models/secret.jpg",
+            ):
+                r_bad = cli.get(forbidden)
+                self.assertEqual(r_bad.status_code, 404, f"Expected 404 for {forbidden}")
+                r_bad.close()
 
-            r_ok = cli.get("/api/photo-vault/media/2024/2024-07/receipt.jpg?w=120")
-            self.assertEqual(r_ok.status_code, 200)
-            r_ok.close()
+            # Valid photo and .face_crops thumbnail MUST succeed
+            for allowed in (
+                "/api/photo-vault/media/2024/2024-07/receipt.jpg?w=120",
+                "/api/photo-vault/media/.face_crops/1.jpg",
+            ):
+                r_ok = cli.get(allowed)
+                self.assertEqual(r_ok.status_code, 200, f"Expected 200 for {allowed}")
+                r_ok.close()
+
+            # Malformed numeric inputs must safely clamp (never HTTP 500)
+            r_mal = cli.post("/api/photo-vault/search", json={"min_visual": "not-a-num", "limit": "bad", "offset": -10})
+            self.assertEqual(r_mal.status_code, 200)
+            self.assertIn("elapsed_ms", r_mal.get_json())
 
             # OCR strict match vs zero-match
             r_hit = cli.post("/api/photo-vault/search", json={"ocr": "woodhaven"}).get_json()

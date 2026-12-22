@@ -17,6 +17,21 @@ from flask import Flask, Response, abort, jsonify, request, send_file
 SKILL_SCRIPTS_DIR = Path(r"C:\Users\davef\.gemini\config\skills\pixel-media-grabber\scripts")
 DEFAULT_ARCHIVE_ROOT = Path(r"S:\PhotoArchive")
 SYNCTHING_CONFIG_PATH = Path(r"C:\Users\davef\Tools\syncthing\config\config.xml")
+_SERVABLE_MEDIA_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".gif", ".bmp", ".tif", ".tiff"}
+
+
+def _safe_int(val: Any, default: int, lo: int, hi: int) -> int:
+    try:
+        return max(lo, min(hi, int(val)))
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_float(val: Any, default: float, lo: float, hi: float) -> float:
+    try:
+        return max(lo, min(hi, float(val)))
+    except (TypeError, ValueError):
+        return default
 
 try:
     import pillow_heif  # type: ignore
@@ -216,9 +231,15 @@ details summary{cursor:pointer;font-size:12px;color:var(--acc);font-weight:600;u
 
     <div class="bar" style="margin:0 0 8px">
       <div class="meta" id="resMeta"></div>
-      <button class="btn xs" id="btnExitSimilar" type="button" style="display:none">← Back to Search</button>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <button class="btn xs" id="btnOcrHint" type="button" style="display:none;border-color:var(--purp);color:var(--purp)"></button>
+        <button class="btn xs" id="btnExitSimilar" type="button" style="display:none">← Back to Search</button>
+      </div>
     </div>
     <div class="results" id="resGrid"></div>
+    <div id="loadMoreWrap" style="display:none;text-align:center;margin:14px 0">
+      <button class="btn acc" id="btnLoadMore" type="button">Load More</button>
+    </div>
   </section>
 
   <section class="panel" id="tab-people">
@@ -289,12 +310,22 @@ let TOP_PLACES = [];
 let SELECTED_PLACE = '';
 let CURRENT_LB_SHA = '';
 let LAST_ITEMS = [];
+let NEXT_OFFSET = 0;
+let TOTAL_MATCHING = 0;
+let LAST_HARD_POOL = 0;
+let SEARCH_SEQ = 0;
+let SEARCH_ABORT = null;
+let OCR_HINT_QUERY = '';
 
 function toast(msg){
   const t = $('#toast'); t.textContent = msg; t.style.display = 'block';
   clearTimeout(window._tt); window._tt = setTimeout(() => t.style.display = 'none', 2600);
 }
 function esc(s){ return String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])); }
+function mediaUrl(relPath, qs=''){
+  const enc = String(relPath || '').split('/').map(seg => encodeURIComponent(seg)).join('/');
+  return `/api/photo-vault/media/${enc}${qs}`;
+}
 
 document.querySelectorAll('.tab').forEach(btn => {
   btn.addEventListener('click', () => {
@@ -398,41 +429,60 @@ function renderActivePills(eff){
   bar.innerHTML = pills.join('');
 }
 
-function renderCards(items){
-  LAST_ITEMS = items || [];
-  $('#resGrid').innerHTML = LAST_ITEMS.map((it, idx) => {
-    const src = `/api/photo-vault/media/${encodeURI(it.rel_path)}?w=420`;
-    const ppl = (it.people || []).map(n => `<span class="tag p">${esc(n)}</span>`).join('');
-    const vtag = it.visual_score != null ? `<span class="tag">vis ${Number(it.visual_score).toFixed(2)}</span>` : '';
-    const ftag = it.favorited ? `<span class="tag fav">★</span>` : '';
-    const pl = it.place_name ? `<div class="card-place">📍 ${esc(it.place_name)}</div>` : '';
-    const ocr = it.ocr_text ? `<div class="ocr-snip">${esc(it.ocr_text.slice(0,120))}</div>` : '';
-    const canSim = it.siglip_idx != null && it.siglip_idx >= 0;
-    return `<div class="card">
-      <div class="card-img-wrap">
-        <img loading="lazy" src="${src}" data-idx="${idx}" alt="${esc(it.orig_name)}">
-        ${canSim ? `<button type="button" class="sim-btn" data-sim="${esc(it.sha256)}">Similar</button>` : ''}
-      </div>
-      <div class="card-b">
-        <div class="card-top"><div class="card-date">${esc(it.local_date)}</div>${pl}</div>
-        <div class="card-tags">${ftag}${ppl}${vtag}</div>
-        ${ocr}
-      </div>
-    </div>`;
-  }).join('') || '<div class="meta">0 matches under these strict constraints (no loose filler padded).</div>';
+function _cardHtml(it, idx){
+  const src = mediaUrl(it.rel_path, '?w=420');
+  const ppl = (it.people || []).map(n => `<span class="tag p">${esc(n)}</span>`).join('');
+  const vtag = it.visual_score != null ? `<span class="tag">vis ${Number(it.visual_score).toFixed(2)}</span>` : '';
+  const ftag = it.favorited ? `<span class="tag fav">★</span>` : '';
+  const pl = it.place_name ? `<div class="card-place">📍 ${esc(it.place_name)}</div>` : '';
+  const ocr = it.ocr_text ? `<div class="ocr-snip">${esc(it.ocr_text.slice(0,120))}</div>` : '';
+  const canSim = it.siglip_idx != null && it.siglip_idx >= 0;
+  return `<div class="card">
+    <div class="card-img-wrap">
+      <img loading="lazy" src="${src}" data-idx="${idx}" alt="${esc(it.orig_name)}">
+      ${canSim ? `<button type="button" class="sim-btn" data-sim="${esc(it.sha256)}">Similar</button>` : ''}
+    </div>
+    <div class="card-b">
+      <div class="card-top"><div class="card-date">${esc(it.local_date)}</div>${pl}</div>
+      <div class="card-tags">${ftag}${ppl}${vtag}</div>
+      ${ocr}
+    </div>
+  </div>`;
+}
 
-  $('#resGrid').querySelectorAll('img[data-idx]').forEach(img => {
+function _bindCardEvents(container){
+  container.querySelectorAll('img[data-idx]').forEach(img => {
+    if (img.dataset.bound) return;
+    img.dataset.bound = '1';
     img.addEventListener('click', () => openLightbox(LAST_ITEMS[Number(img.dataset.idx)]));
   });
-  $('#resGrid').querySelectorAll('[data-sim]').forEach(btn => {
+  container.querySelectorAll('[data-sim]').forEach(btn => {
+    if (btn.dataset.bound) return;
+    btn.dataset.bound = '1';
     btn.addEventListener('click', e => { e.stopPropagation(); runSimilar(btn.dataset.sim); });
   });
+}
+
+function renderCards(items, append=false){
+  const grid = $('#resGrid');
+  if (append){
+    const startIdx = LAST_ITEMS.length;
+    LAST_ITEMS = LAST_ITEMS.concat(items || []);
+    if (items && items.length){
+      grid.insertAdjacentHTML('beforeend', items.map((it, i) => _cardHtml(it, startIdx + i)).join(''));
+    }
+  } else {
+    LAST_ITEMS = items || [];
+    grid.innerHTML = LAST_ITEMS.map((it, idx) => _cardHtml(it, idx)).join('')
+      || '<div class="meta">0 matches under these strict constraints (no loose filler padded).</div>';
+  }
+  _bindCardEvents(grid);
 }
 
 function openLightbox(it){
   if (!it) return;
   CURRENT_LB_SHA = it.sha256;
-  $('#lbImg').src = `/api/photo-vault/media/${encodeURI(it.rel_path)}`;
+  $('#lbImg').src = mediaUrl(it.rel_path);
   const parts = [it.local_date, it.place_name, it.album_name ? ('Album: ' + it.album_name) : '', (it.people||[]).join(', '), it.orig_name].filter(Boolean);
   $('#lbCap').textContent = parts.join(' · ');
   if (it.ocr_text){
@@ -459,6 +509,8 @@ $('#lbSimilar').addEventListener('click', () => {
 async function runSimilar(sha){
   $('#resMeta').textContent = 'Finding visually similar photos…';
   $('#btnExitSimilar').style.display = 'inline-block';
+  $('#btnOcrHint').style.display = 'none';
+  $('#loadMoreWrap').style.display = 'none';
   const d = await (await fetch(`/api/photo-vault/similar/${encodeURIComponent(sha)}?limit=60`)).json();
   if (d.error){
     $('#resMeta').textContent = 'Visual similarity unavailable: ' + d.error;
@@ -474,8 +526,28 @@ $('#btnExitSimilar').addEventListener('click', () => {
   runSearch();
 });
 
-async function runSearch(){
+$('#btnOcrHint').addEventListener('click', () => {
+  if (!OCR_HINT_QUERY) return;
+  $('#fSmart').value = '';
+  $('#fVisual').value = '';
+  $('#fOcr').value = OCR_HINT_QUERY;
+  $('#advDrawer').open = true;
+  runSearch(false);
+});
+
+$('#btnLoadMore').addEventListener('click', () => runSearch(true));
+
+async function runSearch(append=false){
   $('#btnExitSimilar').style.display = 'none';
+  if (!append){
+    NEXT_OFFSET = 0;
+    $('#btnOcrHint').style.display = 'none';
+    $('#loadMoreWrap').style.display = 'none';
+  }
+  if (SEARCH_ABORT){ try { SEARCH_ABORT.abort(); } catch(_){} }
+  SEARCH_ABORT = new AbortController();
+  const seq = ++SEARCH_SEQ;
+
   const kindVal = $('#fKind').value;
   const payload = {
     smart: $('#fSmart').value.trim(),
@@ -492,31 +564,72 @@ async function runSearch(){
     since: $('#fSince').value,
     until: $('#fUntil').value,
     limit: 60,
+    offset: append ? NEXT_OFFSET : 0,
   };
-  $('#resMeta').textContent = 'Searching strictly…';
-  const d = await (await fetch('/api/photo-vault/search', {
-    method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)
-  })).json();
+  if (append){
+    $('#btnLoadMore').disabled = true;
+    $('#btnLoadMore').textContent = 'Loading…';
+  } else {
+    $('#resMeta').textContent = 'Searching strictly…';
+  }
+  let d;
+  try {
+    const resp = await fetch('/api/photo-vault/search', {
+      method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload),
+      signal: SEARCH_ABORT.signal,
+    });
+    d = await resp.json();
+  } catch (err) {
+    if (err && err.name === 'AbortError') return;
+    $('#resMeta').textContent = 'Search failed: ' + (err && err.message ? err.message : 'network error');
+    $('#btnLoadMore').disabled = false;
+    return;
+  }
+  if (seq !== SEARCH_SEQ) return;
+
   renderActivePills(d.effective_filters || null);
   if (d.strict_note){
     $('#resMeta').textContent = d.strict_note;
     renderCards([]);
+    $('#loadMoreWrap').style.display = 'none';
     return;
   }
-  $('#resMeta').textContent = `${Number(d.total_matching||0).toLocaleString()} exact match(es) (from ${Number(d.hard_pool_count||0).toLocaleString()} hard-filtered photos; showing ${d.count})`;
-  renderCards(d.items || []);
+  renderCards(d.items || [], append);
+  TOTAL_MATCHING = Number(d.total_matching || 0);
+  LAST_HARD_POOL = Number(d.hard_pool_count || 0);
+  NEXT_OFFSET = Number(d.next_offset || LAST_ITEMS.length);
+  const msStr = d.elapsed_ms != null ? ` · ${Math.round(Number(d.elapsed_ms))} ms` : '';
+  $('#resMeta').textContent = `${TOTAL_MATCHING.toLocaleString()} exact match(es) (from ${LAST_HARD_POOL.toLocaleString()} hard-filtered photos; showing ${LAST_ITEMS.length.toLocaleString()})${msStr}`;
+
+  if (d.ocr_hint_count && d.ocr_hint_query){
+    OCR_HINT_QUERY = d.ocr_hint_query;
+    $('#btnOcrHint').textContent = `🔤 Also ${Number(d.ocr_hint_count).toLocaleString()} exact printed-text match(es) → Switch to Text`;
+    $('#btnOcrHint').style.display = 'inline-block';
+  } else {
+    OCR_HINT_QUERY = '';
+    $('#btnOcrHint').style.display = 'none';
+  }
+
+  const remaining = Math.max(0, TOTAL_MATCHING - LAST_ITEMS.length);
+  if (d.has_more && remaining > 0){
+    $('#btnLoadMore').disabled = false;
+    $('#btnLoadMore').textContent = `Load More (${remaining.toLocaleString()} remaining)`;
+    $('#loadMoreWrap').style.display = 'block';
+  } else {
+    $('#loadMoreWrap').style.display = 'none';
+  }
 }
 
-$('#btnSearch').addEventListener('click', runSearch);
-$('#btnApplyAdv').addEventListener('click', runSearch);
+$('#btnSearch').addEventListener('click', () => runSearch(false));
+$('#btnApplyAdv').addEventListener('click', () => runSearch(false));
 $('#btnClear').addEventListener('click', () => {
   $('#fSmart').value = ''; $('#fVisual').value = ''; $('#fOcr').value = ''; $('#fPlace').value = '';
   $('#fSince').value = ''; $('#fUntil').value = ''; $('#fKind').value = ''; $('#fSort').value = 'relevance';
   $('#fFav').checked = false;
   INCLUDE_PEOPLE.clear(); EXCLUDE_PEOPLE.clear(); SELECTED_PLACE = '';
-  renderPeopleChips(); renderPlaceChips(); renderActivePills(null); runSearch();
+  renderPeopleChips(); renderPlaceChips(); renderActivePills(null); runSearch(false);
 });
-['#fSmart','#fVisual','#fOcr','#fPlace'].forEach(sel => $(sel).addEventListener('keydown', e => { if (e.key === 'Enter') runSearch(); }));
+['#fSmart','#fVisual','#fOcr','#fPlace'].forEach(sel => $(sel).addEventListener('keydown', e => { if (e.key === 'Enter') runSearch(false); }));
 
 async function loadClusters(){
   const d = await (await fetch('/api/photo-vault/clusters')).json();
@@ -545,7 +658,7 @@ async function loadClusters(){
   $('#clusterList').innerHTML = cl.map(c => `
     <div class="cluster-card" data-cid="${c.cluster_id}">
       <div class="meta" style="margin-bottom:6px"><strong>Cluster #${c.cluster_id}</strong> · ${c.face_count} photo(s)</div>
-      <div class="crop-strip">${(c.crops||[]).map(cr => `<img loading="lazy" src="/api/photo-vault/media/${encodeURI(cr)}">`).join('')}</div>
+      <div class="crop-strip">${(c.crops||[]).map(cr => `<img loading="lazy" src="${mediaUrl(cr)}">`).join('')}</div>
       <div class="chips">${presets.map(n => `<button type="button" class="chip" data-quick="${esc(n)}">${esc(n)}</button>`).join('')}</div>
       <div class="assign-row">
         <input type="text" placeholder="Type name (or tap chip above)">
@@ -585,7 +698,15 @@ def register_photo_vault_routes(
     *,
     archive_root: Path = DEFAULT_ARCHIVE_ROOT,
     syncthing_cfg: Path = SYNCTHING_CONFIG_PATH,
+    prewarm: bool = True,
 ) -> None:
+    if prewarm:
+        try:
+            _, pai = _load_photo_modules()
+            pai.warm_siglip_text_async(archive_root)
+        except Exception:
+            pass
+
     @app.get("/photo-search")
     def photo_search_page() -> Response:
         return Response(PHOTO_SEARCH_HTML, mimetype="text/html; charset=utf-8")
@@ -621,8 +742,10 @@ def register_photo_vault_routes(
         favorited_only = bool(body.get("favorited_only")) or bool(parsed.get("favorited_only"))
         since = str(body.get("since") or "").strip() or str(parsed.get("since") or "")
         until = str(body.get("until") or "").strip() or str(parsed.get("until") or "")
-        min_visual = float(body.get("min_visual") if body.get("min_visual") is not None else 0.08)
+        min_visual = _safe_float(body.get("min_visual"), 0.08, 0.0, 1.0)
         sort_mode = str(body.get("sort") or "relevance")
+        limit = _safe_int(body.get("limit"), 60, 1, 120)
+        offset = _safe_int(body.get("offset"), 0, 0, 500_000)
 
         res = pai.hard_constraint_search(
             archive_root,
@@ -640,7 +763,8 @@ def register_photo_vault_routes(
             since=since,
             until=until,
             filename=str(body.get("filename") or ""),
-            limit=min(120, max(1, int(body.get("limit") or 60))),
+            limit=limit,
+            offset=offset,
         )
         res["effective_filters"] = {
             "people": res.get("resolved_people") or people,
@@ -731,13 +855,19 @@ def register_photo_vault_routes(
         base = archive_root.resolve()
         target = (base / rel_path).resolve()
         try:
-            target.relative_to(base)
+            rel_norm = target.relative_to(base)
         except ValueError:
+            abort(404)
+        # Strict allowlist: NEVER serve SQLite DBs, JSON status/shas, .npy embeddings, ONNX models, or hidden dotfiles (except .face_crops/*)
+        suf = target.suffix.lower()
+        if suf not in _SERVABLE_MEDIA_EXTS:
+            abort(404)
+        parts = rel_norm.parts
+        if any(pt.startswith(".") and not (i == 0 and pt == ".face_crops") for i, pt in enumerate(parts)):
             abort(404)
         if not target.exists() or not target.is_file():
             abort(404)
         w_req = request.args.get("w", type=int)
-        suf = target.suffix.lower()
         is_heic = suf in (".heic", ".heif") and _HEIF_READY
         if (w_req and 64 <= w_req <= 1200 and suf in (".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif")) or is_heic:
             try:
