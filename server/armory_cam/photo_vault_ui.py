@@ -176,6 +176,12 @@ input[type=range]{width:100%;accent-color:var(--acc)}
 .tag.p{border-color:var(--ok);color:var(--ok)}
 .tag.fav{border-color:var(--warn);color:var(--warn)}
 .ocr-snip{font-size:11px;color:var(--mut);overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-break:break-word}
+.filter-drawers{display:flex;gap:8px 14px;flex-wrap:wrap;margin-top:8px}
+.filter-drawers details{flex:0 1 auto}
+.filter-drawers details[open]{flex:1 1 100%}
+.filter-drawers summary{margin-top:0;display:inline-flex;align-items:center;gap:4px;padding:4px 9px;border:1px solid var(--bd);border-radius:999px;background:var(--card2);color:var(--tx);font-size:12px;list-style:none}
+.filter-drawers summary::-webkit-details-marker{display:none}
+.filter-drawers details[open] > summary{border-color:var(--acc);color:var(--acc);margin-bottom:6px}
 details summary{cursor:pointer;font-size:12px;color:var(--acc);font-weight:600;user-select:none;margin-top:8px}
 .cluster-card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:10px;margin-bottom:10px}
 .crop-strip{display:flex;gap:6px;overflow-x:auto;padding-bottom:6px}
@@ -239,68 +245,71 @@ footer.rev{text-align:center;font-size:11px;color:var(--mut);padding:14px 8px 20
         <button class="btn purp" id="btnToggleAskAi" type="button" title="Ask Gemini Pro about the current filtered results">✨ Ask AI</button>
         <button class="btn" id="btnClear" type="button">Clear</button>
       </div>
-      <div class="pill-bar" id="activePills"></div>
+      <div class="pill-bar" id="activePills" style="display:none"></div>
 
-      <div style="margin-top:10px">
-        <div class="meta">People (1 tap = <strong style="color:var(--ok)">Must Include AND</strong>, 2 taps = <strong style="color:var(--bad)">Exclude NOT</strong>):</div>
-        <div class="chips" id="peopleChips"><span class="meta">Loading named people…</span></div>
-      </div>
+      <div class="filter-drawers">
+        <details id="peopleDrawer">
+          <summary id="peopleDrawerSum">👤 People</summary>
+          <div class="meta">1 tap = <strong style="color:var(--ok)">Include AND</strong>, 2 taps = <strong style="color:var(--bad)">Exclude NOT</strong>:</div>
+          <div class="chips" id="peopleChips"><span class="meta">Loading named people…</span></div>
+        </details>
 
-      <div id="placesRow" style="margin-top:8px;display:none">
-        <div class="meta">Top Friendly Places &amp; Towns:</div>
-        <div class="chips" id="placeChips"></div>
-      </div>
+        <details id="placesDrawer" style="display:none">
+          <summary id="placesDrawerSum">📍 Places</summary>
+          <div class="chips" id="placeChips"></div>
+        </details>
 
-      <details id="advDrawer">
-        <summary>Precision Filters (Visual, Exact OCR, Place/Venue/Street, Date, Media Kind, Bursts)</summary>
-        <div class="grid-form">
-          <label>Visual Scene (SigLIP)
-            <input id="fVisual" type="search" placeholder="house framing, at the beach…">
-          </label>
-          <label>Exact Printed Text / Album
-            <input id="fOcr" type="search" placeholder="woodhaven cabinets">
-          </label>
-          <label>Place / Venue / Street
-            <input id="fPlace" type="search" placeholder="Home, Ferguson Brielle, Hooper Ave…">
-          </label>
-          <label>Media Type
-            <select id="fKind">
-              <option value="">All Media</option>
-              <option value="hide_screenshots">Hide Screenshots</option>
-              <option value="photo">Camera Photos Only</option>
-              <option value="document">Docs &amp; Receipts Only</option>
-              <option value="screenshot">Screenshots Only</option>
-            </select>
-          </label>
-          <label>From Date
-            <input id="fSince" type="date">
-          </label>
-          <label>To Date
-            <input id="fUntil" type="date">
-          </label>
-          <label>Sort Order
-            <select id="fSort">
-              <option value="relevance">Best Visual Match</option>
-              <option value="newest">Newest First</option>
-              <option value="oldest">Oldest First</option>
-            </select>
-          </label>
-          <label>Visual Floor: <strong id="minVisVal">0.08</strong>
-            <input id="fMinVis" type="range" min="0.02" max="0.22" step="0.01" value="0.08">
-          </label>
-        </div>
-        <div class="bar">
-          <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center">
-            <label style="flex-direction:row;align-items:center;gap:6px;cursor:pointer">
-              <input id="fFav" type="checkbox"> <span>★ Favorites Only</span>
+        <details id="advDrawer">
+          <summary>⚙️ Filters</summary>
+          <div class="grid-form">
+            <label>Visual Scene (SigLIP)
+              <input id="fVisual" type="search" placeholder="house framing, at the beach…">
             </label>
-            <label style="flex-direction:row;align-items:center;gap:6px;cursor:pointer">
-              <input id="fCollapseBursts" type="checkbox" checked> <span>Collapse Burst Stacks</span>
+            <label>Exact Printed Text / Album
+              <input id="fOcr" type="search" placeholder="woodhaven cabinets">
+            </label>
+            <label>Place / Venue / Street
+              <input id="fPlace" type="search" placeholder="Home, Ferguson Brielle, Hooper Ave…">
+            </label>
+            <label>Media Type
+              <select id="fKind">
+                <option value="">All Media</option>
+                <option value="hide_screenshots">Hide Screenshots</option>
+                <option value="photo">Camera Photos Only</option>
+                <option value="document">Docs &amp; Receipts Only</option>
+                <option value="screenshot">Screenshots Only</option>
+              </select>
+            </label>
+            <label>From Date
+              <input id="fSince" type="date">
+            </label>
+            <label>To Date
+              <input id="fUntil" type="date">
+            </label>
+            <label>Sort Order
+              <select id="fSort">
+                <option value="relevance">Best Visual Match</option>
+                <option value="newest">Newest First</option>
+                <option value="oldest">Oldest First</option>
+              </select>
+            </label>
+            <label>Visual Floor: <strong id="minVisVal">0.08</strong>
+              <input id="fMinVis" type="range" min="0.02" max="0.22" step="0.01" value="0.08">
             </label>
           </div>
-          <button class="btn acc xs" id="btnApplyAdv" type="button">Apply Filters</button>
-        </div>
-      </details>
+          <div class="bar">
+            <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center">
+              <label style="flex-direction:row;align-items:center;gap:6px;cursor:pointer">
+                <input id="fFav" type="checkbox"> <span>★ Favorites Only</span>
+              </label>
+              <label style="flex-direction:row;align-items:center;gap:6px;cursor:pointer">
+                <input id="fCollapseBursts" type="checkbox" checked> <span>Collapse Burst Stacks</span>
+              </label>
+            </div>
+            <button class="btn acc xs" id="btnApplyAdv" type="button">Apply Filters</button>
+          </div>
+        </details>
+      </div>
     </div>
 
     <div id="askAiBox">
@@ -406,7 +415,7 @@ footer.rev{text-align:center;font-size:11px;color:var(--mut);padding:14px 8px 20
   </section>
 </main>
 
-<footer class="rev">Photo Vault Rev v2.0 — 2026-12-22 · Local Strict AI Search, Map &amp; Friendly Places</footer>
+<footer class="rev">Photo Vault Rev v2.1 — 2026-12-22 · Local Strict AI Search, Map &amp; Friendly Places</footer>
 
 <div id="lb">
   <div class="lb-inner" id="lbInner">
@@ -608,11 +617,7 @@ async function loadSummary(){
   }
   $('#kpiBar').innerHTML = `
     ${livePill}
-    <span class="kpi">Photos: ${Number(d.total_photos||0).toLocaleString()}</span>
-    <span class="kpi">People: ${Number((d.named_people||[]).length)}</span>
-    <span class="kpi">Places: ${Number(d.places_indexed||0).toLocaleString()}</span>
-    <span class="kpi">SigLIP: ${Number(d.siglip_indexed||0).toLocaleString()}</span>
-    <span class="kpi">OCR: ${Number(d.ocr_with_text||0).toLocaleString()}</span>`;
+    <span class="kpi">${Number(d.total_photos||0).toLocaleString()} photos · ${Number((d.named_people||[]).length)} people · ${Number(d.places_indexed||0).toLocaleString()} places</span>`;
   $('#stDevId').textContent = d.syncthing_device_id || 'Not configured';
   NAMED_PEOPLE = d.named_people || [];
   TOP_PLACES = d.top_places || [];
@@ -625,6 +630,8 @@ async function loadSummary(){
 
 function renderPeopleChips(){
   const box = $('#peopleChips');
+  const activeCnt = INCLUDE_PEOPLE.size + EXCLUDE_PEOPLE.size;
+  $('#peopleDrawerSum').textContent = `👤 People (${NAMED_PEOPLE.length})${activeCnt ? ' · ' + activeCnt + ' active' : ''}`;
   if (!NAMED_PEOPLE.length){
     box.innerHTML = '<span class="meta">No named people yet — name clusters in 👤 People &amp; Faces.</span>';
     return;
@@ -653,10 +660,11 @@ function renderPeopleChips(){
 }
 
 function renderPlaceChips(){
-  const row = $('#placesRow');
+  const drawer = $('#placesDrawer');
   const box = $('#placeChips');
-  if (!TOP_PLACES.length){ row.style.display = 'none'; return; }
-  row.style.display = 'block';
+  if (!TOP_PLACES.length){ drawer.style.display = 'none'; return; }
+  drawer.style.display = 'block';
+  $('#placesDrawerSum').textContent = `📍 Places (${Math.min(14, TOP_PLACES.length)})${SELECTED_PLACE ? ' · ' + SELECTED_PLACE : ''}`;
   box.innerHTML = TOP_PLACES.slice(0, 14).map(pl => {
     const label = pl.place_name || pl.place_city || '';
     const qval = pl.venue_name || pl.place_city || pl.place_name || '';
@@ -705,7 +713,7 @@ function renderSavedPlacesList(){
 
 function renderActivePills(eff){
   const bar = $('#activePills');
-  if (!eff){ bar.innerHTML = ''; return; }
+  if (!eff){ bar.innerHTML = ''; bar.style.display = 'none'; return; }
   const pills = [];
   (eff.people || []).forEach(n => pills.push(`<span class="pill ok">✓ Person: ${esc(n)}</span>`));
   (eff.exclude_people || []).forEach(n => pills.push(`<span class="pill bad">✕ Exclude: ${esc(n)}</span>`));
@@ -717,8 +725,8 @@ function renderActivePills(eff){
   if (eff.media_kind) pills.push(`<span class="pill">Type: ${esc(eff.media_kind)}</span>`);
   else if (eff.hide_screenshots) pills.push(`<span class="pill">Hide Screenshots</span>`);
   if (eff.favorited_only) pills.push(`<span class="pill">★ Favorites</span>`);
-  if (eff.collapse_bursts) pills.push(`<span class="pill purp">Bursts Collapsed</span>`);
   bar.innerHTML = pills.join('');
+  bar.style.display = pills.length ? 'flex' : 'none';
 }
 
 function cardHtml(it, idx){
