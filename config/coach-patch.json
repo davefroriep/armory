@@ -369,6 +369,21 @@
           ]
         }
       }
+    },
+    {
+      "id": "2026-12-22-single-cam-db-lifts-v1",
+      "label": "Drop Smith Cam from DB Curl, DB Row & Seated DB Shoulder Press (Rack Cam only)",
+      "exerciseCams": {
+        "dumbbell-curl": [
+          "Rack Cam"
+        ],
+        "dumbbell-row": [
+          "Rack Cam"
+        ],
+        "seated-dumbbell-shoulder-press": [
+          "Rack Cam"
+        ]
+      }
     }
   ]
 }

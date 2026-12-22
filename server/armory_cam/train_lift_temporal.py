@@ -161,7 +161,9 @@ def load_dataset(npz_path: Path) -> list[dict[str, Any]]:
                 "weight": float(weights[i]),
                 "gt_reps": float(gt_reps[i]),
                 "has_margin": bool(has_margin[i]),
-                "is_negative": str(tiers[i]) == "confirmed_negative",
+                "is_negative": str(tiers[i]) in ("confirmed_negative", "mined_negative"),
+                "is_confirmed_negative": str(tiers[i]) == "confirmed_negative",
+                "is_mined_negative": str(tiers[i]) == "mined_negative",
             }
         )
     return samples
@@ -239,32 +241,48 @@ def build_augmented_batch(
     rng: random.Random,
     *,
     batch_size: int = 16,
-    neg_prob: float = 0.14,
+    neg_prob: float = 0.28,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Generate one padded batch with real idle boundary splicing & negative sequences."""
+    """Generate one padded batch with balanced positive/negative sampling & idle boundary splicing."""
     batch_x: list[np.ndarray] = []
     batch_y: list[np.ndarray] = []
     batch_m: list[np.ndarray] = []
     batch_w: list[float] = []
     batch_reps: list[float] = []
 
+    pos_samples = [s for s in train_samples if not s["is_negative"]]
+    neg_samples = [s for s in train_samples if s["is_negative"]]
+    conf_neg_samples = [s for s in neg_samples if s.get("is_confirmed_negative")]
+
     for _ in range(batch_size):
-        if rng.random() < neg_prob and idle_snippets:
-            # Synthesized idle negative sequence (real idle snippets or empty-room zeros)
-            t_len = rng.randint(40, 220)
-            if rng.random() < 0.20:
-                x = np.zeros((t_len, 28), dtype=np.float32)
+        if rng.random() < neg_prob and (neg_samples or idle_snippets):
+            # Mix real full-clip negatives (human confirmed + mined tape) and synthesized idle chunks
+            pick_real = bool(neg_samples) and (not idle_snippets or rng.random() < 0.62)
+            if pick_real:
+                # Oversample human-confirmed negatives slightly when available
+                if conf_neg_samples and rng.random() < 0.40:
+                    s = rng.choice(conf_neg_samples)
+                else:
+                    s = rng.choice(neg_samples)
+                x = _augment_features(s["features"].copy(), rng)
+                y = np.zeros((len(x),), dtype=np.float32)
+                w = float(s["weight"])
             else:
-                x = _augment_features(_sample_idle_chunk(idle_snippets, t_len, rng), rng)
-            y = np.zeros((t_len,), dtype=np.float32)
+                t_len = rng.randint(40, 220)
+                if rng.random() < 0.15:
+                    x = np.zeros((t_len, 28), dtype=np.float32)
+                else:
+                    x = _augment_features(_sample_idle_chunk(idle_snippets, t_len, rng), rng)
+                y = np.zeros((t_len,), dtype=np.float32)
+                w = 1.6
             batch_x.append(x)
             batch_y.append(y)
-            batch_m.append(np.ones((t_len,), dtype=np.float32))
-            batch_w.append(1.5)
+            batch_m.append(np.ones((len(x),), dtype=np.float32))
+            batch_w.append(w)
             batch_reps.append(-1.0)
             continue
 
-        s = rng.choice(train_samples)
+        s = rng.choice(pos_samples if pos_samples else train_samples)
         x = s["features"].copy()
         y = s["labels"].copy()
         rep_target = float(s["gt_reps"]) if (s["gt_reps"] > 0 and not s["is_negative"]) else -1.0
@@ -342,6 +360,19 @@ def compute_loss(
     else:
         rep_loss = active_logits.sum() * 0.0
 
+    # Clip-level peak false-positive suppression on negative sequences (targets top-6 ~1.2s spikes)
+    neg_has = (y.sum(dim=1) <= 0.5).float()
+    if neg_has.sum() > 0:
+        masked_logits = active_logits.masked_fill(mask <= 0.5, -20.0)
+        k_top = min(6, active_logits.shape[1])
+        topk_vals = torch.topk(masked_logits, k=k_top, dim=1).values
+        neg_peak_per = F.binary_cross_entropy_with_logits(
+            topk_vals, torch.zeros_like(topk_vals), reduction="none"
+        ).mean(dim=1)
+        neg_peak_loss = (neg_peak_per * neg_has * sample_w).sum() / torch.clamp((neg_has * sample_w).sum(), min=1.0)
+    else:
+        neg_peak_loss = active_logits.sum() * 0.0
+
     # Small smoothness regularizer to discourage flickering predictions
     if active_logits.shape[1] > 1:
         diff = torch.abs(torch.sigmoid(active_logits[:, 1:]) - torch.sigmoid(active_logits[:, :-1]))
@@ -350,7 +381,7 @@ def compute_loss(
     else:
         smooth_loss = active_logits.sum() * 0.0
 
-    return bce_loss + 0.50 * dice_loss + 0.10 * rep_loss + 0.15 * smooth_loss
+    return bce_loss + 0.50 * dice_loss + 0.40 * neg_peak_loss + 0.10 * rep_loss + 0.15 * smooth_loss
 
 
 def decode_active_span(
@@ -485,6 +516,11 @@ def evaluate_samples(
     rep_errs: list[float] = []
     neg_total = 0
     neg_rejected = 0
+    conf_neg_total = 0
+    conf_neg_rejected = 0
+    mined_neg_total = 0
+    mined_neg_rejected = 0
+    missed_pos = 0
 
     for s in samples:
         probs, rd = predict_sample(model, s["features"], device)
@@ -497,6 +533,14 @@ def evaluate_samples(
             neg_total += 1
             if span is None:
                 neg_rejected += 1
+            if s.get("is_confirmed_negative"):
+                conf_neg_total += 1
+                if span is None:
+                    conf_neg_rejected += 1
+            elif s.get("is_mined_negative"):
+                mined_neg_total += 1
+                if span is None:
+                    mined_neg_rejected += 1
             continue
 
         if s["has_margin"]:
@@ -504,6 +548,7 @@ def evaluate_samples(
                 start_errs.append(abs(span[0] - s["trim_start"]))
                 end_errs.append(abs(span[1] - s["trim_end"]))
             else:
+                missed_pos += 1
                 # Penalize complete miss with full set half-duration
                 dur_set = max(1.0, s["trim_end"] - s["trim_start"])
                 start_errs.append(dur_set * 0.5)
@@ -524,10 +569,15 @@ def evaluate_samples(
         "start_mae_sec": round(float(np.mean(start_errs)), 3) if start_errs else None,
         "end_mae_sec": round(float(np.mean(end_errs)), 3) if end_errs else None,
         "margin_clips": len(start_errs),
+        "missed_margin_clips": missed_pos,
         "rep_mae": round(float(np.mean(rep_errs)), 3) if rep_errs else None,
         "rep_clips": len(rep_errs),
         "neg_rejected": neg_rejected,
         "neg_total": neg_total,
+        "confirmed_neg_rejected": conf_neg_rejected,
+        "confirmed_neg_total": conf_neg_total,
+        "mined_neg_rejected": mined_neg_rejected,
+        "mined_neg_total": mined_neg_total,
     }
 
 
@@ -547,6 +597,10 @@ def evaluate_baseline_detector(
     end_errs: list[float] = []
     neg_total = 0
     neg_rejected = 0
+    conf_neg_total = 0
+    conf_neg_rejected = 0
+    mined_neg_total = 0
+    mined_neg_rejected = 0
     missed_pos = 0
     matched_profiles = 0
 
@@ -574,6 +628,14 @@ def evaluate_baseline_detector(
             neg_total += 1
             if not blocks:
                 neg_rejected += 1
+            if s.get("is_confirmed_negative"):
+                conf_neg_total += 1
+                if not blocks:
+                    conf_neg_rejected += 1
+            elif s.get("is_mined_negative"):
+                mined_neg_total += 1
+                if not blocks:
+                    mined_neg_rejected += 1
             continue
         if not s["has_margin"]:
             continue
@@ -595,6 +657,10 @@ def evaluate_baseline_detector(
         "missed_margin_clips": missed_pos,
         "neg_rejected": neg_rejected,
         "neg_total": neg_total,
+        "confirmed_neg_rejected": conf_neg_rejected,
+        "confirmed_neg_total": conf_neg_total,
+        "mined_neg_rejected": mined_neg_rejected,
+        "mined_neg_total": mined_neg_total,
     }
 
 
@@ -718,6 +784,11 @@ def main() -> int:
     oof_rep_errs: list[float] = []
     oof_neg_rej = 0
     oof_neg_tot = 0
+    oof_conf_neg_rej = 0
+    oof_conf_neg_tot = 0
+    oof_mined_neg_rej = 0
+    oof_mined_neg_tot = 0
+    oof_missed_margin = 0
     oof_idle_rej = 0
     oof_idle_tot = 0
     fold_reports: list[dict[str, Any]] = []
@@ -744,7 +815,9 @@ def main() -> int:
         print(
             f"[train] fold {fold}/{n_splits} (n={len(va)}): f1={m['frame_f1']} auc={m['roc_auc']} "
             f"start_mae={m['start_mae_sec']}s end_mae={m['end_mae_sec']}s rep_mae={m['rep_mae']} "
-            f"neg={m['neg_rejected']}/{m['neg_total']} idle={idle_m['idle_rejected']}/{idle_m['idle_clips']}"
+            f"conf_neg={m['confirmed_neg_rejected']}/{m['confirmed_neg_total']} "
+            f"mined_neg={m['mined_neg_rejected']}/{m['mined_neg_total']} "
+            f"idle={idle_m['idle_rejected']}/{idle_m['idle_clips']}"
         )
 
         # Accumulate exact out-of-fold predictions
@@ -757,12 +830,21 @@ def main() -> int:
                 oof_neg_tot += 1
                 if span is None:
                     oof_neg_rej += 1
+                if s.get("is_confirmed_negative"):
+                    oof_conf_neg_tot += 1
+                    if span is None:
+                        oof_conf_neg_rej += 1
+                elif s.get("is_mined_negative"):
+                    oof_mined_neg_tot += 1
+                    if span is None:
+                        oof_mined_neg_rej += 1
                 continue
             if s["has_margin"]:
                 if span is not None:
                     oof_start_errs.append(abs(span[0] - s["trim_start"]))
                     oof_end_errs.append(abs(span[1] - s["trim_end"]))
                 else:
+                    oof_missed_margin += 1
                     dur_set = max(1.0, s["trim_end"] - s["trim_start"])
                     oof_start_errs.append(dur_set * 0.5)
                     oof_end_errs.append(dur_set * 0.5)
@@ -780,10 +862,15 @@ def main() -> int:
         "start_mae_sec": round(float(np.mean(oof_start_errs)), 3) if oof_start_errs else None,
         "end_mae_sec": round(float(np.mean(oof_end_errs)), 3) if oof_end_errs else None,
         "margin_clips": len(oof_start_errs),
+        "missed_margin_clips": oof_missed_margin,
         "rep_mae": round(float(np.mean(oof_rep_errs)), 3) if oof_rep_errs else None,
         "rep_clips": len(oof_rep_errs),
         "neg_rejected": oof_neg_rej,
         "neg_total": oof_neg_tot,
+        "confirmed_neg_rejected": oof_conf_neg_rej,
+        "confirmed_neg_total": oof_conf_neg_tot,
+        "mined_neg_rejected": oof_mined_neg_rej,
+        "mined_neg_total": oof_mined_neg_tot,
         "idle_rejected": oof_idle_rej,
         "idle_clips": oof_idle_tot,
         "idle_rejection_rate": round(oof_idle_rej / oof_idle_tot, 4) if oof_idle_tot else None,

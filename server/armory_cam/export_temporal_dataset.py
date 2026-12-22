@@ -405,18 +405,345 @@ def classify_labeled_clip(
     return None, 0.0, 0.0, 0.0, f"excluded_{auto_status.lower() or 'unknown'}"
 
 
+def _sample_ts_window_frames(
+    seg_paths: list[Path],
+    cam_cfg: dict[str, Any],
+    *,
+    target_hz: float = SAMPLE_HZ,
+) -> tuple[list[tuple[float, np.ndarray]], float]:
+    """Decode consecutive MPEG-TS segments at `target_hz` with exact production v360 defish+crop."""
+    import armory_cam_server as acs  # noqa: E402
+
+    crop = tuple(cam_cfg.get("crop") or (0.0, 0.0, 1.0, 1.0))
+    rotate = int(cam_cfg.get("rotate") or 0)
+    tilt = float(cam_cfg.get("tilt") or 0.0)
+    defish = bool(cam_cfg.get("defish", False))
+
+    step_sec = 1.0 / max(0.5, target_hz)
+    next_t = 0.0
+    t_offset = 0.0
+    frames_t: list[tuple[float, np.ndarray]] = []
+
+    for sp in seg_paths:
+        cap = cv2.VideoCapture(str(sp))
+        if not cap.isOpened():
+            continue
+        try:
+            fps = float(cap.get(cv2.CAP_PROP_FPS) or 24.0)
+            if fps <= 1.0 or fps > 120.0:
+                fps = 24.0
+            fi = 0
+            while True:
+                ok, frame = cap.read()
+                if not ok or frame is None:
+                    break
+                t_s = t_offset + (fi / fps)
+                if t_s + 1e-6 >= next_t:
+                    xf = acs.apply_frame_transform(
+                        frame,
+                        crop=crop,
+                        rotate=rotate,
+                        apply_crop=True,
+                        tilt=tilt,
+                        defish=defish,
+                    )
+                    frames_t.append((float(t_s), xf))
+                    next_t += step_sec
+                fi += 1
+            t_offset += fi / fps
+        finally:
+            cap.release()
+    return frames_t, float(t_offset)
+
+
+def mine_tape_negatives(
+    root: Path,
+    out_dir: Path,
+    *,
+    imgsz: int = 480,
+    batch_size: int = 16,
+    max_rest_person_per_day_cam: int = 16,
+    max_rest_empty_per_day_cam: int = 5,
+    max_interset_per_sess_cam: int = 10,
+    win_segs: int = 9,
+    min_gap_sec: float = 60.0,
+) -> list[dict[str, Any]]:
+    """Mine pixel-matched negative windows from rest-day motion_* tapes and inter-set gym gaps.
+
+    Applies exact production v360 defish+crop from `config.json` (zero aspect-ratio shift)
+    and double-vets inter-set windows with `lift_detector` so zero unlogged sets sneak in.
+    """
+    tapes_root = root / "tapes"
+    if not tapes_root.is_dir():
+        return []
+
+    cfg_path = root / "config.json"
+    cam_by_slug: dict[str, dict[str, Any]] = {}
+    if cfg_path.is_file():
+        try:
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            for c in cfg.get("cameras") or []:
+                slug = str(c.get("slug") or "")
+                if slug in ("rack_cam", "smith_cam"):
+                    cam_by_slug[slug] = c
+        except Exception:
+            pass
+    if not cam_by_slug:
+        return []
+
+    # Collect all known workout dates & clip/set exclusion windows
+    workout_dates: set[str] = set()
+    excl_spans: list[tuple[int, int]] = []  # (startMs, endMs)
+    idx_path = root / "clips" / "index.jsonl"
+    if idx_path.is_file():
+        for ln in idx_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if not ln.strip():
+                continue
+            try:
+                r = json.loads(ln)
+            except json.JSONDecodeError:
+                continue
+            cs = int(r.get("startMs") or 0)
+            ce = int(r.get("endMs") or 0)
+            if cs > 0:
+                from datetime import datetime
+                workout_dates.add(datetime.fromtimestamp(cs / 1000.0).strftime("%Y-%m-%d"))
+                ce_eff = ce if ce > cs else (cs + 60_000)
+                excl_spans.append((cs - 45_000, ce_eff + 45_000))
+
+    bak_path = Path(r"J:\My Drive\Backups\ArmoryFit Backup\armory-fit-latest.json")
+    if bak_path.is_file():
+        try:
+            from datetime import datetime
+            bak = json.loads(bak_path.read_text(encoding="utf-8"))
+            for sess in bak.get("sessions") or []:
+                if not isinstance(sess, dict):
+                    continue
+                sm = int(sess.get("startMs") or 0)
+                if sm > 0:
+                    workout_dates.add(datetime.fromtimestamp(sm / 1000.0).strftime("%Y-%m-%d"))
+                for ex in sess.get("exs") or []:
+                    for st in (ex.get("sets") or []) if isinstance(ex, dict) else []:
+                        da = int((st or {}).get("doneAt") or 0)
+                        if da > 0:
+                            excl_spans.append((da - 90_000, da + 25_000))
+        except Exception:
+            pass
+
+    def _overlaps_excl(s_ms: int, e_ms: int) -> bool:
+        for es, ee in excl_spans:
+            if s_ms <= ee and e_ms >= es:
+                return True
+        return False
+
+    cache_dir = out_dir / "kp_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    manifest_p = out_dir / "mined_negatives.jsonl"
+    existing_by_id: dict[str, dict[str, Any]] = {}
+    if manifest_p.is_file():
+        for ln in manifest_p.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if not ln.strip():
+                continue
+            try:
+                row = json.loads(ln)
+                cid = str(row.get("clip_id") or "")
+                cp = cache_dir / str(row.get("cache_file") or "")
+                if cid and cp.is_file():
+                    existing_by_id[cid] = row
+            except Exception:
+                pass
+
+    candidates: list[dict[str, Any]] = []
+    min_gap_ms = int(min_gap_sec * 1000)
+
+    for tdir in sorted(tapes_root.iterdir()):
+        if not tdir.is_dir():
+            continue
+        mjl = tdir / "motion.jsonl"
+        if not mjl.is_file():
+            continue
+        is_motion_dir = tdir.name.startswith("motion_")
+        if is_motion_dir:
+            day_str = tdir.name[len("motion_"):]
+            if not re.match(r"^\d{4}-\d{2}-\d{2}$", day_str) or day_str in workout_dates:
+                continue  # only confirmed rest-day motion_* dirs!
+        else:
+            day_str = ""
+
+        rows_by_slug: dict[str, list[dict[str, Any]]] = {"rack_cam": [], "smith_cam": []}
+        for ln in mjl.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if not ln.strip():
+                continue
+            try:
+                r = json.loads(ln)
+            except json.JSONDecodeError:
+                continue
+            sl = str(r.get("slug") or "")
+            if sl in rows_by_slug and r.get("file"):
+                rows_by_slug[sl].append(r)
+
+        for sl, rows in rows_by_slug.items():
+            if not rows or sl not in cam_by_slug:
+                continue
+            rows.sort(key=lambda x: int(x.get("startMs") or 0))
+            if not day_str:
+                from datetime import datetime
+                sm0 = int(rows[0].get("startMs") or 0)
+                if sm0 <= 0:
+                    continue
+                day_str = datetime.fromtimestamp(sm0 / 1000.0).strftime("%Y-%m-%d")
+
+            # Build contiguous non-overlapping candidate windows of `win_segs` segments
+            win_pool: list[dict[str, Any]] = []
+            i = 0
+            n = len(rows)
+            while i + win_segs <= n:
+                chunk = rows[i : i + win_segs]
+                # Check temporal contiguity (max 5s gap between adjacent 2s segments)
+                contiguous = True
+                for k in range(len(chunk) - 1):
+                    gap = int(chunk[k + 1].get("startMs") or 0) - int(chunk[k].get("endMs") or 0)
+                    if gap > 5000 or gap < -3000:
+                        contiguous = False
+                        i += k + 1
+                        break
+                if not contiguous:
+                    continue
+                s_ms = int(chunk[0].get("startMs") or 0)
+                e_ms = int(chunk[-1].get("endMs") or s_ms + win_segs * 2000)
+                seg_paths = [tdir / sl / str(c["file"]) for c in chunk]
+                if not all(sp.is_file() for sp in seg_paths):
+                    i += win_segs
+                    continue
+                energies = [float(c.get("energy") or 0.0) for c in chunk]
+                mean_e = sum(energies) / max(1, len(energies))
+                person_cnt = sum(1 for c in chunk if int(c.get("person") or 0) > 0)
+                if not is_motion_dir:
+                    if _overlaps_excl(s_ms, e_ms) or mean_e < 1.0:
+                        i += 2
+                        continue
+                win_pool.append({
+                    "tdir": tdir.name,
+                    "day": day_str,
+                    "slug": sl,
+                    "camera": str(cam_by_slug[sl].get("name") or sl),
+                    "start_ms": s_ms,
+                    "end_ms": e_ms,
+                    "mean_e": mean_e,
+                    "person_cnt": person_cnt,
+                    "seg_paths": seg_paths,
+                    "kind": (
+                        "rest_person" if (is_motion_dir and person_cnt >= 2)
+                        else ("rest_empty" if is_motion_dir else "interset_idle")
+                    ),
+                })
+                i += win_segs
+
+            def _pick_spaced(pool: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
+                picked: list[dict[str, Any]] = []
+                for cand in pool:
+                    if len(picked) >= limit:
+                        break
+                    if any(abs(cand["start_ms"] - p["start_ms"]) < min_gap_ms for p in picked):
+                        continue
+                    picked.append(cand)
+                return picked
+
+            if is_motion_dir:
+                p_wins = sorted([w for w in win_pool if w["kind"] == "rest_person"], key=lambda x: (-x["person_cnt"], -x["mean_e"]))
+                e_wins = sorted([w for w in win_pool if w["kind"] == "rest_empty" and w["mean_e"] >= 0.05], key=lambda x: -x["mean_e"])
+                candidates.extend(_pick_spaced(p_wins, max_rest_person_per_day_cam))
+                candidates.extend(_pick_spaced(e_wins, max_rest_empty_per_day_cam))
+            else:
+                i_wins = sorted(win_pool, key=lambda x: -x["mean_e"])
+                candidates.extend(_pick_spaced(i_wins, max_interset_per_sess_cam))
+
+    print(f"[mine] Selected {len(candidates)} candidate negative windows ({dict(Counter(c['kind'] for c in candidates))})", flush=True)
+
+    kept_rows: list[dict[str, Any]] = []
+    vetted_out = 0
+    reused = 0
+    t0 = time.time()
+
+    for idx, cand in enumerate(candidates, 1):
+        cid = f"mined:{cand['day']}:{cand['slug']}:{cand['start_ms']}"
+        if cid in existing_by_id:
+            kept_rows.append(existing_by_id[cid])
+            reused += 1
+            continue
+
+        frames_t, dur = _sample_ts_window_frames(cand["seg_paths"], cam_by_slug[cand["slug"]], target_hz=SAMPLE_HZ)
+        if len(frames_t) < 15 or dur < 5.0:
+            continue
+        pfs = lift_detector.extract_pose_frames(
+            frames_t,
+            imgsz=imgsz,
+            batch_size=batch_size,
+            use_one_euro=True,
+        )
+        # Double-vet inter-set windows so an unlogged warmup set can NEVER enter the negative pool
+        if cand["kind"] == "interset_idle":
+            blocks = lift_detector.detect_lift_blocks_from_pose(pfs, clip_dur_sec=dur, multi_block=True)
+            max_reps = max((float(b.get("repCount") or 0.0) for b in blocks), default=0.0)
+            if max_reps >= 2.0:
+                vetted_out += 1
+                continue
+
+        sigs = lift_detector._compute_kinematic_signals(pfs)
+        feats, times = build_feature_matrix(pfs, sigs)
+        hkey = hashlib.sha1(cid.encode("utf-8")).hexdigest()[:12]
+        cache_file = f"mined_{cand['day']}_{cand['slug']}_{hkey}.npz"
+        np.savez_compressed(
+            cache_dir / cache_file,
+            features=feats,
+            times=times,
+            duration_sec=np.float32(dur),
+        )
+        kept_rows.append({
+            "clip_id": cid,
+            "date": cand["day"],
+            "camera": cand["camera"],
+            "slug": cand["slug"],
+            "kind": cand["kind"],
+            "tdir": cand["tdir"],
+            "start_ms": cand["start_ms"],
+            "duration_sec": round(dur, 2),
+            "present_frac": round(float(np.mean(feats[:, 0])), 4),
+            "cache_file": cache_file,
+        })
+        if idx % 15 == 0 or idx == len(candidates):
+            print(
+                f"[mine] {idx}/{len(candidates)} | kept={len(kept_rows)} reused={reused} "
+                f"vetted_out={vetted_out} elapsed={time.time()-t0:.1f}s",
+                flush=True,
+            )
+
+    manifest_p.write_text("\n".join(json.dumps(r) for r in kept_rows) + ("\n" if kept_rows else ""), encoding="utf-8")
+    print(
+        f"[mine] DONE: {len(kept_rows)} mined negatives ({dict(Counter(r['kind'] for r in kept_rows))}) "
+        f"| vetted_out={vetted_out} | elapsed={time.time()-t0:.1f}s",
+        flush=True,
+    )
+    return kept_rows
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Export 5 Hz YOLO11n-Pose temporal training dataset")
     parser.add_argument("--root", type=Path, default=DEFAULT_ROOT)
     parser.add_argument("--imgsz", type=int, default=480)
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--out-dir", type=Path, default=None)
+    parser.add_argument("--mine-negatives", action="store_true", help="Mine pixel-matched hard negatives from S:\\ArmoryCam\\tapes")
+    parser.add_argument("--no-mined-negatives", action="store_true", help="Skip loading mined_negatives.jsonl even if present")
     args = parser.parse_args()
 
     out_dir = args.out_dir or (args.root / "training")
     out_dir.mkdir(parents=True, exist_ok=True)
     cache_dir = out_dir / "kp_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
+
+    if args.mine_negatives:
+        mine_tape_negatives(args.root, out_dir, imgsz=args.imgsz, batch_size=args.batch_size)
 
     # Index local mp4 files
     mp4_by_name: dict[str, Path] = {}
@@ -579,6 +906,50 @@ def main() -> int:
                 f"[export] {idx}/{len(included)} clips | frames={offsets[-1]} "
                 f"cache_hits={cache_hits} elapsed={elapsed:.1f}s"
             )
+
+    # Append cached mined hard negatives (pixel-matched v360 defish+crop, zero date leakage)
+    mined_manifest = out_dir / "mined_negatives.jsonl"
+    if (not args.no_mined_negatives) and mined_manifest.is_file():
+        mined_loaded = 0
+        for ln in mined_manifest.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if not ln.strip():
+                continue
+            try:
+                mr = json.loads(ln)
+            except json.JSONDecodeError:
+                continue
+            cpath = cache_dir / str(mr.get("cache_file") or "")
+            if not cpath.is_file():
+                continue
+            d = np.load(cpath)
+            feats = d["features"].astype(np.float32)
+            times = d["times"].astype(np.float32)
+            dur = float(d["duration_sec"])
+            if len(times) < 5:
+                continue
+            labels = np.zeros((len(times),), dtype=np.float32)
+            all_feats.append(feats)
+            all_times.append(times)
+            all_labels.append(labels)
+            offsets.append(offsets[-1] + len(times))
+
+            clip_ids.append(str(mr.get("clip_id") or cpath.stem))
+            group_keys.append(str(mr.get("date") or "unknown"))
+            ex_ids.append("")
+            ex_names.append(f"Mined Negative ({mr.get('kind', 'tape')})")
+            cameras.append(str(mr.get("camera") or "unknown"))
+            tiers.append("mined_negative")
+            trim_starts.append(0.0)
+            trim_ends.append(0.0)
+            durations.append(float(dur))
+            weights.append(1.5)
+            gt_reps_list.append(-1.0)
+            is_unilateral_list.append(False)
+            physical_reps_list.append(-1.0)
+            has_margin_list.append(False)
+            present_fracs.append(float(np.mean(feats[:, 0])))
+            mined_loaded += 1
+        print(f"[export] Appended {mined_loaded} mined hard-negative windows from {mined_manifest.name}")
 
     packed_feats = np.concatenate(all_feats, axis=0).astype(np.float32)
     packed_times = np.concatenate(all_times, axis=0).astype(np.float32)
