@@ -6,13 +6,16 @@ import {
   type AppUpdaterDeps,
   type AppUpdateStatus,
 } from '../src/native/appUpdater';
-import type { AppUpdateProgressEvent, AppUpdateStateEvent } from '../src/native/service';
+import type { AppUpdateProgressEvent, AppUpdateStateEvent, AppWhatsNewEvent } from '../src/native/service';
 
 function makeHarness(overrides: Partial<AppUpdaterDeps> = {}) {
   let progressCb: ((ev: AppUpdateProgressEvent) => void) | null = null;
   let stateCb: ((ev: AppUpdateStateEvent) => void) | null = null;
+  let whatsNewCb: ((ev: AppWhatsNewEvent) => void) | null = null;
   let now = 1_796_000_000_000;
   const toasts: string[] = [];
+  const toastCalls: { msg: string; action?: { label: string; onClick: () => void }; ms?: number }[] = [];
+  const openedWhatsNew: { tag?: string | null; fromTag?: string | null }[] = [];
   const barUpdates: (AppUpdateStatus | null)[] = [];
 
   const deps: AppUpdaterDeps = {
@@ -45,7 +48,14 @@ function makeHarness(overrides: Partial<AppUpdaterDeps> = {}) {
       stateCb = cb;
       return () => { stateCb = null; };
     },
-    toast: (msg) => { toasts.push(msg); },
+    consumePendingWhatsNew: vi.fn(async () => ({ open: false })),
+    onOpenWhatsNew: (cb) => {
+      whatsNewCb = cb;
+      return () => { whatsNewCb = null; };
+    },
+    detectUpgrade: vi.fn(() => null),
+    openWhatsNew: (opts) => { openedWhatsNew.push(opts); },
+    toast: (msg, opts) => { toasts.push(msg); toastCalls.push({ msg, ...opts }); },
     promptPermission: vi.fn(async () => true),
     showErrorPrompt: vi.fn(async () => 'cancel' as const),
     renderBar: (st) => { barUpdates.push(st ? { ...st } : null); },
@@ -58,9 +68,12 @@ function makeHarness(overrides: Partial<AppUpdaterDeps> = {}) {
     updater,
     deps,
     toasts,
+    toastCalls,
+    openedWhatsNew,
     barUpdates,
     emitProgress: (ev: AppUpdateProgressEvent) => progressCb?.(ev),
     emitState: (ev: AppUpdateStateEvent) => stateCb?.(ev),
+    emitOpenWhatsNew: (ev: AppWhatsNewEvent) => whatsNewCb?.(ev),
     advanceTime: (ms: number) => { now += ms; },
   };
 }
@@ -229,5 +242,59 @@ describe('APK Auto-Updater', () => {
     expect(st2.error).toBe('Network unreachable');
     expect(h.toasts).toContain('Update check failed (Network unreachable)');
     h.updater.destroy();
+  });
+
+  it('wires clickable WHAT\'S NEW toast action, cold notification intent, warm notification event, and deduplicates repeat announcements', async () => {
+    // 1. Post-update toast carries clickable WHAT'S NEW button opening changelog for installed range
+    const check1 = vi.fn(async () => ({
+      ok: true,
+      currentTag: 'v0.246',
+      currentBuild: 246,
+      latestTag: 'v0.246',
+      latestBuild: 246,
+      updateAvailable: false,
+      canInstall: true,
+      justInstalledTag: 'v0.246',
+      justInstalledFromTag: 'v0.244',
+    }));
+    const h1 = makeHarness({ check: check1 });
+    h1.updater.init();
+    await h1.updater.checkNow({ auto: true, silent: true });
+    const updToast = h1.toastCalls.find((t) => t.msg === 'Updated to Armory Fit v0.246 ✓');
+    expect(updToast?.action?.label).toBe("WHAT'S NEW");
+    updToast!.action!.onClick();
+    expect(h1.openedWhatsNew).toEqual([{ tag: 'v0.246', fromTag: 'v0.244' }]);
+    h1.updater.destroy();
+
+    // 2. Cold-start tap on Android notification's "What's New" opens sheet directly and suppresses duplicate toast
+    const h2 = makeHarness({
+      consumePendingWhatsNew: vi.fn(async () => ({ open: true, tag: 'v0.246', fromTag: 'v0.245' })),
+      detectUpgrade: vi.fn(() => ({ fromTag: 'v0.245', toTag: 'v0.246' })),
+      check: check1,
+    });
+    h2.updater.init();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(h2.openedWhatsNew).toEqual([{ tag: 'v0.246', fromTag: 'v0.245' }]);
+    await h2.updater.checkNow({ auto: true, silent: true });
+    expect(h2.toasts.filter((m) => m.includes('Updated to Armory Fit'))).toHaveLength(0);
+
+    // 3. Warm tap on notification triggers live openWhatsNew event immediately
+    h2.emitOpenWhatsNew({ tag: 'v0.246', fromTag: 'v0.245' });
+    expect(h2.openedWhatsNew).toHaveLength(2);
+    h2.updater.destroy();
+
+    // 4. Manual APK/ADB upgrade detected via localStorage shows clickable WHAT'S NEW toast once
+    const h3 = makeHarness({
+      detectUpgrade: vi.fn(() => ({ fromTag: 'v0.245', toTag: 'v0.246' })),
+    });
+    h3.updater.init();
+    await Promise.resolve();
+    await Promise.resolve();
+    const manualToast = h3.toastCalls.find((t) => t.msg === 'Updated to Armory Fit v0.246 ✓');
+    expect(manualToast?.action?.label).toBe("WHAT'S NEW");
+    manualToast!.action!.onClick();
+    expect(h3.openedWhatsNew).toEqual([{ tag: 'v0.246', fromTag: 'v0.245' }]);
+    h3.updater.destroy();
   });
 });

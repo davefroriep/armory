@@ -1,4 +1,4 @@
-# Build the Armory Fit Android app (debug APK), optionally install via adb or publish to GitHub Releases.
+﻿# Build the Armory Fit Android app (debug APK), optionally install via adb or publish to GitHub Releases.
 #   .\scripts\android.ps1            # build only
 #   .\scripts\android.ps1 -Install   # build + adb install -r
 #   .\scripts\android.ps1 -Publish   # build + attach armory-fit.apk to GitHub Release vX.Y
@@ -64,6 +64,17 @@ if ($Publish) {
     throw "android/app/build.gradle versionCode mismatch (expected $($rev.build))"
   }
   $tag = "v$($rev.major).$($rev.build)"
+  $changelogPath = 'src\data\changelog.json'
+  if (-not (Test-Path $changelogPath)) {
+    throw "Missing $changelogPath — add a changelog entry for $tag before publishing"
+  }
+  $changelog = Get-Content $changelogPath -Raw | ConvertFrom-Json
+  $entry = $changelog | Where-Object { $_.tag -eq $tag } | Select-Object -First 1
+  if (-not $entry -or -not $entry.title -or -not $entry.changes -or $entry.changes.Count -eq 0) {
+    throw "Missing or empty changelog entry for $tag in $changelogPath — add plain-English release notes and rebuild before publishing"
+  }
+  $bullets = ($entry.changes | ForEach-Object { "- $_" }) -join "`n"
+  $releaseNotes = "### $($entry.title)`n`n$bullets"
   $gh = 'C:\Program Files\GitHub CLI\gh.exe'
   $stage = Join-Path ([System.IO.Path]::GetTempPath()) 'armory-fit.apk'
   Copy-Item -Force $apk $stage
@@ -74,8 +85,9 @@ if ($Publish) {
   $ErrorActionPreference = $prevErr
   if ($exists) {
     & $gh release upload $tag $stage --clobber
+    if ($LASTEXITCODE -eq 0) { & $gh release edit $tag --title "Armory Fit $tag" --notes $releaseNotes }
   } else {
-    & $gh release create $tag $stage --target main --title "Armory Fit $tag" --notes "Android APK build ($tag)" --latest
+    & $gh release create $tag $stage --target main --title "Armory Fit $tag" --notes $releaseNotes --latest
   }
   if ($LASTEXITCODE) { throw "gh release publish failed for $tag" }
   Write-Host "Release URL: https://github.com/davefroriep/armory/releases/latest/download/armory-fit.apk"

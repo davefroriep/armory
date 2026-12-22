@@ -138,20 +138,24 @@ let toastEl: HTMLElement | null = null;
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let toastOnClose: (() => void) | null = null;
 
-export function toast(msg: string, o: { undo?: () => void; onClose?: () => void; ms?: number; kind?: 'pr' } = {}): void {
+export function toast(
+  msg: string,
+  o: { undo?: () => void; action?: { label: string; onClick: () => void }; onClose?: () => void; ms?: number; kind?: 'pr' } = {},
+): void {
   const prevClose = toastOnClose;
   toastOnClose = null;
   toastEl?.remove();
   if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
   prevClose?.();
+  const act = o.action ?? (o.undo ? { label: 'UNDO', onClick: o.undo } : null);
   const el = document.createElement('div');
   el.className = `ltoast${o.kind === 'pr' ? ' pr' : ''}`;
-  el.innerHTML = `<span>${esc(msg)}</span>${o.undo ? '<button>UNDO</button>' : ''}`;
+  el.innerHTML = `<span>${esc(msg)}</span>${act ? `<button type="button">${esc(act.label)}</button>` : ''}`;
   toastOnClose = o.onClose ?? null;
-  if (o.undo) el.querySelector('button')!.addEventListener('click', () => {
+  if (act) el.querySelector('button')!.addEventListener('click', () => {
     if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
     toastOnClose = null;
-    o.undo!();
+    act.onClick();
     el.remove();
   });
   document.body.appendChild(el);
@@ -162,7 +166,7 @@ export function toast(msg: string, o: { undo?: () => void; onClose?: () => void;
     toastOnClose = null;
     el.remove();
     onClose?.();
-  }, o.ms ?? (o.undo ? 5500 : 2600));
+  }, o.ms ?? (o.action ? 8000 : o.undo ? 5500 : 2600));
 }
 
 export const relDay = (ms: number): string => {

@@ -210,6 +210,16 @@ public class WorkoutServicePlugin extends Plugin {
         p.notifyListeners("appUpdateState", data);
     }
 
+    static boolean emitOpenWhatsNew(String tag, String fromTag) {
+        WorkoutServicePlugin p = instance;
+        if (p == null || !p.hasListeners("openWhatsNew")) return false;
+        JSObject data = new JSObject();
+        data.put("tag", tag != null ? tag : "");
+        if (fromTag != null && !fromTag.isEmpty()) data.put("fromTag", fromTag);
+        p.notifyListeners("openWhatsNew", data);
+        return true;
+    }
+
     static boolean launchFromForeground(Intent intent) {
         WorkoutServicePlugin p = instance;
         if (p == null || intent == null) return false;
@@ -1420,6 +1430,11 @@ public class WorkoutServicePlugin extends Plugin {
     public void openInstallPermissionSettings(PluginCall call) {
         AppUpdater.openUnknownSourcesSettings(getContext());
         call.resolve();
+    }
+
+    @PluginMethod
+    public void consumePendingWhatsNew(PluginCall call) {
+        call.resolve(AppUpdater.consumePendingWhatsNew(getContext()));
     }
 
     /** Returns current Wi-Fi/Cellular/VPN flags and local IPv4 addresses without location permission. */

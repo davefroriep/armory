@@ -574,7 +574,7 @@ textarea.lf-input { resize: none; }
 /* ---------- toast ---------- */
 .ltoast { position: fixed; left: 50%; bottom: calc(96px + var(--sab)); transform: translateX(-50%); z-index: 99; display: flex; align-items: center; gap: 14px; background: #1b222b; border: 1px solid #2d3743; color: #fff; padding: 12px 16px; border-radius: 14px; font-weight: 700; font-size: .9rem; max-width: calc(100% - 28px); box-shadow: 0 6px 24px rgba(0, 0, 0, .5); }
 body.dock-open .ltoast { bottom: calc(134px + var(--sab)); }
-.ltoast button { color: var(--blue); font-weight: 900; font-size: .8rem; letter-spacing: .06em; }
+.ltoast button { color: var(--blue); font-weight: 900; font-size: .8rem; letter-spacing: .06em; white-space: nowrap; flex: none; }
 .ltoast.pr { background: #2a2208; border-color: rgba(251, 191, 36, .6); color: #fcd34d; }
 
 /* ---------- share card sheet ---------- */
@@ -1404,6 +1404,31 @@ a.metro { text-decoration: none; }
 .cp-filters::-webkit-scrollbar { display: none; }
 .cp-pill { flex: none; padding: 7px 12px; border-radius: 999px; background: var(--card); border: 1px solid var(--line); color: var(--mut); font-size: .78rem; font-weight: 800; white-space: nowrap; }
 .cp-pill.on { background: rgba(30, 155, 255, .16); border-color: rgba(30, 155, 255, .55); color: #7cc4ff; }
+
+/* ---------- What's New changelog sheet ---------- */
+.wn-sheet { max-height: 84dvh; display: flex; flex-direction: column; gap: 12px; }
+.wn-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.wn-sub { display: flex; align-items: center; gap: 7px; margin-top: 3px; font-size: .8rem; color: var(--mut); font-weight: 700; }
+.wn-pill { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; background: rgba(30, 155, 255, .16); color: #93c5fd; font-size: .72rem; font-weight: 800; font-variant-numeric: tabular-nums; }
+.wn-x { width: 32px; height: 32px; border-radius: 10px; background: var(--card2); color: var(--mut); font-size: 1.2rem; line-height: 1; display: grid; place-items: center; flex: none; }
+.wn-x:active { background: #26303c; color: #fff; }
+.wn-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding-right: 2px; overscroll-behavior: contain; }
+.wn-rel { background: var(--card2); border-radius: 14px; padding: 12px 13px; border: 1px solid rgba(255, 255, 255, .06); display: flex; flex-direction: column; gap: 6px; }
+.wn-rel.latest { background: linear-gradient(180deg, #132233, var(--card2)); border-color: rgba(30, 155, 255, .38); }
+.wn-rel-h { display: flex; align-items: center; gap: 7px; }
+.wn-tag { font-size: .74rem; font-weight: 900; color: #93c5fd; font-variant-numeric: tabular-nums; }
+.wn-date { font-size: .72rem; font-weight: 700; color: var(--mut); font-variant-numeric: tabular-nums; }
+.wn-badge { margin-left: auto; padding: 2px 7px; border-radius: 999px; background: rgba(34, 197, 94, .18); color: #86efac; font-size: .62rem; font-weight: 900; letter-spacing: .08em; }
+.wn-rel-t { margin: 0; font-size: .94rem; font-weight: 800; color: #f8fafc; line-height: 1.25; }
+.wn-list { margin: 2px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; color: #cbd5e1; font-size: .84rem; line-height: 1.42; }
+.wn-list li::marker { color: var(--blue); }
+.wn-older { border-radius: 12px; background: rgba(255, 255, 255, .03); border: 1px solid var(--line); }
+.wn-older summary { cursor: pointer; list-style: none; padding: 10px 12px; font-size: .8rem; font-weight: 800; color: var(--mut); display: flex; align-items: center; justify-content: space-between; }
+.wn-older summary::-webkit-details-marker { display: none; }
+.wn-older summary::after { content: '▾'; color: var(--blue); font-size: .9rem; }
+.wn-older[open] summary::after { content: '▴'; }
+.wn-older-body { display: flex; flex-direction: column; gap: 8px; padding: 0 8px 10px; }
+.wn-empty { color: var(--mut); font-size: .86rem; line-height: 1.45; padding: 8px 4px; }
 .cp-sess-btn { width: 100%; text-align: left; }
 .cp-badge { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 999px; font-size: .62rem; font-weight: 800; letter-spacing: .04em; background: rgba(148, 163, 184, .16); color: #cbd5e1; vertical-align: middle; }
 .cp-prs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }

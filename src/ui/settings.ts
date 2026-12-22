@@ -13,6 +13,7 @@ import { formatWakeDisplay, voice } from '../lifts/voice';
 import { VOICE_ALIAS_SLOTS, VOICE_COMMAND_GROUPS, type VoiceAliasSlot } from '../lifts/voiceParser';
 import { wallboard } from '../wallboard/sync';
 import { appUpdater, LATEST_APK_FALLBACK_URL } from '../native/appUpdater';
+import { openWhatsNewSheet } from './whatsNew';
 import {
   canShowRestOverlay, isBatteryOptimizationIgnored, isNative, openAppInfoSettings,
   requestIgnoreBatteryOptimization, requestRestOverlayPermission,
@@ -168,6 +169,7 @@ export function settingsScreen(root: HTMLElement): () => void {
       <div class="hint" id="appUpdInfo"></div>
       <div class="row">
         <button class="btn sm" id="appUpdCheck" type="button">Check for update</button>
+        <button class="btn sm" id="appUpdWhatsNew" type="button">What’s New</button>
         <button class="btn sm primary" id="appUpdInstall" type="button" hidden>Install update</button>
         <button class="btn sm" id="appUpdPerm" type="button" hidden>Allow install permission</button>
         <a class="btn sm" href="${LATEST_APK_FALLBACK_URL}" target="_blank" rel="noopener">APK ↗</a>
@@ -530,6 +532,9 @@ export function settingsScreen(root: HTMLElement): () => void {
     if (t.closest('#appUpdCheck')) {
       if (!isNative()) toast('Auto-update check runs inside the Android APK');
       else void appUpdater.checkNow({ auto: true, force: true, silent: false });
+    }
+    if (t.closest('#appUpdWhatsNew')) {
+      openWhatsNewSheet({ tag: appUpdater.status.currentTag });
     }
     if (t.closest('#appUpdInstall')) {
       void appUpdater.installReady();

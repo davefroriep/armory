@@ -1,0 +1,122 @@
+[
+  {
+    "tag": "v0.246",
+    "date": "2026-12-22",
+    "title": "What's New changelog on every update",
+    "changes": [
+      "Added a What's New button directly on the Android update notification and the in-app post-update banner so you can see every change right after installing.",
+      "Jumping across multiple builds highlights every release added since your previous version.",
+      "Added a What's New button in Settings → App Updates to view current and past release notes anytime, completely offline.",
+      "Release publishing now automatically enforces changelog entries for every new version and attaches them to GitHub Releases."
+    ]
+  },
+  {
+    "tag": "v0.245",
+    "date": "2026-12-22",
+    "title": "Normalized Home calendar strip alignment",
+    "changes": [
+      "Fixed cardio-only days (like AirBike) shifting 14 px downward due to a CSS class collision on empty calendar lanes.",
+      "Locked calendar strip row heights so swiping between workout weeks and all-REST weeks never jumps vertically.",
+      "Moved completed-day checkmarks beside the day number so they never overlap day labels on compact screens.",
+      "Hardened 3-, 4-, and 5-modality days (+2 badge) against text wrapping or overflow across all phone widths."
+    ]
+  },
+  {
+    "tag": "v0.244",
+    "date": "2026-12-21",
+    "title": "Disney 10K schedule migration & backup hardening",
+    "changes": [
+      "Scoped remote coach-patch step overrides by plan ID so older Phase 1 patches can never overwrite the Disney 10K race day.",
+      "Hardened the Disney 10K migration for Dec 22 installs to clear stale rollover events and preserve completed steps cleanly.",
+      "Preserved the active Disney 10K plan automatically when restoring an older backup file."
+    ]
+  },
+  {
+    "tag": "v0.243",
+    "date": "2026-12-21",
+    "title": "Holiday-compressed Disney 10K schedule",
+    "changes": [
+      "Updated the training block to a 42-step Disney 10K schedule landing Race Day on Fri Jan 8, 2027.",
+      "Preserved Sun Dec 27 and Sun Jan 3 as full rest days while keeping all lifting and peak Galloway runs intact via two-a-day pairings."
+    ]
+  },
+  {
+    "tag": "v0.242",
+    "date": "2026-12-20",
+    "title": "Room voice command polish",
+    "changes": [
+      "Improved voice parser handling of casual articles ('the'/'a') on timer and hold commands while keeping spoken weight and rep numbers protected.",
+      "Filtered follow-up retry utterances out of nightly voice audit false-trigger reports."
+    ]
+  },
+  {
+    "tag": "v0.241",
+    "date": "2026-12-19",
+    "title": "Auto lift clip identification & prior-to-check filtering",
+    "changes": [
+      "Enabled automatic 5-frame clip labeling for unlabeled verified lifts with a built-in daily API spend guard.",
+      "Filtered auto-linked clips to captures occurring before you check off a set, tucking later clips behind a '+ N later' toggle."
+    ]
+  },
+  {
+    "tag": "v0.240",
+    "date": "2026-12-19",
+    "title": "Verified-lift clip linker & finish-workout sync",
+    "changes": [
+      "Upgraded the manual clip linker to show pose-verified lift thumbnails and match scores instead of raw motion clips.",
+      "Added non-blocking clip reconciliation automatically when you finish a strength workout."
+    ]
+  },
+  {
+    "tag": "v0.239",
+    "date": "2026-12-19",
+    "title": "Earliest-open-set cursor protection",
+    "changes": [
+      "Ensured active set progression and voice logging always return to the earliest unfinished set rather than skipping ahead past undone sets."
+    ]
+  },
+  {
+    "tag": "v0.238",
+    "date": "2026-12-17",
+    "title": "Unified Cardio & Ruck Train / History / Progress tabs",
+    "changes": [
+      "Added unified Train, History, and Progress tabs across AirBike, Spin, Treadmill, and Ruck.",
+      "Merged Intervals.icu history with local 1 Hz workout telemetry, deduplicating watch duplicates within 5 minutes.",
+      "Added modality PR tiles, 12-week consistency tracking, workout progression drilldowns, and Progress Share Cards."
+    ]
+  },
+  {
+    "tag": "v0.237",
+    "date": "2026-12-17",
+    "title": "Live +1 / -1 rep controls on interval workouts",
+    "changes": [
+      "Added live [-1 REP | N REPS | +1 REP] controls across AirBike, Spin, and Treadmill interval workouts (including cool-down rescue).",
+      "Preserved custom rep edits across crash-resume and expanded TV Wallboard interval split displays."
+    ]
+  },
+  {
+    "tag": "v0.236",
+    "date": "2026-12-17",
+    "title": "Live target gauge on minimized cardio overlay",
+    "changes": [
+      "Added a 4 Hz live green-corridor target gauge and metric chip directly to the minimized floating cardio pill."
+    ]
+  },
+  {
+    "tag": "v0.235",
+    "date": "2026-12-17",
+    "title": "Live AirBike wattage updates on RPM bumps",
+    "changes": [
+      "Updated the HUD trim label and predicted watts immediately when adjusting RPM mid-workout on the AirBike."
+    ]
+  },
+  {
+    "tag": "v0.234",
+    "date": "2026-12-17",
+    "title": "Per-slot completion dates & smarter carry-over rollover",
+    "changes": [
+      "Tracked exact per-slot completion dates so finished workouts stay on the day you actually did them.",
+      "Carried overdue unfinished slots cleanly onto today while advancing the rolling schedule without duplicating completed lifts."
+    ]
+  }
+]

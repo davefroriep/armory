@@ -1,23 +1,29 @@
 import { Emitter } from '../emitter';
+import { detectAndRecordAppUpgrade, normalizeReleaseTag } from '../domain/changelog';
 import { isSessionStarted } from '../lifts/logic';
 import { lifts } from '../lifts/store';
 import { REV } from '../rev';
 import { getSettings } from '../store/settings';
 import { esc } from '../ui/dom';
 import { openSheet, toast } from '../ui/lifts/kit';
+import { openWhatsNewSheet } from '../ui/whatsNew';
 import {
   checkNativeAppUpdate,
+  consumeNativePendingWhatsNew,
   downloadNativeAppUpdate,
   installNativeAppUpdate,
   isNative,
   onNativeAppUpdateProgress,
   onNativeAppUpdateState,
+  onNativeOpenWhatsNew,
   openNativeInstallPermissionSettings,
   type AppUpdateCheckResult,
   type AppUpdateDownloadResult,
   type AppUpdateInstallResult,
   type AppUpdateProgressEvent,
   type AppUpdateStateEvent,
+  type AppWhatsNewEvent,
+  type PendingWhatsNewResult,
 } from './service';
 
 export const LATEST_APK_FALLBACK_URL = 'https://github.com/davefroriep/armory/releases/latest/download/armory-fit.apk';
@@ -80,7 +86,11 @@ export interface AppUpdaterDeps {
   openPermissionSettings: () => Promise<void>;
   onProgress: (cb: (ev: AppUpdateProgressEvent) => void) => () => void;
   onState: (cb: (ev: AppUpdateStateEvent) => void) => () => void;
-  toast: (msg: string) => void;
+  consumePendingWhatsNew?: () => Promise<PendingWhatsNewResult>;
+  onOpenWhatsNew?: (cb: (ev: AppWhatsNewEvent) => void) => () => void;
+  detectUpgrade?: (currentTag: string) => { fromTag: string; toTag: string } | null;
+  openWhatsNew?: (opts: { tag?: string | null; fromTag?: string | null }) => void;
+  toast: (msg: string, opts?: { action?: { label: string; onClick: () => void }; ms?: number }) => void;
   promptPermission: (tag: string) => Promise<boolean>;
   showErrorPrompt: (msg: string, apkUrl: string) => Promise<'retry' | 'cancel'>;
   renderBar: (st: AppUpdateStatus | null, onDismiss: () => void) => void;
@@ -220,7 +230,11 @@ const defaultDeps: AppUpdaterDeps = {
   openPermissionSettings: openNativeInstallPermissionSettings,
   onProgress: onNativeAppUpdateProgress,
   onState: onNativeAppUpdateState,
-  toast: (msg) => toast(msg),
+  consumePendingWhatsNew: consumeNativePendingWhatsNew,
+  onOpenWhatsNew: onNativeOpenWhatsNew,
+  detectUpgrade: (currentTag) => detectAndRecordAppUpgrade(currentTag),
+  openWhatsNew: (opts) => { openWhatsNewSheet(opts); },
+  toast: (msg, opts) => toast(msg, opts),
   promptPermission: defaultPromptPermission,
   showErrorPrompt: defaultShowErrorPrompt,
   renderBar: defaultRenderBar,
@@ -252,6 +266,31 @@ export function createAppUpdater(deps: AppUpdaterDeps = defaultDeps): AppUpdater
   let pendingPermissionInstall: { path: string; tag: string } | null = null;
   let offProgress: (() => void) | null = null;
   let offState: (() => void) | null = null;
+  let offWhatsNew: (() => void) | null = null;
+  let announcedInstalledTag: string | null = null;
+  let knownFromTag: string | null = null;
+
+  const showWhatsNew = (tag?: string | null, fromTag?: string | null) => {
+    const norm = normalizeReleaseTag(tag) ?? status.currentTag;
+    announcedInstalledTag = norm;
+    const opener = deps.openWhatsNew ?? ((o) => { openWhatsNewSheet(o); });
+    opener({ tag: norm, fromTag: fromTag ?? knownFromTag });
+  };
+
+  const announceInstalled = (tag: string, fromTag?: string | null) => {
+    const norm = normalizeReleaseTag(tag) ?? tag;
+    if (announcedInstalledTag === norm) return;
+    announcedInstalledTag = norm;
+    if (fromTag) knownFromTag = fromTag;
+    const effectiveFrom = fromTag ?? knownFromTag;
+    deps.toast(`Updated to Armory Fit ${norm} ✓`, {
+      ms: 10_000,
+      action: {
+        label: "WHAT'S NEW",
+        onClick: () => showWhatsNew(norm, effectiveFrom),
+      },
+    });
+  };
 
   const setStatus = (patch: Partial<AppUpdateStatus>) => {
     status = { ...status, ...patch };
@@ -317,7 +356,7 @@ export function createAppUpdater(deps: AppUpdaterDeps = defaultDeps): AppUpdater
     const now = deps.nowMs();
 
     if (chk?.justInstalledTag) {
-      deps.toast(`Updated to Armory Fit ${chk.justInstalledTag} ✓`);
+      announceInstalled(chk.justInstalledTag, chk.justInstalledFromTag ?? null);
     }
 
     if (!chk || !chk.ok) {
@@ -473,6 +512,22 @@ export function createAppUpdater(deps: AppUpdaterDeps = defaultDeps): AppUpdater
       }
     });
 
+    offWhatsNew = (deps.onOpenWhatsNew ?? (() => () => {}))((ev) => {
+      showWhatsNew(ev.tag || status.currentTag, ev.fromTag ?? null);
+    });
+
+    const consumePending = deps.consumePendingWhatsNew ?? (async () => ({ open: false }));
+    void consumePending().then((pending) => {
+      if (!initialized) return;
+      const localUpgrade = deps.detectUpgrade?.(status.currentTag) ?? null;
+      if (localUpgrade?.fromTag) knownFromTag = localUpgrade.fromTag;
+      if (pending?.open) {
+        showWhatsNew(pending.tag || status.currentTag, pending.fromTag ?? localUpgrade?.fromTag ?? null);
+      } else if (localUpgrade) {
+        announceInstalled(localUpgrade.toTag, localUpgrade.fromTag);
+      }
+    }).catch(() => {});
+
     if (deps.autoEnabled()) {
       startupTimer = setTimeout(() => {
         startupTimer = null;
@@ -492,6 +547,8 @@ export function createAppUpdater(deps: AppUpdaterDeps = defaultDeps): AppUpdater
     offProgress = null;
     offState?.();
     offState = null;
+    offWhatsNew?.();
+    offWhatsNew = null;
     deps.renderBar(null, dismissBar);
     initialized = false;
   };

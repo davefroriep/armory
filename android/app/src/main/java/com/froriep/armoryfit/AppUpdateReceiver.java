@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInstaller;
 import android.os.Build;
+import android.os.PowerManager;
 
 import com.getcapacitor.JSObject;
 
@@ -91,15 +92,21 @@ public class AppUpdateReceiver extends BroadcastReceiver {
             long startedAt = prefs.getLong(AppUpdater.PREF_UPDATE_STARTED_MS, 0L);
             if (startedAt > 0L && (System.currentTimeMillis() - startedAt) <= SELF_UPDATE_WINDOW_MS) {
                 String tag = "v" + installed.versionName;
+                String fromTag = prefs.getString(AppUpdater.PREF_UPDATE_PREV_TAG, "");
+                if (fromTag == null) fromTag = "";
                 prefs.edit()
                         .remove(AppUpdater.PREF_UPDATE_STARTED_MS)
                         .remove(AppUpdater.PREF_UPDATE_TAG)
+                        .remove(AppUpdater.PREF_UPDATE_PREV_TAG)
                         .putString(AppUpdater.PREF_JUST_INSTALLED_TAG, tag)
+                        .putString(AppUpdater.PREF_JUST_INSTALLED_FROM_TAG, fromTag)
                         .apply();
 
-                AppUpdater.postUpdatedNotif(context, tag);
+                AppUpdater.postUpdatedNotif(context, tag, fromTag);
 
-                if (RestOverlay.canDraw(context)) {
+                PowerManager pm = context.getSystemService(PowerManager.class);
+                boolean interactive = pm == null || pm.isInteractive();
+                if (interactive && RestOverlay.canDraw(context)) {
                     try {
                         Intent relaunch = new Intent(context, MainActivity.class)
                                 .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);

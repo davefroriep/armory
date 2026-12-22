@@ -382,6 +382,12 @@
   - Evidence: 393/393 vitest pass; Playwright verified 0.00px dock/card/lane drift across 70 stress strips (all 32 modality subsets, all-rest, all-done 2-digit dates) x 7 viewport/font configs (320-560px + 125% font) with 0 overlaps and 0 overflows
   - Files: src/ui/chrome.ts, src/style.css, tests/plan.test.ts
 
+## updater
+
+- ✅ **D119** (2026-12-22) **Bundled What's New changelog wired to Android notification, post-update toast, Settings, and publish guard** — Added bundled src/data/changelog.json + src/domain/changelog.ts + src/ui/whatsNew.ts bottom sheet (offline-instant, multi-build catch-up range highlighting, expandable earlier releases). Upgraded Android AppUpdater.postUpdatedNotif with 'Tap to see what's new' + explicit 'What's New' action button routing ACTION_OPEN_WHATS_NEW through MainActivity (cold + warm onNewIntent) and WorkoutServicePlugin (consumePendingWhatsNew + openWhatsNew live event), gated auto-relaunch on PowerManager.isInteractive() so locked-screen updates keep the notification waiting, added clickable 10s WHAT'S NEW toast action on both auto-updates and localStorage-detected manual APK installs with deduplication, added Settings -> App Updates -> What's New button, and enforced changelog presence + auto-formatted GitHub Release notes in scripts/android.ps1 -Publish and tests/changelog.test.ts.
+  - Evidence: vitest + 360px Playwright dogfood + Gradle APK compile & v0.246 release
+  - Files: src/data/changelog.json, src/domain/changelog.ts, src/ui/whatsNew.ts, src/native/appUpdater.ts, src/native/service.ts, src/ui/settings.ts, src/ui/lifts/kit.ts, src/style.css, android/app/src/main/java/com/froriep/armoryfit/AppUpdater.java, android/app/src/main/java/com/froriep/armoryfit/AppUpdateReceiver.java, android/app/src/main/java/com/froriep/armoryfit/MainActivity.java, android/app/src/main/java/com/froriep/armoryfit/WorkoutServicePlugin.java, scripts/android.ps1, tests/changelog.test.ts, tests/app-updater.test.ts
+
 ## voice
 
 - ✅ **D044** (2026-12-16) **Decouple wake duck pool, expand AV arbiter terms, fix silence_guarded & audit OWW label** — Separate _wake_duck_pool from single-worker _local_cmd_pool so follow-up wakes duck immediately behind slow ADB/Denon macros; add unambiguous AV words/phrases to voice_arbiter and union _CMD_WORDS into _NUMERIC_ALLOWED_WORDS; allow 2-stage wake-prefixed agreement when Parakeet heard non-empty speech; log Tier-1 asrDropped utterances and fix nightly_voice_audit OWW threshold classification.

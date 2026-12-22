@@ -106,6 +106,7 @@ export interface AppUpdateCheckResult {
   canInstall: boolean;
   cachedPath?: string;
   justInstalledTag?: string;
+  justInstalledFromTag?: string;
   error?: string;
 }
 
@@ -136,6 +137,17 @@ export interface AppUpdateStateEvent {
   state: 'confirm' | 'installed' | 'cancelled' | 'error';
   tag?: string;
   error?: string;
+}
+
+export interface AppWhatsNewEvent {
+  tag: string;
+  fromTag?: string;
+}
+
+export interface PendingWhatsNewResult {
+  open: boolean;
+  tag?: string;
+  fromTag?: string;
 }
 
 export interface NativeNetworkInfo {
@@ -181,6 +193,7 @@ interface WorkoutServicePlugin {
   addListener(event: 'relayTick', cb: () => void): Promise<PluginListenerHandle>;
   addListener(event: 'appUpdateProgress', cb: (ev: AppUpdateProgressEvent) => void): Promise<PluginListenerHandle>;
   addListener(event: 'appUpdateState', cb: (ev: AppUpdateStateEvent) => void): Promise<PluginListenerHandle>;
+  addListener(event: 'openWhatsNew', cb: (ev: AppWhatsNewEvent) => void): Promise<PluginListenerHandle>;
   setKeepScreenOn(o: { on: boolean }): Promise<void>;
   isBatteryOptimizationIgnored(): Promise<{ ignored: boolean }>;
   requestIgnoreBatteryOptimization(): Promise<void>;
@@ -217,6 +230,7 @@ interface WorkoutServicePlugin {
   downloadAppUpdate(o: { apkUrl: string; tag: string; expectedBuild?: number }): Promise<AppUpdateDownloadResult>;
   installAppUpdate(o: { path: string; tag?: string }): Promise<AppUpdateInstallResult>;
   openInstallPermissionSettings(): Promise<void>;
+  consumePendingWhatsNew(): Promise<PendingWhatsNewResult>;
   getNetworkInfo(): Promise<NativeNetworkInfo>;
   showShareNotification(o: { title: string; text: string; pct: number; done: boolean }): Promise<void>;
   clearShareNotification(): Promise<void>;
@@ -498,6 +512,26 @@ export async function installNativeAppUpdate(o: { path: string; tag?: string }):
 export async function openNativeInstallPermissionSettings(): Promise<void> {
   if (!plugin) return;
   try { await plugin.openInstallPermissionSettings(); } catch { /* ignore */ }
+}
+
+export async function consumeNativePendingWhatsNew(): Promise<PendingWhatsNewResult> {
+  if (!plugin) return { open: false };
+  try { return await plugin.consumePendingWhatsNew(); }
+  catch { return { open: false }; }
+}
+
+export function onNativeOpenWhatsNew(cb: (ev: AppWhatsNewEvent) => void): () => void {
+  if (!plugin) return () => {};
+  let handle: PluginListenerHandle | null = null;
+  let dead = false;
+  void plugin.addListener('openWhatsNew', cb).then((h) => {
+    if (dead) void h.remove();
+    else handle = h;
+  }).catch(() => {});
+  return () => {
+    dead = true;
+    if (handle) void handle.remove();
+  };
 }
 
 export function onNativeAppUpdateProgress(cb: (ev: AppUpdateProgressEvent) => void): () => void {

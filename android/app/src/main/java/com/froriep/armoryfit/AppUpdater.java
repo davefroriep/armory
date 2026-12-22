@@ -45,11 +45,18 @@ final class AppUpdater {
     static final String LATEST_API_URL = "https://api.github.com/repos/davefroriep/armory/releases/latest";
     static final String APK_DOWNLOAD_TEMPLATE = "https://github.com/davefroriep/armory/releases/download/%s/armory-fit.apk";
     static final String ACTION_INSTALL_STATUS = "com.froriep.armoryfit.ACTION_APP_UPDATE_STATUS";
+    static final String ACTION_OPEN_WHATS_NEW = "com.froriep.armoryfit.ACTION_OPEN_WHATS_NEW";
+    static final String EXTRA_WHATS_NEW_TAG = "whats_new_tag";
+    static final String EXTRA_WHATS_NEW_FROM_TAG = "whats_new_from_tag";
 
     static final String PREFS = "armory_prefs";
     static final String PREF_UPDATE_TAG = "self_update_tag";
+    static final String PREF_UPDATE_PREV_TAG = "self_update_prev_tag";
     static final String PREF_UPDATE_STARTED_MS = "self_update_started_ms";
     static final String PREF_JUST_INSTALLED_TAG = "self_update_just_installed_tag";
+    static final String PREF_JUST_INSTALLED_FROM_TAG = "self_update_just_installed_from_tag";
+    static final String PREF_PENDING_WHATS_NEW_TAG = "pending_whats_new_tag";
+    static final String PREF_PENDING_WHATS_NEW_FROM_TAG = "pending_whats_new_from_tag";
 
     private static final String NOTIF_CHANNEL = "app_updates";
     private static final int NOTIF_ID = 4249;
@@ -178,8 +185,13 @@ final class AppUpdater {
 
         SharedPreferences prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         String justInstalledTag = prefs.getString(PREF_JUST_INSTALLED_TAG, "");
-        if (justInstalledTag != null && !justInstalledTag.isEmpty()) {
-            prefs.edit().remove(PREF_JUST_INSTALLED_TAG).apply();
+        String justInstalledFromTag = prefs.getString(PREF_JUST_INSTALLED_FROM_TAG, "");
+        if ((justInstalledTag != null && !justInstalledTag.isEmpty())
+                || (justInstalledFromTag != null && !justInstalledFromTag.isEmpty())) {
+            prefs.edit()
+                    .remove(PREF_JUST_INSTALLED_TAG)
+                    .remove(PREF_JUST_INSTALLED_FROM_TAG)
+                    .apply();
         }
 
         JSObject ret = new JSObject();
@@ -188,6 +200,9 @@ final class AppUpdater {
         ret.put("canInstall", canRequestInstalls(ctx));
         if (justInstalledTag != null && !justInstalledTag.isEmpty()) {
             ret.put("justInstalledTag", justInstalledTag);
+        }
+        if (justInstalledFromTag != null && !justInstalledFromTag.isEmpty()) {
+            ret.put("justInstalledFromTag", justInstalledFromTag);
         }
 
         String latestTag = null;
@@ -453,6 +468,7 @@ final class AppUpdater {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit()
                 .putString(PREF_UPDATE_TAG, normalizedTag)
+                .putString(PREF_UPDATE_PREV_TAG, installed.tag())
                 .putLong(PREF_UPDATE_STARTED_MS, System.currentTimeMillis())
                 .apply();
 
@@ -531,6 +547,10 @@ final class AppUpdater {
     }
 
     static void postUpdatedNotif(Context ctx, String tag) {
+        postUpdatedNotif(ctx, tag, "");
+    }
+
+    static void postUpdatedNotif(Context ctx, String tag, String fromTag) {
         try {
             NotificationManager nm = ctx.getSystemService(NotificationManager.class);
             if (nm == null) return;
@@ -542,26 +562,78 @@ final class AppUpdater {
                 ch.setDescription("Shown when Armory Fit finishes installing an automatic update");
                 nm.createNotificationChannel(ch);
             }
+            String cleanTag = tag != null ? tag.trim() : "";
+            String cleanFrom = fromTag != null ? fromTag.trim() : "";
             Intent launch = new Intent(ctx, MainActivity.class)
-                    .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                    .setAction(ACTION_OPEN_WHATS_NEW)
+                    .putExtra(EXTRA_WHATS_NEW_TAG, cleanTag)
+                    .putExtra(EXTRA_WHATS_NEW_FROM_TAG, cleanFrom)
+                    .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
             PendingIntent pi = PendingIntent.getActivity(
                     ctx,
                     NOTIF_ID,
                     launch,
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-            String title = (tag != null && !tag.isEmpty())
-                    ? ("Armory Fit updated to " + tag)
+            String title = !cleanTag.isEmpty()
+                    ? ("Armory Fit updated to " + cleanTag)
                     : "Armory Fit updated";
             NotificationCompat.Builder b = new NotificationCompat.Builder(ctx, NOTIF_CHANNEL)
                     .setSmallIcon(R.drawable.ic_stat_armory)
                     .setContentTitle(title)
-                    .setContentText("Tap to open")
+                    .setContentText("Tap to see what's new")
                     .setAutoCancel(true)
                     .setContentIntent(pi)
+                    .addAction(0, "What's New", pi)
                     .setPriority(NotificationCompat.PRIORITY_DEFAULT);
             nm.notify(NOTIF_ID, b.build());
         } catch (Exception ignored) {
         }
+    }
+
+    static void handleWhatsNewIntent(Context ctx, Intent intent) {
+        if (ctx == null || intent == null) return;
+        if (!ACTION_OPEN_WHATS_NEW.equals(intent.getAction())) return;
+        String tag = intent.getStringExtra(EXTRA_WHATS_NEW_TAG);
+        String fromTag = intent.getStringExtra(EXTRA_WHATS_NEW_FROM_TAG);
+        if (tag == null || tag.trim().isEmpty()) {
+            tag = getInstalledVersion(ctx).tag();
+        } else {
+            tag = tag.trim();
+        }
+        fromTag = fromTag != null ? fromTag.trim() : "";
+        cancelUpdateNotif(ctx);
+
+        // Clear the post-update toast markers so tapping the notification opens the sheet directly without a duplicate toast.
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        boolean deliveredLive = WorkoutServicePlugin.emitOpenWhatsNew(tag, fromTag);
+        SharedPreferences.Editor ed = prefs.edit()
+                .remove(PREF_JUST_INSTALLED_TAG)
+                .remove(PREF_JUST_INSTALLED_FROM_TAG);
+        if (!deliveredLive) {
+            ed.putString(PREF_PENDING_WHATS_NEW_TAG, tag);
+            if (!fromTag.isEmpty()) ed.putString(PREF_PENDING_WHATS_NEW_FROM_TAG, fromTag);
+            else ed.remove(PREF_PENDING_WHATS_NEW_FROM_TAG);
+        }
+        ed.apply();
+    }
+
+    static JSObject consumePendingWhatsNew(Context ctx) {
+        JSObject out = new JSObject();
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        String tag = prefs.getString(PREF_PENDING_WHATS_NEW_TAG, "");
+        String fromTag = prefs.getString(PREF_PENDING_WHATS_NEW_FROM_TAG, "");
+        if (tag != null && !tag.isEmpty()) {
+            prefs.edit()
+                    .remove(PREF_PENDING_WHATS_NEW_TAG)
+                    .remove(PREF_PENDING_WHATS_NEW_FROM_TAG)
+                    .apply();
+            out.put("open", true);
+            out.put("tag", tag);
+            if (fromTag != null && !fromTag.isEmpty()) out.put("fromTag", fromTag);
+        } else {
+            out.put("open", false);
+        }
+        return out;
     }
 
     static void cancelUpdateNotif(Context ctx) {
