@@ -13,6 +13,8 @@ import json
 import os
 import re
 import sys
+import threading
+import time
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -1098,7 +1100,7 @@ footer.rev{text-align:center;font-size:11px;color:#627086;padding:18px 8px 24px}
     <div class="box">
       <div style="font-weight:700;font-size:15px;margin-bottom:10px">Pixel Syncthing-Fork → OptiPlex (Instant Sync)</div>
       <div class="qr-wrap">
-        <img src="/api/photo-vault/syncthing-qr.png" alt="OptiPlex Syncthing QR">
+        <img loading="lazy" src="/api/photo-vault/syncthing-qr.png" alt="OptiPlex Syncthing QR">
         <div style="flex:1 1 220px;min-width:190px;display:flex;flex-direction:column;gap:8px">
           <div class="meta">OptiPlex Device ID (scan QR in Syncthing-Fork → Add Device):</div>
           <div class="code-row">
@@ -1136,7 +1138,7 @@ footer.rev{text-align:center;font-size:11px;color:#627086;padding:18px 8px 24px}
   </section>
 </main>
 
-<footer class="rev">Photo Vault Rev v3.6 — 2026-12-22 · Calibrated Visual Recall (Strict/Balanced/Broad) &amp; Smart Jobsite Geofences</footer>
+<footer class="rev">Photo Vault Rev v3.7 — 2026-12-23 · Instant Startup, Indexed Burst Count &amp; Summary Cache</footer>
 
 <!-- CINEMA FULL-BLEED LIGHTBOX -->
 <div id="lb" role="dialog" aria-modal="true" aria-label="Photo viewer">
@@ -3182,7 +3184,9 @@ async function copyText(txt, label){
 $('#btnCopyDevId').addEventListener('click', () => copyText($('#stDevId').textContent.trim(), 'Device ID'));
 $('#btnCopyAddrs').addEventListener('click', () => copyText($('#stAddrs').textContent.trim(), 'Device Addresses'));
 
-loadSummary().then(() => runSearch({ reset: true }));
+// Fire initial photo grid & summary in parallel so photos render immediately without waiting on summary scans
+runSearch({ reset: true });
+loadSummary().catch(() => {});
 </script>
 </body>
 </html>
@@ -3246,6 +3250,40 @@ def register_photo_vault_routes(
     syncthing_cfg: Path = SYNCTHING_CONFIG_PATH,
     prewarm: bool = True,
 ) -> None:
+    summary_lock = threading.Lock()
+    summary_cache: dict[str, Any] = {"ts": 0.0, "data": None}
+    summary_ttl_s = 20.0
+
+    def _invalidate_summary() -> None:
+        with summary_lock:
+            summary_cache["ts"] = 0.0
+            summary_cache["data"] = None
+
+    def _get_summary_cached() -> dict[str, Any]:
+        now_m = time.monotonic()
+        with summary_lock:
+            cached = summary_cache["data"]
+            age = now_m - float(summary_cache["ts"])
+            if cached is not None and age < summary_ttl_s:
+                out = dict(cached)
+                # Refresh tiny live_status JSON (~0.1 ms) so indexing pill stays current
+                st_p = archive_root / "ai_index_status.json"
+                if st_p.exists():
+                    try:
+                        out["live_status"] = json.loads(st_p.read_text(encoding="utf-8"))
+                    except Exception:
+                        pass
+                return out
+        spa, pai, _, _ = _load_photo_modules()
+        summ = pai.get_ai_summary(archive_root)
+        st = spa.get_archive_status(archive_root)
+        summ["unpack_status"] = st.get("unpack_status") or {}
+        summ["syncthing_device_id"] = _read_syncthing_device_id(syncthing_cfg)
+        with summary_lock:
+            summary_cache["ts"] = time.monotonic()
+            summary_cache["data"] = dict(summ)
+        return summ
+
     if prewarm:
         try:
             _, pai, _, _ = _load_photo_modules()
@@ -3258,6 +3296,7 @@ def register_photo_vault_routes(
             psb.start_syncthing_watcher_thread(archive_root=archive_root, syncthing_cfg=syncthing_cfg)
         except Exception:
             pass
+        threading.Thread(target=lambda: _get_summary_cached(), name="photo-summary-prewarm", daemon=True).start()
 
     @app.get("/photo-search")
     def photo_search_page() -> Response:
@@ -3265,12 +3304,7 @@ def register_photo_vault_routes(
 
     @app.get("/api/photo-vault/summary")
     def api_photo_vault_summary() -> Response:
-        spa, pai, _, _ = _load_photo_modules()
-        summ = pai.get_ai_summary(archive_root)
-        st = spa.get_archive_status(archive_root)
-        summ["unpack_status"] = st.get("unpack_status") or {}
-        summ["syncthing_device_id"] = _read_syncthing_device_id(syncthing_cfg)
-        return jsonify(summ)
+        return jsonify(_get_summary_cached())
 
     @app.post("/api/photo-vault/search")
     def api_photo_vault_search() -> Response:
@@ -3365,6 +3399,8 @@ def register_photo_vault_routes(
         _, pai, _, _ = _load_photo_modules()
         body = request.get_json(silent=True) or {}
         res = pai.tag_photo_person(archive_root, sha256, str(body.get("name") or ""), remove=bool(body.get("remove", False)))
+        if res.get("ok"):
+            _invalidate_summary()
         return jsonify(res), (200 if res.get("ok") else 400)
 
     @app.get("/api/photo-vault/photos/<sha256>/faces")
@@ -3384,6 +3420,8 @@ def register_photo_vault_routes(
                 clear=bool(body.get("clear", False)),
                 async_recluster=bool(prewarm),
             )
+            if res.get("ok"):
+                _invalidate_summary()
             return jsonify(res), (200 if res.get("ok") else 400)
         except Exception as exc:
             return jsonify({"ok": False, "error": str(exc)[:180]}), 500
@@ -3448,6 +3486,7 @@ def register_photo_vault_routes(
         )
         c_cnt.close()
         res["retagged"] = hit_n
+        _invalidate_summary()
         return jsonify(res)
 
     @app.delete("/api/photo-vault/saved-places/<place_id>")
@@ -3455,6 +3494,7 @@ def register_photo_vault_routes(
         _, pai, ppl, _ = _load_photo_modules()
         res = ppl.delete_saved_place(archive_root, place_id)
         pai.index_places_and_kinds(archive_root, recover_gps=False, allow_network=False, force_retag=True, progress_cb=None)
+        _invalidate_summary()
         return jsonify(res)
 
     @app.post("/api/photo-vault/ask-ai")
@@ -3639,6 +3679,8 @@ def register_photo_vault_routes(
                 str(body.get("name") or ""),
                 async_recluster=bool(prewarm),
             )
+            if res.get("ok"):
+                _invalidate_summary()
             return jsonify(res), (200 if res.get("ok") else 400)
         except Exception as exc:
             return jsonify({"ok": False, "error": str(exc)[:180]}), 500
@@ -3647,7 +3689,10 @@ def register_photo_vault_routes(
     def api_photo_vault_ignore(cluster_id: int) -> Response:
         _, pai, _, _ = _load_photo_modules()
         try:
-            return jsonify(pai.ignore_cluster(archive_root, cluster_id))
+            res = pai.ignore_cluster(archive_root, cluster_id)
+            if res.get("ok"):
+                _invalidate_summary()
+            return jsonify(res)
         except Exception as exc:
             return jsonify({"ok": False, "error": str(exc)[:180]}), 500
 
@@ -3662,6 +3707,8 @@ def register_photo_vault_routes(
                 new_name=str(body.get("name") or ""),
                 async_recluster=bool(prewarm),
             )
+            if res.get("ok"):
+                _invalidate_summary()
             return jsonify(res), (200 if res.get("ok") else 400)
         except Exception as exc:
             return jsonify({"ok": False, "error": str(exc)[:180]}), 500
@@ -3682,6 +3729,8 @@ def register_photo_vault_routes(
                 target_person_id=tgt_id,
                 async_recluster=bool(prewarm),
             )
+            if res.get("ok"):
+                _invalidate_summary()
             return jsonify(res), (200 if res.get("ok") else 400)
         except Exception as exc:
             return jsonify({"ok": False, "error": str(exc)[:180]}), 500
