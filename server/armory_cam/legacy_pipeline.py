@@ -100,6 +100,10 @@ def slugify_exercise(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
 
 
+# Exercises Dave never performs in his home/legacy vault — excluded from AI prompts & dropdowns, coerced if hallucinated
+BANNED_LEGACY_EX_IDS = frozenset({"rack-pull"})
+
+
 def load_armory_library(library_ts: Path = LIBRARY_TS_PATH) -> list[dict[str, Any]]:
     """Parse canonical exercises directly from ``src/lifts/library.ts`` ``RAW`` block."""
     if not library_ts.exists():
@@ -125,6 +129,8 @@ def load_armory_library(library_ts: Path = LIBRARY_TS_PATH) -> list[dict[str, An
         name, equip, tp, primary = parts[0].strip(), parts[1].strip(), parts[2].strip(), parts[3].strip()
         alias = parts[5].strip() if len(parts) > 5 else ""
         ex_id = slugify_exercise(name)
+        if ex_id in BANNED_LEGACY_EX_IDS:
+            continue
         out.append({
             "id": ex_id,
             "name": name,
@@ -1065,6 +1071,8 @@ def _parse_stage2_response_dict(
     is_owner = bool(data.get("is_owner", True))
     is_lift = bool(data.get("is_lift")) and is_owner
     ex_id = str(data.get("ex_id") or "other").strip()
+    if ex_id == "rack-pull":
+        ex_id = "deadlift"
     if ex_id not in ex_id_set or not is_lift:
         ex_id = "other"
     verdict = str(data.get("verdict") or "NEEDS_HUMAN_REVIEW").upper().strip()
@@ -1983,7 +1991,7 @@ def crop_sleeve_from_box2d(
 
 def _is_sbd_single_clip(c: dict[str, Any]) -> bool:
     ex = str(c.get("final_ex_id") or c.get("ex_id") or "").lower()
-    if not any(tok in ex for tok in ("squat", "bench", "deadlift", "rack-pull")):
+    if not any(tok in ex for tok in ("squat", "bench", "deadlift")):
         return False
     val = c.get("final_reps") if c.get("final_reps") is not None else c.get("estimated_reps")
     if val is None or val == "":
@@ -3305,7 +3313,7 @@ def main() -> int:
     ap.add_argument("--prep-sheets", action="store_true", help="Generate free local 6-panel plate zoom sheets for classified lifts (0 API calls)")
     ap.add_argument("--prep-frames", action="store_true", help="Extract single sharpest full-resolution active-lift frame per lift (0 API calls, no YOLO)")
     ap.add_argument("--prep-sleeve-crops", action="store_true", help="Auto-crop closest loaded barbell sleeves using Gemini Flash (no weight guesses)")
-    ap.add_argument("--sbd-singles-only", action="store_true", help="Scope --prep-sleeve-crops to pending Squat/Bench/Deadlift/Rack-Pull 1-rep singles")
+    ap.add_argument("--sbd-singles-only", action="store_true", help="Scope --prep-sleeve-crops to pending Squat/Bench/Deadlift 1-rep singles")
     ap.add_argument("--clean-queue", action="store_true", help="Non-destructively filter ~N dupes, ArmoryCam exports, screen recs, Live Photos & log NOT_A_LIFT")
     ap.add_argument("--stage1b", action="store_true", help="Run recall-first 5-frame contact-strip gym triage")
     ap.add_argument("--stage2", action="store_true")

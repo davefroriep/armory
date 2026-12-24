@@ -113,6 +113,8 @@
   - Files: server/armory_cam/clip_analytics.py, server/armory_cam/armory_cam_server.py, server/armory_cam/nightly_clip_audit.py, server/armory_cam/legacy_rep_verifier.py, src/lifts/compare.ts, src/lifts/analyticsSync.ts, src/lifts/gymCam.ts, src/ui/lifts/compare.ts, src/ui/lifts/video.ts
 - ✅ **D139** (2026-12-24) **Vault Siphon v0.252: atomic IDB batch, cached thumbs, +-30h Boostcamp match, live re-tag** — sync_clip_analytics attaches disk-cached 200px JPEG thumbs (warm <=4 sync, >4 background thread); planAnalyticsAndLegacySync prioritizes known-weight clips over weight-unknown warmups, matches Boostcamp sets across +-30h midnight boundary + [-6h..+12h] same-workout ramp sets, self-heals live re-tags (paused-squat->low-bar-squat) with empty vault-* pruning, and commits atomically via LiftStore.applyAnalyticsSyncBatch; 0-rep failed sets excluded from HEAVIEST/topSet.
   - Evidence: 195ms warm live sync (28/28 thumbs, 16/16 squat, 5/5 deadlift 475 not 500, 6/6 bench, 0 paused-squat, 415/415 vitest, 30/30 py, 2-pass Playwright pass)
+- ✅ **D140** (2026-12-24) **Legacy Audit Triage Upgrades & Hard rack-pull Ban** — Excluded rack-pull from legacy library/AI prompts and coerced rack-pull->deadlift in Stage 2 & review API; added Boostcamp +-30h weight/rep pre-fill & 1-tap confirm tab, non-destructive Archived state with Skip/Archive Day/Archive Accessories + Undo toast, 1-tap Paused Squat->Low Bar fix, and coalescing non-blocking background Auto-Promote with 200px thumb pre-warm and un-approved cleanup.
+  - Evidence: 31/31 py tests, live 58 Boostcamp matches (29 exact 1-tap), 34 paused-squat, 129 accessories, rack-pull absent, 2-pass Playwright 360px/1280px pass
 
 ## cameras_sharing
 

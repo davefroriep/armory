@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import datetime as _dt
+import hashlib
 import json
 import os
 import re
@@ -649,8 +650,12 @@ def promote_approved_to_armory_clips(
 
     clips_root.mkdir(parents=True, exist_ok=True)
     idx_path = clips_root / "index.jsonl"
+    approved_ids = {str(c["clip_id"]) for c in approved}
+    drive_avail = drive_clips_root.parent.exists()
+
     existing_rows: list[dict[str, Any]] = []
     by_legacy_id: dict[str, int] = {}
+    removed_unapproved = 0
     if idx_path.exists():
         for ln in idx_path.read_text(encoding="utf-8").splitlines():
             if not ln.strip():
@@ -659,18 +664,74 @@ def promote_approved_to_armory_clips(
                 row = json.loads(ln)
                 if isinstance(row, dict):
                     lid = row.get("legacyClipId")
+                    if lid and row.get("legacyArchive") and str(lid) not in approved_ids:
+                        # Clean up clips that were archived or un-approved since last promote
+                        old_lu = str(row.get("lanUrl") or "")
+                        if old_lu.startswith("/clips/"):
+                            rel_part = old_lu[len("/clips/"):]
+                            old_mp4 = clips_root / rel_part
+                            if "_leg_" in old_mp4.name:
+                                old_mp4.unlink(missing_ok=True)
+                                old_mp4.with_suffix(".analytics.json").unlink(missing_ok=True)
+                                if drive_avail:
+                                    d_old = drive_clips_root / rel_part
+                                    d_old.unlink(missing_ok=True)
+                                    d_old.with_suffix(".analytics.json").unlink(missing_ok=True)
+                        removed_unapproved += 1
+                        continue
                     if lid:
                         by_legacy_id[str(lid)] = len(existing_rows)
                     existing_rows.append(row)
             except Exception:
                 continue
 
-    drive_avail = drive_clips_root.parent.exists()
     promoted_new = 0
     updated_existing = 0
     drive_mirrored = 0
     missing_video = 0
+    thumbs_warmed = 0
     manifest_patches: dict[str, dict[str, Any]] = {}
+    base_clips_resolved = clips_root.resolve()
+    thumb_dir = clips_root / ".thumbs"
+
+    def _warm_thumb_200(mp4_file: Path) -> bool:
+        try:
+            rel_str = mp4_file.resolve().relative_to(base_clips_resolved).as_posix()
+            mtime_ns = int(mp4_file.stat().st_mtime_ns)
+            digest = hashlib.sha1(f"{rel_str}|{mtime_ns}|v2".encode("utf-8")).hexdigest()[:20]
+            thumb_dir.mkdir(parents=True, exist_ok=True)
+            cache_p = thumb_dir / f"{digest}_200.jpg"
+            if cache_p.is_file() and cache_p.stat().st_size > 200:
+                return False
+            cap = cv2.VideoCapture(str(mp4_file))
+            if not cap.isOpened():
+                return False
+            try:
+                n_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+                if n_frames > 10:
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, int(n_frames * 0.45))
+                ok_r, fr = cap.read()
+                if not ok_r or fr is None or fr.size == 0:
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                    ok_r, fr = cap.read()
+                if not ok_r or fr is None or fr.size == 0:
+                    return False
+                fh, fw = fr.shape[:2]
+                tw = 200
+                if fw > tw:
+                    th = max(2, int(round(fh * (tw / max(1, fw)))) // 2 * 2)
+                    fr = cv2.resize(fr, (tw, th), interpolation=cv2.INTER_AREA)
+                ok_j, buf = cv2.imencode(".jpg", fr, [int(cv2.IMWRITE_JPEG_QUALITY), 84])
+                if not ok_j or len(buf) <= 200:
+                    return False
+                tmp_t = thumb_dir / f".{digest}_200.{os.getpid()}.tmp"
+                tmp_t.write_bytes(buf.tobytes())
+                tmp_t.replace(cache_p)
+                return True
+            finally:
+                cap.release()
+        except Exception:
+            return False
 
     for c in approved:
         cid = str(c["clip_id"])
@@ -682,6 +743,8 @@ def promote_approved_to_armory_clips(
             continue
 
         ex_id = str(c.get("final_ex_id") or c.get("ex_id") or "other")
+        if ex_id == "rack-pull":
+            ex_id = "deadlift"
         w_unknown = bool(c.get("weight_unknown"))
         wt = None if w_unknown else (c.get("final_weight_lb") if c.get("final_weight_lb") is not None else c.get("estimated_total_lb"))
         reps = c.get("final_reps") if c.get("final_reps") is not None else c.get("estimated_reps")
@@ -696,17 +759,26 @@ def promote_approved_to_armory_clips(
         dst_mp4 = day_dir / fname
         lan_url = f"/clips/{day}/{fname}"
 
-        # If clip had a previous promoted file under a different exercise name, clean up old file
+        # If clip had a previous promoted file under a different exercise name, clean up old file + sidecar
         prev_lan = str(c.get("promoted_lan_url") or "")
         if prev_lan and prev_lan != lan_url and prev_lan.startswith("/clips/"):
-            old_p = clips_root / prev_lan[len("/clips/"):]
-            if old_p.exists() and "_leg_" in old_p.name:
+            old_rel = prev_lan[len("/clips/"):]
+            old_p = clips_root / old_rel
+            if "_leg_" in old_p.name:
                 old_p.unlink(missing_ok=True)
+                old_p.with_suffix(".analytics.json").unlink(missing_ok=True)
+                if drive_avail:
+                    d_old = drive_clips_root / old_rel
+                    d_old.unlink(missing_ok=True)
+                    d_old.with_suffix(".analytics.json").unlink(missing_ok=True)
 
         if not dst_mp4.exists() or dst_mp4.stat().st_size != src.stat().st_size:
             tmp_mp4 = day_dir / f".{fname}.tmp"
             shutil.copy2(src, tmp_mp4)
             os.replace(tmp_mp4, dst_mp4)
+
+        if _warm_thumb_200(dst_mp4):
+            thumbs_warmed += 1
 
         if drive_avail:
             d_day = drive_clips_root / day
@@ -754,10 +826,11 @@ def promote_approved_to_armory_clips(
                 "promoted_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             }
 
-    # Atomic rewrite of index.jsonl if anything was added or updated
-    if promoted_new or updated_existing:
+    # Atomic rewrite of index.jsonl if anything was added, updated, or removed
+    if promoted_new or updated_existing or removed_unapproved:
         tmp_idx = clips_root / f".index.{os.getpid()}.tmp"
-        tmp_idx.write_text("\n".join(json.dumps(r) for r in existing_rows) + "\n", encoding="utf-8")
+        text_idx = ("\n".join(json.dumps(r) for r in existing_rows) + "\n") if existing_rows else ""
+        tmp_idx.write_text(text_idx, encoding="utf-8")
         os.replace(tmp_idx, idx_path)
 
     if manifest_patches:
@@ -806,6 +879,8 @@ def promote_approved_to_armory_clips(
         "approved_eligible": len(approved),
         "promoted_new": promoted_new,
         "updated_existing": updated_existing,
+        "removed_unapproved": removed_unapproved,
+        "thumbs_warmed": thumbs_warmed,
         "drive_clips_mirrored": drive_mirrored,
         "analytics_generated": analytics_generated,
         "missing_video": missing_video,

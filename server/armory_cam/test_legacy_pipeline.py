@@ -1287,6 +1287,144 @@ class TestLegacyPipeline(unittest.TestCase):
             unchanged = lrv.find_settled_end_sec(mp4, cur_end_sec=8.2, dur_sec=10.0)
             self.assertEqual(unchanged, 8.2)
 
+    def test_rack_pull_ban_boostcamp_hints_bulk_triage_and_promote_cleanup(self) -> None:
+        import legacy_rep_verifier as lrv
+
+        # 1. rack-pull MUST be banned from library list and coerced to deadlift in Stage 2 normalization
+        exs = lp.load_armory_library()
+        ids = {e["id"] for e in exs}
+        self.assertNotIn("rack-pull", ids)
+        norm = lp._parse_stage2_response_dict(
+            {
+                "is_owner": True,
+                "is_lift": True,
+                "ex_id": "rack-pull",
+                "ex_name_guess": "Rack Pull",
+                "equip": "bb",
+                "venue": "home",
+                "verdict": "CLEAN",
+                "set_count": 1,
+                "start_sec": 1.0,
+                "end_sec": 6.0,
+                "estimated_reps": 1,
+                "confidence": 0.9,
+                "reason": "barbell pull",
+                "sets": [],
+            },
+            dur=8.0,
+            ex_id_set=ids,
+            usage={},
+        )
+        self.assertEqual(norm["ex_id"], "deadlift")
+
+        # 2. Boostcamp hints match real Boostcamp sessions across midnight & paused-squat -> low-bar-squat
+        bc_sessions = lau._load_boostcamp_sessions()
+        self.assertGreaterEqual(len(bc_sessions), 100)
+        hint_oct27 = lau._match_boostcamp_hint(
+            {"is_lift": True, "review_status": "pending", "ex_id": "deadlift", "date": "2025-10-27", "captured_ms": 1761609211000, "estimated_reps": 3},
+            bc_sessions,
+        )
+        self.assertIsNotNone(hint_oct27)
+        self.assertEqual(hint_oct27["exactWeightLb"], 365)
+        self.assertEqual(hint_oct27["exactReps"], 3)
+
+        # Multiple 1-rep weights on Oct 27 (365, 405, 455) -> sets listed, exactWeightLb stays None (no blind guess!)
+        hint_oct27_single = lau._match_boostcamp_hint(
+            {"is_lift": True, "review_status": "pending", "ex_id": "deadlift", "date": "2025-10-27", "captured_ms": 1761609211000, "estimated_reps": 1},
+            bc_sessions,
+        )
+        self.assertIsNotNone(hint_oct27_single)
+        self.assertIsNone(hint_oct27_single["exactWeightLb"])
+        self.assertGreaterEqual(len(hint_oct27_single["sets"]), 3)
+
+        # paused-squat on Nov 8 matches Boostcamp low-bar-squat 320x8 with suggestLowBar=True
+        hint_nov8 = lau._match_boostcamp_hint(
+            {"is_lift": True, "review_status": "pending", "ex_id": "paused-squat", "date": "2025-11-08", "captured_ms": 1762644278000, "estimated_reps": 8},
+            bc_sessions,
+        )
+        self.assertIsNotNone(hint_nov8)
+        self.assertEqual(hint_nov8["exactWeightLb"], 320)
+        self.assertTrue(hint_nov8["suggestLowBar"])
+
+        # 3. Bulk triage (archive_accessories, relabel_paused_squat, archive_day, restore_clips) + promote cleanup
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            root = base / "legacy"
+            clips_root = base / "clips"
+            ltp.ensure_legacy_dirs(root)
+            mp4 = root / "trimmed" / "2024-11-29" / "a1.mp4"
+            mp4.parent.mkdir(parents=True, exist_ok=True)
+            mp4.write_bytes(b"MP4_GOLDEN_DATA")
+
+            doc = ltp.load_manifest(root)
+            doc["clips"] = {
+                "sq_paused": {
+                    "clip_id": "sq_paused", "date": "2024-11-29", "captured_ms": 1732900000000,
+                    "is_lift": True, "ex_id": "paused-squat", "review_status": "pending", "estimated_reps": 5,
+                },
+                "acc_row": {
+                    "clip_id": "acc_row", "date": "2024-11-29", "captured_ms": 1732900100000,
+                    "is_lift": True, "ex_id": "dumbbell-row", "review_status": "pending", "estimated_reps": 10,
+                },
+                "dl_gold": {
+                    "clip_id": "dl_gold", "sha256": "112233445566", "date": "2024-11-29", "captured_ms": 1732900200000,
+                    "is_lift": True, "ex_id": "deadlift", "review_status": "approved",
+                    "final_weight_lb": 405.0, "final_reps": 1.0, "weight_locked": True, "reps_locked": True,
+                    "trimmed_rel": "trimmed/2024-11-29/a1.mp4",
+                },
+                "bp_pend": {
+                    "clip_id": "bp_pend", "date": "2024-11-29", "captured_ms": 1732900300000,
+                    "is_lift": True, "ex_id": "barbell-bench-press", "review_status": "pending", "estimated_reps": 5,
+                },
+            }
+            ltp.save_manifest_atomic(doc, root)
+
+            app = Flask(__name__)
+            lau.register_legacy_routes(app, legacy_root=root, clips_root=clips_root)
+            cli = app.test_client()
+
+            # Promote golden dl_gold first
+            p1 = cli.post("/api/legacy/promote").get_json()
+            self.assertEqual(p1["promoted_new"], 1)
+            self.assertEqual(len((clips_root / "index.jsonl").read_text(encoding="utf-8").strip().splitlines()), 1)
+
+            # Archive accessories -> only acc_row archived, SBD & Golden untouched
+            r_acc = cli.post("/api/legacy/bulk", json={"action": "archive_accessories"}).get_json()
+            self.assertEqual(r_acc["affected"], 1)
+            self.assertEqual(r_acc["clip_ids"], ["acc_row"])
+
+            # Relabel paused squat -> sq_paused becomes low-bar-squat
+            r_ps = cli.post("/api/legacy/bulk", json={"action": "relabel_paused_squat"}).get_json()
+            self.assertEqual(r_ps["affected"], 1)
+            self.assertEqual(r_ps["clips"][0]["final_ex_id"], "low-bar-squat")
+
+            # Archive day 2024-11-29 -> archives pending sq_paused & bp_pend, leaves dl_gold approved!
+            r_day = cli.post("/api/legacy/bulk", json={"action": "archive_day", "date": "2024-11-29"}).get_json()
+            self.assertEqual(set(r_day["clip_ids"]), {"sq_paused", "bp_pend"})
+            man = cli.get("/api/legacy/manifest").get_json()
+            self.assertEqual(man["summary"]["approved"], 1)
+            self.assertEqual(man["summary"]["archived"], 3)
+            self.assertEqual(man["summary"]["pending"], 0)
+
+            # Restore bp_pend -> returns to pending
+            r_res = cli.post("/api/legacy/bulk", json={"action": "restore_clips", "clip_ids": ["bp_pend"]}).get_json()
+            self.assertEqual(r_res["affected"], 1)
+            self.assertEqual(cli.get("/api/legacy/manifest").get_json()["summary"]["pending"], 1)
+
+            # Review endpoint coerces rack-pull -> deadlift
+            r_rp = cli.post("/api/legacy/review/bp_pend", json={"final_ex_id": "rack-pull"}).get_json()
+            self.assertEqual(r_rp["clip"]["final_ex_id"], "deadlift")
+
+            # Un-approving/archiving dl_gold + promote removes stale index.jsonl row & file
+            cli.post("/api/legacy/bulk", json={"action": "archive_clips", "clip_ids": ["dl_gold"], "include_approved": True})
+            p2 = cli.post("/api/legacy/promote").get_json()
+            self.assertEqual(p2["removed_unapproved"], 1)
+            self.assertEqual((clips_root / "index.jsonl").read_text(encoding="utf-8").strip(), "")
+
+            # Promote-status endpoint healthy
+            ps = cli.get("/api/legacy/promote-status").get_json()
+            self.assertTrue(ps["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -6,8 +6,10 @@ impact on live `S:\\ArmoryCam\\clips\\`.
 
 from __future__ import annotations
 
+from datetime import datetime
 import json
 import os
+import re
 import shutil
 import threading
 import time
@@ -37,6 +39,31 @@ _PULL_STATE: dict[str, Any] = {
     "last_result": None,
     "error": None,
 }
+
+_PROMOTE_LOCK = threading.Lock()
+_PROMOTE_STATE: dict[str, Any] = {
+    "running": False,
+    "dirty": False,
+    "last_ok": None,
+    "last_at": None,
+    "last_result": None,
+    "error": None,
+}
+
+BOOSTCAMP_SEED_TS = Path(__file__).resolve().parents[2] / "src" / "lifts" / "boostcampSeed.ts"
+
+CORE_SBD_EX_IDS = frozenset({
+    "low-bar-squat",
+    "barbell-back-squat",
+    "paused-squat",
+    "front-squat",
+    "deadlift",
+    "sumo-deadlift",
+    "barbell-bench-press",
+    "paused-bench-press",
+    "incline-barbell-bench-press",
+    "close-grip-bench-press",
+})
 
 LEGACY_AUDIT_HTML = r"""<!DOCTYPE html>
 <html lang="en">
@@ -193,8 +220,36 @@ video{display:block;width:100%;max-height:380px;background:#000;object-fit:conta
   position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:90;
   background:#172338;border:1px solid var(--acc);color:#fff;border-radius:999px;
   padding:7px 14px;font-size:12px;font-weight:700;opacity:0;pointer-events:none;transition:opacity .2s;
+  display:inline-flex;align-items:center;gap:8px;max-width:calc(100vw - 24px);
 }
-.toast.show{opacity:1}
+.toast.show{opacity:1;pointer-events:auto}
+.toast-undo{
+  appearance:none;border:1px solid rgba(56,189,248,.6);background:rgba(56,189,248,.22);color:#bae6fd;
+  border-radius:999px;padding:2px 9px;font-size:11px;font-weight:800;cursor:pointer;white-space:nowrap;
+}
+.triage-strip{
+  display:flex;align-items:center;gap:6px;flex-wrap:wrap;width:100%;
+  padding-top:2px;
+}
+.triage-strip:empty{display:none}
+.bc-bar{
+  display:flex;align-items:center;gap:5px;flex-wrap:wrap;
+  background:rgba(34,197,94,.09);border:1px solid rgba(34,197,94,.38);
+  border-radius:8px;padding:5px 7px;font-size:11px;
+}
+.bc-lbl{color:#86efac;font-weight:800;white-space:nowrap}
+.bc-chip{
+  appearance:none;border:1px solid rgba(34,197,94,.45);background:rgba(34,197,94,.16);color:#dcfce7;
+  border-radius:6px;padding:3px 7px;font-size:11px;font-weight:800;cursor:pointer;white-space:nowrap;
+}
+.bc-chip:hover,.bc-chip.exact{background:rgba(34,197,94,.3);border-color:#4ade80;color:#fff}
+.bc-confirm{
+  appearance:none;border:1px solid #4ade80;background:#15803d;color:#fff;
+  border-radius:6px;padding:3px 8px;font-size:11px;font-weight:800;cursor:pointer;white-space:nowrap;margin-left:auto;
+}
+.bc-confirm:hover{background:#16a34a}
+.inp-suggested{border-color:rgba(34,197,94,.7)!important;box-shadow:0 0 0 1px rgba(34,197,94,.35)}
+.card.archived{opacity:.78;border-style:dashed}
 .sort-sel{
   background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:8px;
   padding:7px 10px;font-size:12px;font-weight:700;max-width:100%;
@@ -270,7 +325,7 @@ video{display:block;width:100%;max-height:380px;background:#000;object-fit:conta
         <div class="sub">Shortcuts: <b>W</b> lock weight · <b>R</b> lock reps · <b>A</b> golden · <b>N</b> next · <b>Space</b> play/pause</div>
       </div>
       <div class="takeout-box">
-        <button class="btn sm ok" id="btnPromoteClips" title="Copy Golden clips into S:\ArmoryCam\clips &amp; mirror to Google Drive">⬆ Sync Golden → Clips &amp; Drive</button>
+        <button class="btn sm ok" id="btnPromoteClips" title="Auto-syncs on Approve — tap anytime for a manual full sync to S:\ArmoryCam\clips &amp; Drive">☁ Auto-Sync</button>
         <span class="pill" id="takeoutPill">Takeout: checking…</span>
         <button class="btn sm acc" id="btnCheckTakeout">Check Drive</button>
         <button class="btn sm ok" id="btnPullTakeout" style="display:none">Pull Takeout ZIPs</button>
@@ -281,7 +336,7 @@ video{display:block;width:100%;max-height:380px;background:#000;object-fit:conta
       <div class="kpi"><div class="lbl">Detected Lifts</div><div class="val" id="kLifts">0</div></div>
       <div class="kpi"><div class="lbl">Approved</div><div class="val" id="kApproved" style="color:var(--ok)">0</div></div>
       <div class="kpi"><div class="lbl">Pending</div><div class="val" id="kPending" style="color:var(--warn)">0</div></div>
-      <div class="kpi"><div class="lbl">Non-Lifts</div><div class="val" id="kNonLifts">0</div></div>
+      <div class="kpi"><div class="lbl">Archived</div><div class="val" id="kArchived" style="color:var(--mut)">0</div></div>
       <div class="kpi"><div class="lbl">Plate Refs</div><div class="val" id="kRefs" style="color:var(--star)">0</div></div>
     </div>
   </section>
@@ -289,15 +344,17 @@ video{display:block;width:100%;max-height:380px;background:#000;object-fit:conta
   <div class="toolbar">
     <div class="tabs" id="tabs">
       <button class="tab on" data-tab="speed_days">⚡ Speed-Tag Days</button>
-      <button class="tab" data-tab="all_lifts">📚 Clip Vault</button>
-      <button class="tab" data-tab="pending">Pending</button>
+      <button class="tab" data-tab="boostcamp">📒 Boostcamp</button>
       <button class="tab" data-tab="sbd_singles">SBD Singles</button>
+      <button class="tab" data-tab="pending">Pending</button>
       <button class="tab" data-tab="needs_weight">Needs Weight</button>
       <button class="tab" data-tab="unknown_weight">Unknown lb</button>
       <button class="tab" data-tab="failed_reps">⚡ Failed Reps</button>
       <button class="tab" data-tab="needs_reps">Needs Reps</button>
       <button class="tab" data-tab="high_reps">7+ Reps</button>
       <button class="tab" data-tab="approved">Golden</button>
+      <button class="tab" data-tab="all_lifts">📚 Clip Vault</button>
+      <button class="tab" data-tab="archived">📦 Archived</button>
       <button class="tab" data-tab="non_lifts">Non-Lifts</button>
       <button class="tab" data-tab="commercial">Commercial</button>
       <button class="tab" data-tab="unprocessed">Unprocessed</button>
@@ -318,6 +375,7 @@ video{display:block;width:100%;max-height:380px;background:#000;object-fit:conta
       </select>
       <input class="search" id="searchBox" type="search" placeholder="Search exercise, weight, date…">
     </div>
+    <div class="triage-strip" id="triageStrip"></div>
   </div>
 
   <div class="pager" id="pagerTop" style="display:none"></div>
@@ -372,12 +430,32 @@ function renderSpeedButtonsHtml(includeHalf=true){
 
 const $ = (s, r=document) => r.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-function toast(msg, ms=2200){
-  const el = $('#toast'); el.textContent = msg; el.classList.add('show');
-  clearTimeout(window._tt); window._tt = setTimeout(() => el.classList.remove('show'), ms);
+let LAST_UNDO_FN = null;
+function toast(msg, ms=2400, undoFn=null){
+  const el = $('#toast');
+  LAST_UNDO_FN = typeof undoFn === 'function' ? undoFn : null;
+  el.innerHTML = `<span>${esc(msg)}</span>${LAST_UNDO_FN ? '<button class="toast-undo" type="button" id="toastUndoBtn">Undo</button>' : ''}`;
+  el.classList.add('show');
+  clearTimeout(window._tt);
+  window._tt = setTimeout(() => { el.classList.remove('show'); LAST_UNDO_FN = null; }, undoFn ? Math.max(ms, 5500) : ms);
 }
+$('#toast').addEventListener('click', async (ev) => {
+  if (ev.target && ev.target.id === 'toastUndoBtn' && LAST_UNDO_FN){
+    const fn = LAST_UNDO_FN;
+    LAST_UNDO_FN = null;
+    $('#toast').classList.remove('show');
+    await fn();
+  }
+});
 function fmtSec(v){ return (v == null || isNaN(v)) ? '–' : Number(v).toFixed(1) + 's'; }
 
+const CORE_SBD_SET = new Set([
+  'low-bar-squat', 'barbell-back-squat', 'paused-squat', 'front-squat',
+  'deadlift', 'sumo-deadlift',
+  'barbell-bench-press', 'paused-bench-press', 'incline-barbell-bench-press', 'close-grip-bench-press',
+]);
+function isArchived(c){ return c.review_status === 'archived'; }
+function isActiveLift(c){ return c.is_lift === true && c.review_status !== 'non_lift' && c.review_status !== 'archived'; }
 function effExId(c){ return c.final_ex_id || c.ex_id || 'other'; }
 function effWeight(c){ return c.weight_unknown ? '' : (c.final_weight_lb !== undefined && c.final_weight_lb !== null ? c.final_weight_lb : (c.estimated_total_lb ?? '')); }
 function effReps(c){ return c.final_reps !== undefined && c.final_reps !== null ? c.final_reps : (c.estimated_reps ?? ''); }
@@ -393,7 +471,7 @@ function fmtRepsDisplay(repsVal, hadFail){
 }
 function isSbdSingle(c){
   const ex = String(effExId(c) || '').toLowerCase();
-  const isSbd = ex.includes('squat') || ex.includes('bench') || ex.includes('deadlift') || ex.includes('rack-pull');
+  const isSbd = ex.includes('squat') || ex.includes('bench') || ex.includes('deadlift');
   const rVal = effReps(c);
   return isSbd && rVal !== '' && rVal != null && Number(rVal) === 1;
 }
@@ -421,7 +499,7 @@ function buildExOptionsHtml(selected){
 }
 
 function populateDynamicFilters(){
-  const lifts = STATE.clips.filter(c => c.is_lift === true && c.review_status !== 'non_lift');
+  const lifts = STATE.clips.filter(c => isActiveLift(c));
   const exCounts = {};
   const yrCounts = {};
   for (const c of lifts){
@@ -454,15 +532,17 @@ function filterClips(){
   const q = ($('#searchBox').value || '').trim().toLowerCase();
   return STATE.clips.filter(c => {
     const isUnprocessed = c.stage2_status !== 'done' && c.review_status === 'pending';
-    const isLift = c.is_lift === true && c.review_status !== 'non_lift';
-    const isNonLift = c.is_lift === false || c.review_status === 'non_lift';
-    const isApproved = c.review_status === 'approved';
+    const isArch = isArchived(c);
+    const isLift = isActiveLift(c);
+    const isNonLift = !isArch && (c.is_lift === false || c.review_status === 'non_lift');
+    const isApproved = isLift && c.review_status === 'approved';
     const isCommercial = c.venue === 'commercial';
     const wLocked = isWeightLocked(c);
     const rLocked = isRepsLocked(c);
     const rVal = effReps(c);
     const rNum = rVal === '' || rVal == null ? 0 : Number(rVal);
     if (ACTIVE_TAB === 'speed_days' && !isLift) return false;
+    if (ACTIVE_TAB === 'boostcamp' && !(isLift && !isApproved && !!c.boostcamp_hint)) return false;
     if (ACTIVE_TAB === 'pending' && !(isLift && !isApproved)) return false;
     if (ACTIVE_TAB === 'sbd_singles' && !(isLift && !isApproved && isSbdSingle(c))) return false;
     if (ACTIVE_TAB === 'needs_weight' && !(isLift && !wLocked)) return false;
@@ -473,6 +553,7 @@ function filterClips(){
     if (ACTIVE_TAB === 'unprocessed' && !isUnprocessed) return false;
     if (ACTIVE_TAB === 'approved' && !isApproved) return false;
     if (ACTIVE_TAB === 'all_lifts' && !isLift) return false;
+    if (ACTIVE_TAB === 'archived' && !isArch) return false;
     if (ACTIVE_TAB === 'non_lifts' && !isNonLift) return false;
     if (ACTIVE_TAB === 'commercial' && !(isLift && isCommercial)) return false;
     if (EX_FILTER && effExId(c) !== EX_FILTER) return false;
@@ -480,7 +561,8 @@ function filterClips(){
     if (q){
       const failTok = c.had_failed_rep ? 'fail failed miss' : '';
       const unkTok = c.weight_unknown ? 'unknown' : '';
-      const hay = `${c.original_name} ${c.date} ${effExId(c)} ${exName(effExId(c))} ${c.ex_name_guess || ''} ${c.venue || ''} ${effWeight(c)}lb ${failTok} ${unkTok}`.toLowerCase();
+      const bcTok = c.boostcamp_hint ? `boostcamp ${c.boostcamp_hint.workoutName || ''}` : '';
+      const hay = `${c.original_name} ${c.date} ${effExId(c)} ${exName(effExId(c))} ${c.ex_name_guess || ''} ${c.venue || ''} ${effWeight(c)}lb ${failTok} ${unkTok} ${bcTok}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -513,28 +595,48 @@ function filterClips(){
   });
 }
 
+let PROMOTE_RUNNING = false;
+function updatePromotePill(){
+  const pBtn = $('#btnPromoteClips');
+  if (!pBtn) return;
+  const approved = STATE.clips.filter(c => isActiveLift(c) && c.review_status === 'approved');
+  const promCnt = approved.filter(c => c.promoted_to_clips).length;
+  if (PROMOTE_RUNNING){
+    pBtn.className = 'btn sm acc';
+    pBtn.textContent = `☁ Auto-syncing… (${promCnt}/${approved.length})`;
+  } else {
+    pBtn.className = 'btn sm ok';
+    pBtn.textContent = `☁ Auto-Sync (${promCnt}/${approved.length})`;
+  }
+}
+
 function updateKpis(){
   const clips = STATE.clips;
-  const lifts = clips.filter(c => c.is_lift === true && c.review_status !== 'non_lift');
+  const lifts = clips.filter(c => isActiveLift(c));
   const approved = lifts.filter(c => c.review_status === 'approved');
   const pending = lifts.filter(c => c.review_status !== 'approved');
-  const sbdSingles = lifts.filter(c => c.review_status !== 'approved' && isSbdSingle(c));
+  const archived = clips.filter(c => isArchived(c));
+  const bcPending = pending.filter(c => !!c.boostcamp_hint);
+  const sbdSingles = pending.filter(c => isSbdSingle(c));
+  const pausedSqPending = pending.filter(c => effExId(c) === 'paused-squat');
+  const accPending = pending.filter(c => !CORE_SBD_SET.has(effExId(c)));
   const needsW = lifts.filter(c => !isWeightLocked(c));
   const unkW = lifts.filter(c => c.weight_unknown === true);
   const failR = lifts.filter(c => c.had_failed_rep === true);
   const needsR = lifts.filter(c => !isRepsLocked(c));
   const highR = lifts.filter(c => !isRepsLocked(c) && Number(effReps(c) || 0) >= 7);
-  const nonLifts = clips.filter(c => c.is_lift === false || c.review_status === 'non_lift');
+  const nonLifts = clips.filter(c => !isArchived(c) && (c.is_lift === false || c.review_status === 'non_lift'));
   const unprocessed = clips.filter(c => c.stage2_status !== 'done' && c.review_status === 'pending');
   $('#kTotal').textContent = clips.length;
   $('#kLifts').textContent = lifts.length;
   $('#kApproved').textContent = approved.length;
   $('#kPending').textContent = pending.length;
-  $('#kNonLifts').textContent = nonLifts.length;
+  if ($('#kArchived')) $('#kArchived').textContent = archived.length;
   $('#kRefs').textContent = STATE.refsCount;
   const setTabLbl = (t, txt) => { const b = $(`.tab[data-tab="${t}"]`); if (b) b.textContent = txt; };
   const unweighedDays = new Set(needsW.map(c => c.date || 'unknown')).size;
   setTabLbl('speed_days', `⚡ Speed-Tag (${unweighedDays}d)`);
+  setTabLbl('boostcamp', `📒 Boostcamp (${bcPending.length})`);
   setTabLbl('all_lifts', `📚 Clip Vault (${lifts.length})`);
   setTabLbl('pending', `Pending (${pending.length})`);
   setTabLbl('sbd_singles', `SBD Singles (${sbdSingles.length})`);
@@ -544,11 +646,44 @@ function updateKpis(){
   setTabLbl('needs_reps', `Needs Reps (${needsR.length})`);
   setTabLbl('high_reps', `7+ Reps (${highR.length})`);
   setTabLbl('approved', `Golden (${approved.length})`);
+  setTabLbl('archived', `📦 Archived (${archived.length})`);
+  setTabLbl('non_lifts', `Non-Lifts (${nonLifts.length})`);
   setTabLbl('unprocessed', unprocessed.length ? `Unprocessed (${unprocessed.length})` : 'Unprocessed');
-  const promCnt = approved.filter(c => c.promoted_to_clips).length;
-  const pBtn = $('#btnPromoteClips');
-  if (pBtn) pBtn.textContent = `⬆ Sync Golden → Clips & Drive (${promCnt}/${approved.length})`;
-  document.body.classList.toggle('mode-weight', ACTIVE_TAB === 'needs_weight' || ACTIVE_TAB === 'sbd_singles');
+  updatePromotePill();
+
+  const strip = $('#triageStrip');
+  if (strip){
+    const btns = [];
+    if (pausedSqPending.length > 0){
+      btns.push(`<button class="btn xs acc" type="button" data-bulk="relabel-paused-squat">🔄 Fix ${pausedSqPending.length} Paused Squat → Low Bar</button>`);
+    }
+    if (accPending.length > 0){
+      btns.push(`<button class="btn xs warn" type="button" data-bulk="archive-accessories">📦 Archive ${accPending.length} Accessories</button>`);
+    }
+    strip.innerHTML = btns.join('');
+  }
+  document.body.classList.toggle('mode-weight', ACTIVE_TAB === 'needs_weight' || ACTIVE_TAB === 'sbd_singles' || ACTIVE_TAB === 'boostcamp');
+}
+
+function renderBoostcampBar(c, isSpeed){
+  const bc = c.boostcamp_hint;
+  if (!bc || !Array.isArray(bc.sets) || !bc.sets.length) return '';
+  const exactW = bc.exactWeightLb;
+  const exactR = bc.exactReps;
+  const locked = isWeightLocked(c) && isRepsLocked(c);
+  const wAttr = isSpeed ? 'data-bc-set' : 'data-bc-card-set';
+  const cAttr = isSpeed ? 'data-bc-confirm' : 'data-bc-card-confirm';
+  const chips = bc.sets.slice(0, 6).map(st => {
+    const isExact = exactW != null && Number(st.w) === Number(exactW) && (exactR == null || Number(st.r) === Number(exactR));
+    return `<button class="bc-chip${isExact ? ' exact' : ''}" type="button" ${wAttr}="${esc(st.w)}" data-bc-r="${esc(st.r)}" data-bc-ex="${esc(bc.suggestLowBar ? 'low-bar-squat' : '')}" title="Fill weight &amp; reps from Boostcamp">${esc(st.w)}×${esc(st.r)}${isExact ? ' ★' : ''}</button>`;
+  }).join('');
+  const confirmBtn = (!locked && exactW != null && exactR != null)
+    ? `<button class="bc-confirm" type="button" ${cAttr}="${esc(exactW)}" data-bc-r="${esc(exactR)}" data-bc-ex="${esc(bc.suggestLowBar ? 'low-bar-squat' : '')}">✓ Confirm ${esc(exactW)}×${esc(exactR)}${bc.suggestLowBar ? ' (Low Bar)' : ''}</button>`
+    : '';
+  return `<div class="bc-bar">
+    <span class="bc-lbl">📒 Boostcamp · ${esc(bc.workoutName || c.date)}</span>
+    ${chips}${confirmBtn}
+  </div>`;
 }
 
 function mediaUrlFor(c, preferTrimmed){
@@ -562,8 +697,9 @@ function mediaUrlFor(c, preferTrimmed){
 
 function renderCard(c){
   const id = c.clip_id;
-  const isLift = !!c.is_lift && c.review_status !== 'non_lift';
-  const approved = c.review_status === 'approved';
+  const archived = isArchived(c);
+  const isLift = isActiveLift(c);
+  const approved = isLift && c.review_status === 'approved';
   const s = effStart(c);
   const e = effEnd(c);
   const useTrimmed = !!c.trimmed_rel;
@@ -581,7 +717,10 @@ function renderCard(c){
   const rLocked = isRepsLocked(c);
   const wUnk = c.weight_unknown === true;
   const hadFail = c.had_failed_rep === true;
-  const wDisp = wUnk ? 'Unknown' : (effWeight(c) || '?');
+  const bcHint = c.boostcamp_hint || null;
+  const suggestedW = (!wUnk && c.final_weight_lb == null && bcHint && bcHint.exactWeightLb != null) ? bcHint.exactWeightLb : null;
+  const cardWeightVal = (!wUnk && c.final_weight_lb != null) ? c.final_weight_lb : (suggestedW != null ? suggestedW : '');
+  const wDisp = wUnk ? 'Unknown' : (effWeight(c) || (suggestedW != null ? `~${suggestedW}` : '?'));
   const wLockPill = !isLift ? '' : (wUnk ? '<span class="pill warn">⚖ Unknown lb</span>' : `<span class="pill ${wLocked ? 'ok' : 'warn'}">${wLocked ? '⚖ Weight ✓' : '⚖ Weight ?'}</span>`);
   const rLockPill = !isLift ? '' : `<span class="pill ${rLocked ? 'ok' : 'warn'}">${rLocked ? '🔢 Reps ✓' : '🔢 Reps ?'}</span>`;
   const failPill = (isLift && hadFail) ? `<span class="pill warn">⚡ ${esc(fmtRepsDisplay(effReps(c), true))}</span>` : '';
@@ -589,18 +728,20 @@ function renderCard(c){
   const visPill = !isLift ? '' : `<span class="pill ${c.plate_visibility==='clear'?'ok':c.plate_visibility==='partial'?'warn':'bad'}">${esc(c.plate_visibility || 'no plate read')}</span>`;
   const refPill = c.is_plate_ref ? '<span class="pill star">★ Plate Ref</span>' : '';
   const ownerPill = c.is_owner === false ? '<span class="pill bad">Not Owner</span>' : '';
-  const stPill = approved ? '<span class="pill ok">✓ Golden</span>' : (isLift ? `<span class="pill acc">${esc(c.verdict || 'PENDING')}</span>` : (isUnprocessed ? '<span class="pill warn">Unprocessed</span>' : '<span class="pill">Non-Lift</span>'));
+  const stPill = archived ? '<span class="pill">📦 Archived</span>' : (approved ? '<span class="pill ok">✓ Golden</span>' : (isLift ? `<span class="pill acc">${esc(c.verdict || 'PENDING')}</span>` : (isUnprocessed ? '<span class="pill warn">Unprocessed</span>' : '<span class="pill">Non-Lift</span>')));
   const trimPill = useTrimmed ? `<span class="pill ok">Trimmed ${fmtSec(c.trimmed_duration_sec)}</span>` : '';
   const activeCls = id === ACTIVE_ID ? ' active-card' : '';
+  const curEx = effExId(c);
 
-  return `<article class="card${approved ? ' approved' : ''}${activeCls}" data-id="${esc(id)}" data-fail="${hadFail ? '1' : '0'}" data-unk="${wUnk ? '1' : '0'}">
+  return `<article class="card${approved ? ' approved' : ''}${archived ? ' archived' : ''}${activeCls}" data-id="${esc(id)}" data-fail="${hadFail ? '1' : '0'}" data-unk="${wUnk ? '1' : '0'}">
     <div class="card-head">
       <div>
-        <div class="title">${esc(isLift ? exName(effExId(c)) : (isUnprocessed ? 'Unprocessed Video' : (c.ex_name_guess || 'Non-Lift Video')))} ${isLift ? `· ${esc(wDisp)}${wUnk ? '' : ' lb'} × ${esc(fmtRepsDisplay(effReps(c), hadFail))}` : ''}</div>
+        <div class="title">${esc((isLift || archived) ? exName(curEx) : (isUnprocessed ? 'Unprocessed Video' : (c.ex_name_guess || 'Non-Lift Video')))} ${(isLift || archived) ? `· ${esc(wDisp)}${wUnk ? '' : ' lb'} × ${esc(fmtRepsDisplay(effReps(c), hadFail))}` : ''}</div>
         <div class="meta">${esc(c.date)} · ${esc(c.original_name)} · ${fmtSec(c.duration_sec)} · Trim ${fmtSec(s)}–${fmtSec(e)}</div>
       </div>
       <div class="badges">${stPill}${wLockPill}${rLockPill}${failPill}${ownerPill}${solverPill}${visPill}${refPill}${trimPill}</div>
     </div>
+    ${isLift ? renderBoostcampBar(c, false) : ''}
     <div class="body-grid">
       <div class="vid-box">
         <video controls playsinline preload="none" data-role="vid" data-src-raw="${esc(vUrl)}" data-src-trim="${esc(c.trimmed_rel ? '/api/legacy/media/' + c.trimmed_rel : '')}" data-s="${s}" data-e="${e}" ${posterUrl ? `poster="${esc(posterUrl)}"` : ''} src="${esc(vUrl)}"></video>
@@ -630,13 +771,16 @@ function renderCard(c){
 
       <div class="edit-box">
         <div class="fld">
-          <label>Exercise</label>
-          <select data-fld="ex_id">${buildExOptionsHtml(effExId(c))}</select>
+          <label style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+            <span>Exercise</span>
+            ${curEx === 'paused-squat' ? '<button class="btn xs acc" type="button" data-act="to-low-bar">→ Low Bar</button>' : ''}
+          </label>
+          <select data-fld="ex_id">${buildExOptionsHtml(curEx)}</select>
         </div>
         <div class="row2">
           <div class="fld">
-            <label>Weight (lb)</label>
-            <input type="number" inputmode="decimal" step="0.5" min="0" data-fld="weight_lb" value="${(!wUnk && c.final_weight_lb != null) ? esc(c.final_weight_lb) : ''}" placeholder="${wUnk ? 'Unknown lb' : (c.estimated_total_lb != null ? 'est ' + esc(c.estimated_total_lb) : 'lb')}">
+            <label>Weight (lb)${suggestedW != null ? ' · Boostcamp' : ''}</label>
+            <input type="number" inputmode="decimal" step="0.5" min="0" class="${suggestedW != null ? 'inp-suggested' : ''}" data-fld="weight_lb" value="${esc(cardWeightVal)}" placeholder="${wUnk ? 'Unknown lb' : (c.estimated_total_lb != null ? 'est ' + esc(c.estimated_total_lb) : 'lb')}">
             ${isLift ? `<div style="display:flex;gap:4px;margin-top:3px">
               <button class="btn xs ${wLocked && !wUnk ? 'ok' : 'acc'}" style="flex:1" type="button" data-act="toggle-weight-lock">${wLocked && !wUnk ? '✓ Locked' : '🔒 Lock [W]'}</button>
               <button class="btn xs ${wUnk ? 'warn' : ''}" type="button" data-act="mark-unknown-weight" title="Unreadable weight — clears to-do without guessing">${wUnk ? '✓ Unknown' : '? Unknown'}</button>
@@ -672,12 +816,13 @@ function renderCard(c){
         <div class="actions">
           ${isLift ? `
             <button class="btn sm ok" data-act="approve">✓ Golden</button>
-            <button class="btn sm star" data-act="approve-ref">★ Approve + Ref</button>
+            <button class="btn sm star" data-act="approve-ref">★ Ref</button>
+            ${!approved ? '<button class="btn sm warn" data-act="archive-clip" title="Hide from Pending without deleting video">⏭ Skip</button>' : ''}
             <button class="btn sm acc" data-act="reread">↻ Re-Read</button>
             <button class="btn sm bad" data-act="not-me" title="Not Dave (buddy/other lifter)">👤 Not Me</button>
             <button class="btn sm bad" data-act="not-lift">✗ Not Lift</button>
           ` : `
-            <button class="btn sm ok" data-act="restore">↩ Restore as Lift</button>
+            <button class="btn sm ok" data-act="restore">↩ Restore to Pending</button>
           `}
         </div>
       </div>
@@ -719,7 +864,10 @@ function renderSpeedTile(c, setIdx, prevWeight){
   const wUnk = c.weight_unknown === true;
   const hadFail = c.had_failed_rep === true;
   const approved = c.review_status === 'approved';
-  const curW = (!wUnk && c.final_weight_lb != null) ? c.final_weight_lb : '';
+  const curEx = effExId(c);
+  const bcHint = c.boostcamp_hint || null;
+  const suggestedW = (!wUnk && c.final_weight_lb == null && bcHint && bcHint.exactWeightLb != null) ? bcHint.exactWeightLb : null;
+  const curW = (!wUnk && c.final_weight_lb != null) ? c.final_weight_lb : (suggestedW != null ? suggestedW : '');
   const curR = effReps(c);
   const posterUrl = c.thumb_rel ? `/api/legacy/media/${c.thumb_rel}` : '';
   const frameUrl = c.frame_rel ? `/api/legacy/media/${c.frame_rel}` : posterUrl;
@@ -731,13 +879,14 @@ function renderSpeedTile(c, setIdx, prevWeight){
   const chips = quickChipsForEquip(c.equip);
   const repWarn = c.needs_rep_verify ? `<span class="pill warn" title="S2:${c.estimated_reps ?? '?'} / CV:${c.cv_reps ?? '?'} / TB:${c.tiebreak_reps ?? '?'}">⚠ Check Reps</span>` : '';
   const syncPill = c.promoted_to_clips ? `<span class="pill ok">☁ Synced</span>` : '';
-  const wBadge = wUnk ? '<span class="pill warn">⚖ Unknown</span>' : (approved ? '<span class="pill ok">✓ Golden</span>' : (wLocked ? '<span class="pill ok">⚖ ✓</span>' : '<span class="pill warn">⚖ Needs lb</span>'));
+  const wBadge = wUnk ? '<span class="pill warn">⚖ Unknown</span>' : (approved ? '<span class="pill ok">✓ Golden</span>' : (wLocked ? '<span class="pill ok">⚖ ✓</span>' : (suggestedW != null ? `<span class="pill acc">📒 ${esc(suggestedW)}?</span>` : '<span class="pill warn">⚖ Needs lb</span>')));
 
   return `<div class="st-tile${approved ? ' approved' : ''}" data-speed-id="${esc(id)}" data-prev-w="${prevWeight != null ? esc(prevWeight) : ''}" data-fail="${hadFail ? '1' : '0'}" data-unk="${wUnk ? '1' : '0'}">
     <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap">
       <div class="st-ex-row">
         <span style="font-size:12px;font-weight:800;white-space:nowrap">Set ${setIdx}</span>
-        <select class="st-ex-sel" data-st-fld="ex_id" aria-label="Exercise">${buildExOptionsHtml(effExId(c))}</select>
+        <select class="st-ex-sel" data-st-fld="ex_id" aria-label="Exercise">${buildExOptionsHtml(curEx)}</select>
+        ${curEx === 'paused-squat' ? '<button class="btn xs acc" type="button" data-st-act="to-low-bar" title="Change Paused Squat to Low Bar Squat">→ Low Bar</button>' : ''}
       </div>
       <div style="display:flex;gap:4px;flex-wrap:wrap">
         ${wBadge}
@@ -745,6 +894,7 @@ function renderSpeedTile(c, setIdx, prevWeight){
         ${repWarn}${syncPill}
       </div>
     </div>
+    ${renderBoostcampBar(c, true)}
     <div class="st-img-wrap">
       ${imgUrl ? `<img src="${esc(imgUrl)}" alt="Plate zoom for ${esc(c.original_name)}" loading="lazy" data-zoom="${esc(frameUrl || imgUrl)}" data-clip-id="${esc(id)}">` : '<div class="meta" style="padding:20px">No frame</div>'}
     </div>
@@ -754,6 +904,7 @@ function renderSpeedTile(c, setIdx, prevWeight){
       <div style="display:flex;gap:4px;flex-wrap:wrap">
         ${playUrl ? `<button class="btn xs" type="button" data-st-act="play" data-src="${esc(playUrl)}">▶ Clip</button>` : ''}
         ${frameUrl ? `<button class="btn xs" type="button" data-zoom="${esc(frameUrl)}" data-clip-id="${esc(id)}">🔍 Full</button>` : ''}
+        ${!approved ? '<button class="btn xs warn" type="button" data-st-act="archive-clip" title="Skip / Archive clip (non-destructive)">⏭ Skip</button>' : ''}
         <button class="btn xs bad" type="button" data-st-act="not-me" title="Not Dave (buddy/other lifter)">👤 Not Me</button>
         <button class="btn xs bad" type="button" data-st-act="not-lift" title="Mark Non-Lift">✗</button>
       </div>
@@ -771,7 +922,7 @@ function renderSpeedTile(c, setIdx, prevWeight){
       <button class="wchip unk${wUnk ? ' on' : ''}" type="button" data-st-act="unknown" title="Can't read weight for sure — marks done without guessing">? Unknown</button>
     </div>
     <div class="st-inp-row">
-      <input type="number" inputmode="decimal" step="0.5" min="0" data-st-fld="weight" value="${esc(curW)}" placeholder="${wUnk ? 'Unknown lb' : 'Weight lb'}">
+      <input type="number" inputmode="decimal" step="0.5" min="0" class="${suggestedW != null ? 'inp-suggested' : ''}" data-st-fld="weight" value="${esc(curW)}" placeholder="${wUnk ? 'Unknown lb' : 'Weight lb'}">
       <input type="number" inputmode="numeric" step="1" min="0" data-st-fld="reps" value="${esc(curR)}" placeholder="Reps" aria-label="Completed Reps">
       <button class="btn sm ${hadFail ? 'warn' : ''}" type="button" data-st-act="toggle-fail" title="Completed these reps + failed the next rep">${hadFail ? '⚡ +Fail' : '+Fail'}</button>
       <button class="btn sm ${approved ? 'ok' : 'acc'}" type="button" data-st-act="save">${approved ? '✓ Saved' : '✓ Lock'}</button>
@@ -792,12 +943,12 @@ function renderSpeedDays(list, root, pTop, pBot){
     arr.sort((a, b) => (a.captured_ms || 0) - (b.captured_ms || 0));
   }
   const totalDaysAll = days.length;
-  if (SPEED_ONLY_UNWEIGHED){
+  if (SPEED_ONLY_UNWEIGHED && ACTIVE_TAB === 'speed_days'){
     days = days.filter(([, arr]) => arr.some(c => !isWeightLocked(c) || !isRepsLocked(c)));
   }
   const toggleBar = `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:4px">
-    <span class="meta"><b>${days.length}</b> workout day${days.length === 1 ? '' : 's'} shown (${totalDaysAll} total matching filters) · Tap base plate chip → optional +5/+10/+20 → <b>✓ Lock</b></span>
-    <button class="btn xs ${SPEED_ONLY_UNWEIGHED ? 'acc' : ''}" type="button" id="btnToggleUnweighedDays">${SPEED_ONLY_UNWEIGHED ? 'Showing Unfinished Days Only' : 'Showing All Workout Days'}</button>
+    <span class="meta"><b>${days.length}</b> workout day${days.length === 1 ? '' : 's'} shown (${totalDaysAll} total matching filters) · Tap Boostcamp chip or plates → <b>✓ Lock</b> (auto-syncs to Armory Fit)</span>
+    ${ACTIVE_TAB === 'speed_days' ? `<button class="btn xs ${SPEED_ONLY_UNWEIGHED ? 'acc' : ''}" type="button" id="btnToggleUnweighedDays">${SPEED_ONLY_UNWEIGHED ? 'Showing Unfinished Days Only' : 'Showing All Workout Days'}</button>` : ''}
   </div>`;
 
   if (!days.length){
@@ -815,6 +966,7 @@ function renderSpeedDays(list, root, pTop, pBot){
 
   const htmlDays = sliceDays.map(([day, arr]) => {
     const doneCnt = arr.filter(c => c.review_status === 'approved').length;
+    const pendCnt = arr.length - doneCnt;
     const allDone = doneCnt === arr.length;
     let runPrevW = null;
     const tiles = arr.map((c, idx) => {
@@ -825,6 +977,7 @@ function renderSpeedDays(list, root, pTop, pBot){
     return `<section class="day-card${allDone ? ' all-done' : ''}" data-day="${esc(day)}">
       <div class="day-head">
         <div class="day-title">${esc(day)} <span class="pill ${allDone ? 'ok' : 'acc'}">${doneCnt}/${arr.length} Golden</span></div>
+        ${pendCnt > 0 ? `<button class="btn xs warn" type="button" data-archive-day="${esc(day)}" data-pend="${pendCnt}" title="Archive all ${pendCnt} pending clip(s) on ${esc(day)} (Golden stays untouched)">📦 Archive Day (${pendCnt})</button>` : ''}
       </div>
       <div class="speed-grid">${tiles}</div>
     </section>`;
@@ -840,7 +993,7 @@ function render(){
   const root = $('#clipList');
   const pTop = $('#pagerTop');
   const pBot = $('#pagerBot');
-  if (ACTIVE_TAB === 'speed_days'){
+  if (ACTIVE_TAB === 'speed_days' || ACTIVE_TAB === 'boostcamp'){
     renderSpeedDays(list, root, pTop, pBot);
     window.scrollTo(0, keepScrollY);
     return;
@@ -911,6 +1064,51 @@ function readCardPayload(card){
   };
 }
 
+async function pollPromoteStatus(){
+  try{
+    const res = await fetch('/api/legacy/promote-status', { cache: 'no-store' });
+    const d = await res.json();
+    const wasRunning = PROMOTE_RUNNING;
+    PROMOTE_RUNNING = !!(d && d.running);
+    updatePromotePill();
+    if (PROMOTE_RUNNING){
+      clearTimeout(window._promTimer);
+      window._promTimer = setTimeout(pollPromoteStatus, 1800);
+    } else if (wasRunning){
+      await loadManifest();
+    }
+  }catch(_){
+    PROMOTE_RUNNING = false;
+    updatePromotePill();
+  }
+}
+
+async function applyBulkAction(payload, okMsg, offerUndo=false){
+  const res = await fetch('/api/legacy/bulk', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const d = await res.json();
+  if (!d.ok){ toast('Action failed: ' + (d.error || 'err')); return null; }
+  if (Array.isArray(d.clips)){
+    const byId = new Map(d.clips.map(c => [c.clip_id, c]));
+    for (let i = 0; i < STATE.clips.length; i++){
+      const hit = byId.get(STATE.clips[i].clip_id);
+      if (hit) STATE.clips[i] = hit;
+    }
+  } else {
+    await loadManifest();
+  }
+  if (d.promote_queued) pollPromoteStatus();
+  const undoIds = (offerUndo && Array.isArray(d.clip_ids) && d.clip_ids.length) ? d.clip_ids : null;
+  toast(okMsg(d), undoIds ? 5500 : 2600, undoIds ? async () => {
+    await applyBulkAction({ action: 'restore_clips', clip_ids: undoIds }, (rd) => `Restored ${rd.affected} clip${rd.affected === 1 ? '' : 's'} ✓`, false);
+  } : null);
+  render();
+  return d;
+}
+
 async function submitPartialReview(card, payload, msgFn){
   const id = card.dataset.id;
   const res = await fetch(`/api/legacy/review/${encodeURIComponent(id)}`, {
@@ -923,6 +1121,7 @@ async function submitPartialReview(card, payload, msgFn){
   const idx = STATE.clips.findIndex(c => c.clip_id === id);
   if (idx >= 0) STATE.clips[idx] = data.clip;
   if (typeof data.plate_refs_count === 'number') STATE.refsCount = data.plate_refs_count;
+  if (data.promote_queued) pollPromoteStatus();
   toast(msgFn ? msgFn(data) : 'Updated');
   render();
 }
@@ -940,11 +1139,12 @@ async function submitReview(card, extra){
   const idx = STATE.clips.findIndex(c => c.clip_id === id);
   if (idx >= 0) STATE.clips[idx] = data.clip;
   if (typeof data.plate_refs_count === 'number') STATE.refsCount = data.plate_refs_count;
+  if (data.promote_queued) pollPromoteStatus();
   if (extra.review_status === 'approved'){
     if (extra.is_plate_ref){
-      toast(data.ref_saved ? 'Golden + saved Plate Ref' : 'Golden (no plate crop available)');
+      toast(data.ref_saved ? 'Golden + Plate Ref (auto-syncing…)' : 'Golden (auto-syncing…)');
     } else {
-      toast('Golden ✓');
+      toast('Golden ✓ · Auto-syncing to Armory Fit');
     }
   } else {
     toast('Updated');
@@ -1005,6 +1205,26 @@ $('#searchBox').addEventListener('input', () => { PAGE = 1; render(); });
 $('#sortMode').addEventListener('change', (ev) => { SORT_MODE = ev.target.value; PAGE = 1; render(); });
 $('#exFilter').addEventListener('change', (ev) => { EX_FILTER = ev.target.value; PAGE = 1; render(); });
 $('#yearFilter').addEventListener('change', (ev) => { YEAR_FILTER = ev.target.value; PAGE = 1; render(); });
+$('#triageStrip').addEventListener('click', async (ev) => {
+  const b = ev.target.closest('[data-bulk]');
+  if (!b) return;
+  const kind = b.dataset.bulk;
+  if (kind === 'relabel-paused-squat'){
+    const cnt = STATE.clips.filter(c => isActiveLift(c) && c.review_status !== 'approved' && effExId(c) === 'paused-squat').length;
+    if (!cnt) return;
+    if (!confirm(`Change all ${cnt} pending Paused Squat clips to Low Bar Squat?`)) return;
+    b.disabled = true;
+    await applyBulkAction({ action: 'relabel_paused_squat' }, (d) => `Relabeled ${d.affected} Paused Squat → Low Bar ✓`, false);
+    b.disabled = false;
+  } else if (kind === 'archive-accessories'){
+    const cnt = STATE.clips.filter(c => isActiveLift(c) && c.review_status !== 'approved' && !CORE_SBD_SET.has(effExId(c))).length;
+    if (!cnt) return;
+    if (!confirm(`Archive ${cnt} pending non-SBD accessory clips? (Non-destructive — reversible anytime in the 📦 Archived tab.)`)) return;
+    b.disabled = true;
+    await applyBulkAction({ action: 'archive_accessories' }, (d) => `Archived ${d.affected} accessories`, true);
+    b.disabled = false;
+  }
+});
 $('#btnPromoteClips').addEventListener('click', async () => {
   const btn = $('#btnPromoteClips');
   btn.disabled = true;
@@ -1328,6 +1548,16 @@ $('#clipList').addEventListener('click', async (ev) => {
     render();
     return;
   }
+  const archDayBtn = ev.target.closest('[data-archive-day]');
+  if (archDayBtn){
+    const day = archDayBtn.dataset.archiveDay;
+    const cnt = Number(archDayBtn.dataset.pend || 0);
+    if (!day) return;
+    if (!confirm(`Archive ${cnt} pending clip${cnt === 1 ? '' : 's'} from ${day}? (Golden clips stay untouched; reversible in 📦 Archived.)`)) return;
+    archDayBtn.disabled = true;
+    await applyBulkAction({ action: 'archive_day', date: day }, (d) => `Archived ${d.affected} clip${d.affected === 1 ? '' : 's'} from ${day}`, true);
+    return;
+  }
   const anySpd = ev.target.closest('[data-spd]');
   if (anySpd){
     setGlobalPlaySpeed(Number(anySpd.dataset.spd));
@@ -1345,6 +1575,47 @@ $('#clipList').addEventListener('click', async (ev) => {
     const wInp = $('[data-st-fld="weight"]', speedTile);
     const rInp = $('[data-st-fld="reps"]', speedTile);
     const exSel = $('[data-st-fld="ex_id"]', speedTile);
+    const bcSetBtn = ev.target.closest('[data-bc-set]');
+    if (bcSetBtn && wInp){
+      wInp.value = bcSetBtn.dataset.bcSet;
+      wInp.classList.remove('inp-suggested');
+      if (rInp && bcSetBtn.dataset.bcR) rInp.value = bcSetBtn.dataset.bcR;
+      if (exSel && bcSetBtn.dataset.bcEx) exSel.value = bcSetBtn.dataset.bcEx;
+      speedTile.dataset.unk = '0';
+      toast(`Filled ${bcSetBtn.dataset.bcSet}×${bcSetBtn.dataset.bcR || '?'} from Boostcamp`);
+      return;
+    }
+    const bcConfirmBtn = ev.target.closest('[data-bc-confirm]');
+    if (bcConfirmBtn){
+      const wNum = Number(bcConfirmBtn.dataset.bcConfirm);
+      const rNum = Number(bcConfirmBtn.dataset.bcR);
+      const nextEx = bcConfirmBtn.dataset.bcEx || (exSel ? exSel.value : undefined);
+      bcConfirmBtn.disabled = true;
+      const hadFail = speedTile.dataset.fail === '1';
+      const res = await fetch(`/api/legacy/review/${encodeURIComponent(cid)}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          final_ex_id: nextEx,
+          final_weight_lb: wNum,
+          weight_unknown: false,
+          final_reps: rNum,
+          had_failed_rep: hadFail,
+          weight_locked: true,
+          reps_locked: true,
+          review_status: 'approved',
+          is_lift: true,
+        }),
+      });
+      const d = await res.json();
+      bcConfirmBtn.disabled = false;
+      if (!d.ok){ toast('Save failed: ' + (d.error || 'err')); return; }
+      const idx = STATE.clips.findIndex(c => c.clip_id === cid);
+      if (idx >= 0) STATE.clips[idx] = d.clip;
+      if (d.promote_queued) pollPromoteStatus();
+      toast(`Golden ✓ (${wNum} × ${rNum}) · Auto-syncing`);
+      render();
+      return;
+    }
     const wSetBtn = ev.target.closest('[data-wset]');
     if (wSetBtn && wInp){
       wInp.value = wSetBtn.dataset.wset;
@@ -1491,6 +1762,28 @@ $('#clipList').addEventListener('click', async (ev) => {
       render();
       return;
     }
+    if (act === 'to-low-bar'){
+      stAct.disabled = true;
+      const res = await fetch(`/api/legacy/review/${encodeURIComponent(cid)}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ final_ex_id: 'low-bar-squat' }),
+      });
+      const d = await res.json();
+      stAct.disabled = false;
+      if (d.ok){
+        const idx = STATE.clips.findIndex(c => c.clip_id === cid);
+        if (idx >= 0) STATE.clips[idx] = d.clip;
+        if (d.promote_queued) pollPromoteStatus();
+        toast('Exercise → Low Bar Squat ✓');
+        render();
+      }
+      return;
+    }
+    if (act === 'archive-clip'){
+      stAct.disabled = true;
+      await applyBulkAction({ action: 'archive_clips', clip_ids: [cid] }, () => 'Skipped → 📦 Archived', true);
+      return;
+    }
     if (act === 'not-me'){
       stAct.disabled = true;
       const res = await fetch(`/api/legacy/review/${encodeURIComponent(cid)}`, {
@@ -1555,8 +1848,9 @@ $('#clipList').addEventListener('click', async (ev) => {
       if (!d.ok){ toast('Save failed: ' + (d.error || 'err')); return; }
       const idx = STATE.clips.findIndex(c => c.clip_id === cid);
       if (idx >= 0) STATE.clips[idx] = d.clip;
+      if (d.promote_queued) pollPromoteStatus();
       const rDisp = fmtRepsDisplay(rVal, hadFail);
-      toast(d.promoted ? `Golden ✓ (${wVal} × ${rDisp}) → Clips & Drive` : `Golden ✓ (${wVal} × ${rDisp})`);
+      toast(d.promote_queued ? `Golden ✓ (${wVal} × ${rDisp}) · Auto-syncing` : `Golden ✓ (${wVal} × ${rDisp})`);
       render();
       return;
     }
@@ -1566,6 +1860,30 @@ $('#clipList').addEventListener('click', async (ev) => {
   ACTIVE_ID = card.dataset.id;
   document.querySelectorAll('.card').forEach(el => el.classList.toggle('active-card', el === card));
   const vid = $('[data-role="vid"]', card);
+
+  const bcCardSet = ev.target.closest('[data-bc-card-set]');
+  if (bcCardSet){
+    const wEl = $('[data-fld="weight_lb"]', card);
+    const rEl = $('[data-fld="reps"]', card);
+    const exEl = $('[data-fld="ex_id"]', card);
+    if (wEl){ wEl.value = bcCardSet.dataset.bcCardSet; wEl.classList.remove('inp-suggested'); }
+    if (rEl && bcCardSet.dataset.bcR) rEl.value = bcCardSet.dataset.bcR;
+    if (exEl && bcCardSet.dataset.bcEx) exEl.value = bcCardSet.dataset.bcEx;
+    card.dataset.unk = '0';
+    toast(`Filled ${bcCardSet.dataset.bcCardSet}×${bcCardSet.dataset.bcR || '?'} from Boostcamp`);
+    return;
+  }
+  const bcCardConfirm = ev.target.closest('[data-bc-card-confirm]');
+  if (bcCardConfirm){
+    const wEl = $('[data-fld="weight_lb"]', card);
+    const rEl = $('[data-fld="reps"]', card);
+    const exEl = $('[data-fld="ex_id"]', card);
+    if (wEl) wEl.value = bcCardConfirm.dataset.bcCardConfirm;
+    if (rEl && bcCardConfirm.dataset.bcR) rEl.value = bcCardConfirm.dataset.bcR;
+    if (exEl && bcCardConfirm.dataset.bcEx) exEl.value = bcCardConfirm.dataset.bcEx;
+    await submitReview(card, { review_status: 'approved', is_lift: true, weight_locked: true, reps_locked: true, weight_unknown: false });
+    return;
+  }
 
   const spd = ev.target.closest('[data-spd]');
   if (spd && vid){
@@ -1663,6 +1981,12 @@ $('#clipList').addEventListener('click', async (ev) => {
       };
       await submitPartialReview(card, payload, (d) => d.clip && d.clip.review_status === 'approved' ? 'Reps locked (Golden!)' : 'Reps locked ✓');
     }
+  } else if (act === 'to-low-bar'){
+    const exEl = $('[data-fld="ex_id"]', card);
+    if (exEl) exEl.value = 'low-bar-squat';
+    await submitPartialReview(card, { final_ex_id: 'low-bar-squat' }, () => 'Exercise → Low Bar Squat ✓');
+  } else if (act === 'archive-clip'){
+    await applyBulkAction({ action: 'archive_clips', clip_ids: [card.dataset.id] }, () => 'Skipped → 📦 Archived', true);
   } else if (act === 'approve'){
     await submitReview(card, { review_status: 'approved', is_lift: true });
   } else if (act === 'approve-ref'){
@@ -1722,6 +2046,7 @@ document.addEventListener('keydown', (ev) => {
 
 loadManifest().catch(e => { $('#clipList').innerHTML = `<div class="empty">Error: ${esc(e.message)}</div>`; });
 checkTakeout();
+pollPromoteStatus();
 </script>
 </body>
 </html>
@@ -1769,15 +2094,145 @@ def _eff_reps(clip: dict[str, Any]) -> float | None:
 
 def _is_sbd_single(clip: dict[str, Any]) -> bool:
     ex = str(clip.get("final_ex_id") or clip.get("ex_id") or "").lower()
-    if not any(tok in ex for tok in ("squat", "bench", "deadlift", "rack-pull")):
+    if not any(tok in ex for tok in ("squat", "bench", "deadlift")):
         return False
     return _eff_reps(clip) == 1.0
 
 
+def _is_active_lift(clip: dict[str, Any]) -> bool:
+    return clip.get("is_lift") is True and clip.get("review_status") not in ("non_lift", "archived")
+
+
+def _load_boostcamp_sessions(seed_path: Path = BOOSTCAMP_SEED_TS) -> list[dict[str, Any]]:
+    """Parse Boostcamp finished workouts once from `src/lifts/boostcampSeed.ts` for weight pre-fill hints."""
+    if not seed_path.is_file():
+        return []
+    try:
+        text = seed_path.read_text(encoding="utf-8")
+        m = re.search(r"const\s+BOOSTCAMP_ROWS\s*:\s*BcSessionTuple\[\]\s*=\s*(\[.*?\]);", text, re.DOTALL)
+        if not m:
+            return []
+        rows = json.loads(m.group(1))
+    except Exception:
+        return []
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, list) or len(row) < 6:
+            continue
+        start_ms = int(row[3] or 0)
+        if start_ms <= 0:
+            continue
+        exs_map: dict[str, list[dict[str, Any]]] = {}
+        for ex_tup in row[5]:
+            if not isinstance(ex_tup, list) or len(ex_tup) < 2:
+                continue
+            ex_id = str(ex_tup[0] or "")
+            if not ex_id:
+                continue
+            sets_list: list[dict[str, Any]] = []
+            for st in ex_tup[1] or []:
+                if not isinstance(st, list) or len(st) < 2:
+                    continue
+                kind = str(st[2]) if len(st) >= 3 and st[2] else "n"
+                sets_list.append({"w": float(st[0]), "r": int(st[1]), "kind": kind})
+            if sets_list:
+                exs_map[ex_id] = sets_list
+        day_str = datetime.fromtimestamp(start_ms / 1000.0).strftime("%Y-%m-%d")
+        out.append({
+            "id": str(row[0]),
+            "name": str(row[1] or day_str),
+            "startMs": start_ms,
+            "day": day_str,
+            "exs": exs_map,
+        })
+    return out
+
+
+def _match_boostcamp_hint(clip: dict[str, Any], bc_sessions: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Return a non-destructive Boostcamp weight/rep suggestion if clip falls on a matching Boostcamp session."""
+    if not bc_sessions or not _is_active_lift(clip):
+        return None
+    ex_id = str(clip.get("final_ex_id") or clip.get("ex_id") or "").strip()
+    if not ex_id or ex_id == "other":
+        return None
+    cap_ms = int(clip.get("captured_ms") or 0)
+    clip_day = str(clip.get("date") or "")
+    if cap_ms <= 0 and not re.match(r"^\d{4}-\d{2}-\d{2}$", clip_day):
+        return None
+    if cap_ms <= 0:
+        try:
+            cap_ms = int(datetime.strptime(clip_day, "%Y-%m-%d").replace(hour=18).timestamp() * 1000)
+        except Exception:
+            return None
+
+    best_match: tuple[int, int, dict[str, Any], str, bool] | None = None
+    for s in bc_sessions:
+        delta_ms = s["startMs"] - cap_ms
+        # Boostcamp stores local time as UTC (+3.5h..+18h); allow [-12h, +30h]
+        if delta_ms < -12 * 3_600_000 or delta_ms > 30 * 3_600_000:
+            continue
+        matched_ex = None
+        suggest_low_bar = False
+        if ex_id in s["exs"]:
+            matched_ex = ex_id
+        elif ex_id == "paused-squat" and "low-bar-squat" in s["exs"]:
+            matched_ex = "low-bar-squat"
+            suggest_low_bar = True
+        if not matched_ex:
+            continue
+        exact_day_rank = 0 if s["day"] == clip_day else 1
+        cand = (exact_day_rank, abs(delta_ms), s, matched_ex, suggest_low_bar)
+        if best_match is None or (cand[0], cand[1]) < (best_match[0], best_match[1]):
+            best_match = cand
+
+    if best_match is None:
+        return None
+    _, _, sess, matched_ex, suggest_low_bar = best_match
+    raw_sets = sess["exs"].get(matched_ex) or []
+    working = [st for st in raw_sets if st.get("kind") != "w"] or raw_sets
+    uniq_sets: list[dict[str, Any]] = []
+    seen_pairs: set[tuple[float, int]] = set()
+    for st in working:
+        w_val = float(st["w"])
+        r_val = int(st["r"])
+        key = (w_val, r_val)
+        if key not in seen_pairs:
+            seen_pairs.add(key)
+            uniq_sets.append({"w": int(w_val) if w_val.is_integer() else round(w_val, 1), "r": r_val})
+    if not uniq_sets:
+        return None
+
+    eff_r = _eff_reps(clip)
+    exact_w = None
+    exact_r = None
+    if eff_r is not None:
+        matching_w = {st["w"] for st in uniq_sets if st["r"] == int(round(eff_r))}
+        if len(matching_w) == 1:
+            exact_w = next(iter(matching_w))
+            exact_r = int(round(eff_r))
+    elif len(uniq_sets) == 1:
+        exact_w = uniq_sets[0]["w"]
+        exact_r = uniq_sets[0]["r"]
+
+    return {
+        "workoutName": sess["name"],
+        "exId": matched_ex,
+        "sets": uniq_sets,
+        "exactWeightLb": exact_w,
+        "exactReps": exact_r,
+        "suggestLowBar": suggest_low_bar,
+    }
+
+
 def _compute_summary(clips: list[dict[str, Any]], refs_count: int) -> dict[str, Any]:
-    lifts = [c for c in clips if c.get("is_lift") is True and c.get("review_status") != "non_lift"]
+    lifts = [c for c in clips if _is_active_lift(c)]
+    archived = [c for c in clips if c.get("review_status") == "archived"]
     approved = [c for c in lifts if c.get("review_status") == "approved"]
-    sbd_singles_pending = [c for c in lifts if c.get("review_status") != "approved" and _is_sbd_single(c)]
+    pending = [c for c in lifts if c.get("review_status") != "approved"]
+    sbd_singles_pending = [c for c in pending if _is_sbd_single(c)]
+    boostcamp_pending = [c for c in pending if c.get("boostcamp_hint")]
+    paused_squat_pending = [c for c in pending if str(c.get("final_ex_id") or c.get("ex_id") or "") == "paused-squat"]
+    accessories_pending = [c for c in pending if str(c.get("final_ex_id") or c.get("ex_id") or "") not in CORE_SBD_EX_IDS]
     weight_locked = [c for c in lifts if _is_weight_locked(c)]
     weight_unknown = [c for c in lifts if c.get("weight_unknown") is True]
     failed_reps = [c for c in lifts if c.get("had_failed_rep") is True]
@@ -1785,14 +2240,18 @@ def _compute_summary(clips: list[dict[str, Any]], refs_count: int) -> dict[str, 
     needs_weight = [c for c in lifts if not _is_weight_locked(c)]
     needs_reps = [c for c in lifts if not _is_reps_locked(c)]
     high_reps_pending = [c for c in needs_reps if (_eff_reps(c) or 0.0) >= 7.0]
-    non_lifts = [c for c in clips if c.get("is_lift") is False or c.get("review_status") == "non_lift"]
+    non_lifts = [c for c in clips if c.get("review_status") != "archived" and (c.get("is_lift") is False or c.get("review_status") == "non_lift")]
     unprocessed = [c for c in clips if c.get("stage2_status") != "done" and c.get("review_status") == "pending"]
     commercial = [c for c in lifts if c.get("venue") == "commercial"]
     return {
         "total": len(clips),
         "lifts": len(lifts),
         "approved": len(approved),
-        "pending": len(lifts) - len(approved),
+        "pending": len(pending),
+        "archived": len(archived),
+        "boostcamp_pending": len(boostcamp_pending),
+        "paused_squat_pending": len(paused_squat_pending),
+        "accessories_pending": len(accessories_pending),
         "sbd_singles_pending": len(sbd_singles_pending),
         "weight_locked": len(weight_locked),
         "weight_unknown": len(weight_unknown),
@@ -1826,6 +2285,53 @@ def register_legacy_routes(
     eff_drive_clips_root = drive_clips_root if drive_clips_root is not None else (lrv.DEFAULT_DRIVE_CLIPS_ROOT if is_live_default_root else (root / "_no_drive_mount" / "Clips"))
     eff_drive_meta_root = drive_meta_root if drive_meta_root is not None else (lrv.DEFAULT_DRIVE_META_ROOT if is_live_default_root else (root / "_no_drive_mount" / "Legacy_Meta"))
     exercises_cache = lp.load_armory_library()
+    boostcamp_sessions = _load_boostcamp_sessions()
+
+    def _enrich_clip(c: dict[str, Any]) -> dict[str, Any]:
+        out = dict(c)
+        hint = _match_boostcamp_hint(out, boostcamp_sessions)
+        if hint is not None:
+            out["boostcamp_hint"] = hint
+        return out
+
+    def _schedule_bg_promote() -> bool:
+        if not is_live_default_root:
+            return False
+        with _PROMOTE_LOCK:
+            if _PROMOTE_STATE["running"]:
+                _PROMOTE_STATE["dirty"] = True
+                return True
+            _PROMOTE_STATE["running"] = True
+            _PROMOTE_STATE["dirty"] = False
+            _PROMOTE_STATE["error"] = None
+
+        def _worker() -> None:
+            while True:
+                try:
+                    res = lrv.promote_approved_to_armory_clips(
+                        legacy_root=root,
+                        clips_root=eff_clips_root,
+                        drive_clips_root=eff_drive_clips_root,
+                        drive_meta_root=eff_drive_meta_root,
+                    )
+                    with _PROMOTE_LOCK:
+                        _PROMOTE_STATE["last_ok"] = bool(res.get("ok"))
+                        _PROMOTE_STATE["last_result"] = res
+                        _PROMOTE_STATE["last_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                        _PROMOTE_STATE["error"] = None
+                except Exception as exc:
+                    with _PROMOTE_LOCK:
+                        _PROMOTE_STATE["last_ok"] = False
+                        _PROMOTE_STATE["error"] = str(exc)[:220]
+                with _PROMOTE_LOCK:
+                    if _PROMOTE_STATE["dirty"]:
+                        _PROMOTE_STATE["dirty"] = False
+                        continue
+                    _PROMOTE_STATE["running"] = False
+                    break
+
+        threading.Thread(target=_worker, daemon=True, name="LegacyAutoPromote").start()
+        return True
 
     @app.get("/legacy-audit")
     def legacy_audit_page() -> Response:
@@ -1836,7 +2342,7 @@ def register_legacy_routes(
     @app.get("/api/legacy/manifest")
     def api_legacy_manifest() -> Response:
         doc = ltp.load_manifest(root)
-        clips = list(doc.get("clips", {}).values())
+        clips = [_enrich_clip(c) for c in doc.get("clips", {}).values()]
         refs = lp.load_plate_refs(root)
         resp = jsonify({
             "ok": True,
@@ -1846,6 +2352,14 @@ def register_legacy_routes(
             "plate_refs_count": len(refs),
             "summary": _compute_summary(clips, len(refs)),
         })
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.get("/api/legacy/promote-status")
+    def api_legacy_promote_status() -> Response:
+        with _PROMOTE_LOCK:
+            st = dict(_PROMOTE_STATE)
+        resp = jsonify({"ok": True, **st})
         resp.headers["Cache-Control"] = "no-store"
         return resp
 
@@ -1871,6 +2385,8 @@ def register_legacy_routes(
         for fld in ("final_ex_id", "venue", "review_status"):
             if fld in body and body[fld] is not None:
                 patch[fld] = str(body[fld])
+        if patch.get("final_ex_id") == "rack-pull":
+            patch["final_ex_id"] = "deadlift"
         for nf in ("final_weight_lb", "final_reps", "final_start_sec", "final_end_sec"):
             if nf in body:
                 val = body[nf]
@@ -1982,23 +2498,109 @@ def register_legacy_routes(
         updated_clip = ltp.update_manifest_atomic(_apply_review, root)
         if not updated_clip:
             return jsonify({"ok": False, "error": "Clip not found"}), 404
-        promoted = False
-        if updated_clip.get("review_status") == "approved" and is_live_default_root:
-            try:
-                pres = lrv.promote_approved_to_armory_clips(
-                    legacy_root=root,
-                    clips_root=eff_clips_root,
-                    drive_clips_root=eff_drive_clips_root,
-                    drive_meta_root=eff_drive_meta_root,
-                )
-                promoted = bool(pres.get("ok"))
-                if promoted:
-                    fresh = ltp.load_manifest(root).get("clips", {}).get(clip_id)
-                    if fresh:
-                        updated_clip = fresh
-            except Exception:
-                promoted = False
-        return jsonify({"ok": True, "clip": updated_clip, "plate_refs_count": len(refs), "ref_saved": ref_saved, "promoted": promoted})
+        was_approved = clip_read.get("review_status") == "approved"
+        is_now_approved = updated_clip.get("review_status") == "approved"
+        promote_queued = False
+        if (is_now_approved or was_approved) and is_live_default_root:
+            promote_queued = _schedule_bg_promote()
+        return jsonify({
+            "ok": True,
+            "clip": _enrich_clip(updated_clip),
+            "plate_refs_count": len(refs),
+            "ref_saved": ref_saved,
+            "promoted": False,
+            "promote_queued": promote_queued,
+        })
+
+    @app.post("/api/legacy/bulk")
+    def api_legacy_bulk() -> Response:
+        body = request.get_json(silent=True) or {}
+        action = str(body.get("action") or "").strip()
+        now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        touched_approved = False
+
+        def _apply_bulk(disk_doc: dict[str, Any]) -> list[dict[str, Any]]:
+            nonlocal touched_approved
+            clips_map = disk_doc.get("clips", {})
+            updated: list[dict[str, Any]] = []
+            if action == "archive_clips":
+                ids = [str(x) for x in (body.get("clip_ids") or []) if str(x)]
+                include_approved = bool(body.get("include_approved"))
+                for cid in ids:
+                    c = clips_map.get(cid)
+                    if not c:
+                        continue
+                    if c.get("review_status") == "approved" and not include_approved:
+                        continue
+                    if c.get("review_status") == "approved":
+                        touched_approved = True
+                    c["review_status"] = "archived"
+                    c["archived_at"] = now_iso
+                    updated.append(dict(c))
+            elif action == "archive_day":
+                target_day = str(body.get("date") or "").strip()
+                if target_day:
+                    for c in clips_map.values():
+                        if str(c.get("date") or "") != target_day:
+                            continue
+                        if not _is_active_lift(c) or c.get("review_status") == "approved":
+                            continue
+                        c["review_status"] = "archived"
+                        c["archived_at"] = now_iso
+                        updated.append(dict(c))
+            elif action == "archive_accessories":
+                for c in clips_map.values():
+                    if not _is_active_lift(c) or c.get("review_status") == "approved":
+                        continue
+                    ex = str(c.get("final_ex_id") or c.get("ex_id") or "other")
+                    if ex in CORE_SBD_EX_IDS:
+                        continue
+                    c["review_status"] = "archived"
+                    c["archived_at"] = now_iso
+                    updated.append(dict(c))
+            elif action == "relabel_paused_squat":
+                ids_opt = {str(x) for x in (body.get("clip_ids") or []) if str(x)}
+                include_approved = bool(body.get("include_approved"))
+                for cid, c in clips_map.items():
+                    if ids_opt and cid not in ids_opt:
+                        continue
+                    if not _is_active_lift(c):
+                        continue
+                    if c.get("review_status") == "approved" and not include_approved:
+                        continue
+                    ex = str(c.get("final_ex_id") or c.get("ex_id") or "")
+                    if ex != "paused-squat":
+                        continue
+                    if c.get("review_status") == "approved":
+                        touched_approved = True
+                    c["final_ex_id"] = "low-bar-squat"
+                    updated.append(dict(c))
+            elif action == "restore_clips":
+                ids = [str(x) for x in (body.get("clip_ids") or []) if str(x)]
+                for cid in ids:
+                    c = clips_map.get(cid)
+                    if not c:
+                        continue
+                    c["review_status"] = "pending"
+                    c["is_lift"] = True
+                    c.pop("archived_at", None)
+                    updated.append(dict(c))
+            return updated
+
+        if action not in ("archive_clips", "archive_day", "archive_accessories", "relabel_paused_squat", "restore_clips"):
+            return jsonify({"ok": False, "error": f"Unknown bulk action: {action}"}), 400
+
+        changed = ltp.update_manifest_atomic(_apply_bulk, root) or []
+        promote_queued = _schedule_bg_promote() if (touched_approved and is_live_default_root) else False
+        enriched = [_enrich_clip(c) for c in changed]
+        return jsonify({
+            "ok": True,
+            "action": action,
+            "affected": len(enriched),
+            "clip_ids": [c["clip_id"] for c in enriched],
+            "clips": enriched,
+            "promote_queued": promote_queued,
+        })
 
     @app.post("/api/legacy/promote")
     def api_legacy_promote() -> Response:
@@ -2020,7 +2622,7 @@ def register_legacy_routes(
         ex_map = {e["id"]: e for e in exercises_cache}
         items = []
         for c in doc.get("clips", {}).values():
-            if c.get("is_lift") is not True or c.get("review_status") == "non_lift":
+            if not _is_active_lift(c):
                 continue
             ex_id = str(c.get("final_ex_id") or c.get("ex_id") or "other")
             ex_meta = ex_map.get(ex_id) or {}
@@ -2195,17 +2797,10 @@ def register_legacy_routes(
         updated_clip = ltp.update_manifest_atomic(_apply_trim, root)
         if not updated_clip:
             return jsonify({"ok": False, "error": "Clip not found"}), 404
+        promote_queued = False
         if updated_clip.get("review_status") == "approved" and is_live_default_root:
-            try:
-                lrv.promote_approved_to_armory_clips(
-                    legacy_root=root,
-                    clips_root=eff_clips_root,
-                    drive_clips_root=eff_drive_clips_root,
-                    drive_meta_root=eff_drive_meta_root,
-                )
-            except Exception:
-                pass
-        return jsonify({"ok": True, "mode": tres["mode"], "trimmed_duration_sec": tres["trimmed_duration_sec"], "clip": updated_clip})
+            promote_queued = _schedule_bg_promote()
+        return jsonify({"ok": True, "mode": tres["mode"], "trimmed_duration_sec": tres["trimmed_duration_sec"], "clip": _enrich_clip(updated_clip), "promote_queued": promote_queued})
 
     @app.post("/api/legacy/reread-plates/<clip_id>")
     def api_legacy_reread_plates(clip_id: str) -> Response:
