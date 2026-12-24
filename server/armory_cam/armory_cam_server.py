@@ -15597,6 +15597,40 @@ class ArmoryCamService:
                 "ackText": "🌙 Clicker sleeping",
             }
 
+        diag_cmd = parse_diagnostic_voice_command(transcript, wake_word=self.voice.cfg.wake_word)
+        if diag_cmd:
+            diag_mode = str(diag_cmd.get("mode") or "quick")
+            last_meta = self.voice.last_local_meta() if hasattr(self.voice, "last_local_meta") else {}
+            heard_source = str(last_meta.get("source") or "")
+            if diag_mode == "full":
+                return {
+                    "handled": True,
+                    "ok": True,
+                    "alwaysReadback": True,
+                    "allowRepeat": True,
+                    "target": "diagnostics",
+                    "action": "full",
+                    "speech": "Running quick diagnostics",
+                    "ackText": "🩺 Running quick diagnostics…",
+                    "followUpFn": lambda src=heard_source: self._build_voice_diagnostic_report(
+                        mode="full",
+                        source=src,
+                        live_probe=True,
+                    ),
+                }
+            rep = self._build_voice_diagnostic_report(mode="quick", source=heard_source, live_probe=False)
+            return {
+                "handled": True,
+                "ok": bool(rep.get("ok", True)),
+                "alwaysReadback": True,
+                "allowRepeat": True,
+                "target": "diagnostics",
+                "action": "quick",
+                "speech": str(rep.get("speech") or "Loud and clear."),
+                "ackText": str(rep.get("ackText") or "🩺 Voice test OK"),
+                "result": rep,
+            }
+
         parsed = parse_display_voice_command(
             transcript,
             wake_word=self.voice.cfg.wake_word,
@@ -15710,6 +15744,232 @@ class ArmoryCamService:
                     delay_sec=4.0,
                 )
         return None
+
+    def _probe_clicker_live_diag(self, timeout_sec: float = 0.9) -> dict[str, Any]:
+        """Fast bounded HTTP probe of ArmoryClicker `/api/status` (+ stereo L/R on dual-mic pod)."""
+        ip = self._safe_clicker_ip()
+        out: dict[str, Any] = {"reachable": False, "ip": ip}
+        if not ip.startswith(("192.168.", "127.0.0.1")):
+            return out
+        try:
+            with urllib.request.urlopen(f"http://{ip}/api/status", timeout=timeout_sec) as resp:
+                st = json.loads(resp.read().decode("utf-8", errors="replace"))
+            if isinstance(st, dict):
+                out["reachable"] = True
+                out["battPct"] = self._coerce_opt_int(st.get("batt_pct"), lo=0, hi=100)
+                out["rssi"] = self._coerce_opt_int(st.get("rssi"), lo=-120, hi=0)
+                out["pod"] = str(st.get("pod") or "").strip().lower()
+                out["rev"] = str(st.get("rev") or "").strip()
+                if out["pod"] == "d2_dual_mic":
+                    try:
+                        with urllib.request.urlopen(
+                            f"http://{ip}/api/mic/stereo-level",
+                            timeout=min(0.8, timeout_sec),
+                        ) as sresp:
+                            st_mic = json.loads(sresp.read().decode("utf-8", errors="replace"))
+                        if isinstance(st_mic, dict):
+                            out["leftOk"] = bool(st_mic.get("left_ok"))
+                            out["rightOk"] = bool(st_mic.get("right_ok"))
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+        return out
+
+    def _build_voice_diagnostic_report(
+        self,
+        *,
+        mode: str = "quick",
+        source: str = "",
+        live_probe: bool = False,
+    ) -> dict[str, Any]:
+        """Assemble a concise, natural spoken health summary for Jarvis test & diagnostic commands."""
+        src_low = str(source or "").strip().lower()
+        from_clicker = src_low.startswith(("armoryclicker", "clicker", "bt_button"))
+        mic_label = "on the clicker" if from_clicker else "on the room mic"
+
+        # 1. Deduplicated physical enabled cameras
+        phys_seen: set[str] = set()
+        cam_total = 0
+        cam_online = 0
+        cam_standby = 0
+        cam_offline_names: list[str] = []
+        with self.lock:
+            cams_needed = self._cameras_needed_locked()
+            for c in self.cameras:
+                if not c.enabled or c.source_slug:
+                    continue
+                s_slug = self._source_slug_for(c)
+                if s_slug in phys_seen:
+                    continue
+                phys_seen.add(s_slug)
+                cam_total += 1
+                if self._is_source_connected_locked(s_slug):
+                    cam_online += 1
+                elif (not self.motion_record_247) and (not cams_needed):
+                    cam_standby += 1
+                else:
+                    cam_offline_names.append(c.name)
+
+        # 2. Clicker telemetry (+ optional bounded live HTTP probe in full mode)
+        ck = self.get_clicker_wallboard_state()
+        ck_connected = bool(ck.get("connected")) or from_clicker
+        ck_batt = self._coerce_opt_int(ck.get("battPct"), lo=0, hi=100)
+        ck_sleeping = (not ck_connected) and (str(ck.get("lastEvent") or "").strip().lower() == "sleep")
+        dual_mic_note = ""
+        live_ck: dict[str, Any] = {}
+        if live_probe and self._voice_autostart:
+            live_ck = self._probe_clicker_live_diag(timeout_sec=0.9)
+            if live_ck.get("reachable"):
+                ck_connected = True
+                ck_sleeping = False
+                if live_ck.get("battPct") is not None:
+                    ck_batt = live_ck["battPct"]
+                if "leftOk" in live_ck and "rightOk" in live_ck:
+                    if live_ck["leftOk"] and live_ck["rightOk"]:
+                        dual_mic_note = "dual mics good"
+                    elif not live_ck["leftOk"] and not live_ck["rightOk"]:
+                        dual_mic_note = "both clicker mics offline"
+                    elif not live_ck["leftOk"]:
+                        dual_mic_note = "left clicker mic offline"
+                    else:
+                        dual_mic_note = "right clicker mic offline"
+
+        # 3. Line-In AEC reference & Denon AVR health
+        voice_st = self.voice.status_dict() if hasattr(self.voice, "status_dict") else {}
+        ref_veto = voice_st.get("refVeto") if isinstance(voice_st, dict) else {}
+        aec_issue = bool(
+            getattr(self.voice, "listening", False)
+            and isinstance(ref_veto, dict)
+            and ref_veto.get("enabled")
+            and not ref_veto.get("ready")
+        )
+
+        do_denon_live = bool(live_probe and self._voice_autostart)
+        ha_st = self.house_audio.status_dict(live_probe=do_denon_live) if hasattr(self.house_audio, "status_dict") else {}
+        denon_st = ha_st.get("denon") if isinstance(ha_st, dict) else {}
+        denon_ok = denon_st.get("ok") if isinstance(denon_st, dict) else None
+        denon_err = str(denon_st.get("error") or "").strip().lower() if isinstance(denon_st, dict) else ""
+        denon_unpolled = denon_err in ("not polled yet", "disabled", "unconfigured") or bool(
+            isinstance(denon_st, dict) and denon_st.get("unconfigured")
+        )
+
+        # 4. Issues list
+        issues: list[str] = []
+        for cname in cam_offline_names:
+            issues.append(f"{cname} offline")
+        if ck_connected and ck_batt is not None and ck_batt <= 20:
+            issues.append(f"clicker battery low at {ck_batt} percent")
+        if dual_mic_note and "offline" in dual_mic_note:
+            issues.append(dual_mic_note)
+        if aec_issue:
+            issues.append("line-in reference offline")
+        if denon_ok is False and not denon_unpolled:
+            issues.append("Denon unreachable")
+
+        # 5. Cardio nodes (full diagnostics mode)
+        cardio_online = 0
+        cardio_total = 0
+        cardio_offline_names: list[str] = []
+        if mode == "full" and hasattr(self, "cardio_nodes"):
+            c_nodes = (self.cardio_nodes.status_dict() or {}).get("nodes") or {}
+            pretty_node = {"air": "AirBike", "spin": "Spin", "tread": "Treadmill"}
+            for nid, info in c_nodes.items():
+                if not isinstance(info, dict):
+                    continue
+                cardio_total += 1
+                if info.get("online"):
+                    cardio_online += 1
+                else:
+                    cardio_offline_names.append(pretty_node.get(str(nid).lower(), str(info.get("label") or nid)))
+            for nname in cardio_offline_names:
+                issues.append(f"{nname} offline")
+
+        # 6. Compose concise, calm-baritone spoken report
+        parts: list[str] = []
+        if mode == "full":
+            if ck_connected and ck_batt is not None:
+                ck_str = f"Clicker online at {ck_batt} percent"
+                if dual_mic_note == "dual mics good":
+                    ck_str += ", dual mics good"
+                parts.append(ck_str)
+            elif ck_connected:
+                parts.append("Clicker online")
+            elif ck_sleeping:
+                parts.append("Clicker sleeping")
+            else:
+                parts.append("Clicker offline")
+
+            if cam_total > 0:
+                if not cam_offline_names and cam_online == cam_total:
+                    parts.append(f"{cam_online} camera{'s' if cam_online != 1 else ''} online")
+                elif cam_standby == cam_total:
+                    parts.append("cameras in standby")
+                elif cam_online > 0:
+                    parts.append(f"{cam_online} of {cam_total} cameras online")
+
+            if denon_ok is True:
+                parts.append("Denon ready")
+            if cardio_total > 0 and not cardio_offline_names:
+                parts.append(f"{cardio_online} cardio sensor{'s' if cardio_online != 1 else ''} online")
+
+            summary = ", ".join(parts)
+            if not issues:
+                speech = f"Diagnostics complete. {summary}. All systems nominal." if summary else "Diagnostics complete. All systems nominal."
+            else:
+                issue_str = ", ".join(issues)
+                speech = f"Diagnostics complete. {summary}. Heads up: {issue_str}." if summary else f"Diagnostics complete. Heads up: {issue_str}."
+            ack_text = f"🩺 {speech}"
+        else:
+            if from_clicker:
+                if ck_batt is not None and ck_batt > 20:
+                    parts.append(f"Battery {ck_batt} percent")
+            else:
+                if ck_connected and ck_batt is not None and ck_batt > 20:
+                    parts.append(f"Clicker at {ck_batt} percent")
+                elif ck_connected:
+                    parts.append("Clicker online")
+                elif ck_sleeping:
+                    parts.append("Clicker sleeping")
+                else:
+                    parts.append("Clicker offline")
+
+            if cam_total > 0:
+                if not cam_offline_names and cam_online == cam_total:
+                    parts.append(f"{cam_online} camera{'s' if cam_online != 1 else ''} online")
+                elif cam_standby == cam_total:
+                    parts.append("cameras in standby")
+
+            summary = ", ".join(parts)
+            if not issues:
+                speech = (
+                    f"Loud and clear {mic_label}. {summary}. All systems nominal."
+                    if summary
+                    else f"Loud and clear {mic_label}. All systems nominal."
+                )
+            else:
+                issue_str = ", ".join(issues)
+                speech = (
+                    f"Loud and clear {mic_label}. {summary}. Heads up: {issue_str}."
+                    if summary
+                    else f"Loud and clear {mic_label}. Heads up: {issue_str}."
+                )
+            ack_text = f"🩺 {speech}"
+
+        return {
+            "ok": len(issues) == 0,
+            "mode": mode,
+            "source": src_low or ("clicker" if from_clicker else "room_mic"),
+            "speech": speech,
+            "ackText": ack_text,
+            "issues": issues,
+            "camerasOnline": cam_online,
+            "camerasTotal": cam_total,
+            "clickerConnected": ck_connected,
+            "clickerBattPct": ck_batt,
+            "cardioOnline": cardio_online,
+            "cardioTotal": cardio_total,
+        }
 
     def _load_clicker_state(self) -> dict[str, Any]:
         base: dict[str, Any] = {
@@ -20775,6 +21035,55 @@ def parse_camera_voice_command(transcript: str, wake_word: str = "hey armory") -
 
     if re.match(r"^(?:check|check\s+it|check\s+set|log|log\s+it|log\s+set|done|got\s+it|crushed\s+it|nailed\s+it)$", tail):
         return {"action": "commit_done", "camera": None}
+
+    return None
+
+
+def parse_diagnostic_voice_command(transcript: str, wake_word: str = "hey jarvis") -> dict[str, Any] | None:
+    """Parse Jarvis voice test ('this is a test', 'testing testing', 'mic check') and diagnostic requests."""
+    tail = strip_wake_word(transcript, wake_word).strip().lower()
+    tail = re.sub(r"[—–\-/,?!:;]+", " ", tail)
+    tail = re.sub(r"['’]", "", tail)
+    tail = re.sub(r"^[.\s]+|[.\s]+$", "", tail)
+    tail = re.sub(r"\.+", " ", tail)
+    tail = re.sub(r"\s+", " ", tail).strip()
+    if not tail:
+        return None
+    for _ in range(2):
+        nxt = re.sub(
+            r"^(?:(?:hey|ok|okay)\s+)?(?:jarvis|armory|apollo)\s+",
+            "",
+            tail,
+        ).strip()
+        if nxt == tail:
+            break
+        tail = nxt
+    tail = re.sub(r"^(?:please|uh|um|hey|ok|okay|alright|go\s+ahead(?:\s+and)?)\s+", "", tail)
+    tail = re.sub(r"\s+(?:please|thanks|thank\s+you|now|jarvis|armory)$", "", tail).strip()
+    if not tail:
+        return None
+
+    if re.match(
+        r"^(?:(?:run|do|start|give\s+me)\s+)?(?:a\s+)?(?:quick\s+|full\s+|system\s+)?diagnostics?$",
+        tail,
+    ) or re.match(
+        r"^(?:(?:run|do|give\s+me)\s+)?(?:a\s+)?(?:system\s+(?:check|status|report)|health\s+check|status\s+(?:check|report))$",
+        tail,
+    ) or re.match(r"^how(?:\s+is|s)\s+everything(?:\s+looking)?$", tail):
+        return {"mode": "full"}
+
+    if (
+        re.match(r"^(?:test|testing)(?:\s+(?:test|testing)){0,3}$", tail)
+        or re.match(r"^(?:test|testing|check)\s+(?:1|one)\s+(?:2|two)(?:\s+(?:3|three))?(?:\s+(?:test|testing))?$", tail)
+        or re.match(r"^(?:this\s+is\s+(?:just\s+)?a\s+|just\s+a\s+|doing\s+a\s+|quick\s+|just\s+)?(?:test|testing)$", tail)
+        or re.match(
+            r"^(?:mic|microphone|sound|voice|audio|clicker)\s+(?:test|check)(?:\s+(?:1|one)\s+(?:2|two)(?:\s+(?:3|three))?)?$",
+            tail,
+        )
+        or re.match(r"^(?:can|do)\s+you\s+hear\s+me$", tail)
+        or re.match(r"^(?:are\s+)?you\s+there$", tail)
+    ):
+        return {"mode": "quick"}
 
     return None
 

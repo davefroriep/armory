@@ -20997,6 +20997,176 @@ console.log('CUBE_OK');
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_jarvis_voice_test_and_diagnostics_reports_and_two_beat_speech(self) -> None:
+        # 1. Pure parser coverage: quick tests, full diagnostics, and strict workout non-collisions
+        for phrase in (
+            "Hey Jarvis, test.",
+            "Hey Jarvis, this is a test.",
+            "Hey Jarvis, testing testing.",
+            "Hey Jarvis, testing, testing, testing.",
+            "Hey Jarvis, testing 1 2 3.",
+            "Hey Jarvis, testing one two three.",
+            "Hey Jarvis, mic check.",
+            "Hey Jarvis, sound check.",
+            "Hey Jarvis, clicker test.",
+            "Hey Jarvis, can you hear me?",
+            "Hey Jarvis, are you there?",
+            "This is just a test",
+        ):
+            parsed = ac.parse_diagnostic_voice_command(phrase, wake_word="hey jarvis")
+            self.assertEqual(parsed, {"mode": "quick"}, msg=phrase)
+
+        for phrase in (
+            "Hey Jarvis, diagnostics.",
+            "Hey Jarvis, run diagnostics.",
+            "Hey Jarvis, run quick diagnostics.",
+            "Hey Jarvis, system check.",
+            "Hey Jarvis, system status.",
+            "Hey Jarvis, status report.",
+            "Hey Jarvis, health check.",
+            "Hey Jarvis, how's everything looking?",
+        ):
+            parsed = ac.parse_diagnostic_voice_command(phrase, wake_word="hey jarvis")
+            self.assertEqual(parsed, {"mode": "full"}, msg=phrase)
+
+        for non_diag in (
+            "Hey Jarvis, check.",
+            "Hey Jarvis, 225 for 10.",
+            "Hey Jarvis, test set.",
+            "Hey Jarvis, bench test.",
+            "Hey Jarvis, 1rm test.",
+            "Hey Jarvis, test 225 for 5.",
+            "Hey Jarvis, open the gym.",
+        ):
+            self.assertIsNone(ac.parse_diagnostic_voice_command(non_diag, wake_word="hey jarvis"), msg=non_diag)
+
+        # 2. End-to-end RoomVoiceService + ArmoryCamService quick & full 2-beat diagnostics
+        tmp = Path(tempfile.mkdtemp(prefix="armory_diag_voice_"))
+        try:
+            svc = ac.ArmoryCamService(root_dir=tmp)
+            svc.voice.cfg.wake_word = "hey jarvis"
+            svc.voice.context_wake_word = "hey jarvis"
+            svc.voice.cfg.speaker_readback = True
+            svc.voice.cfg.room_command_readback = False  # Verify alwaysReadback overrides silent room cmds
+            svc.voice.context_readback = True
+
+            # Set up 2 physical cameras + 1 alias (verify deduplication -> "2 cameras online")
+            svc.cameras = [
+                ac.CameraConfig(name="Rack Cam", rtsp_url="rtsp://rack", slug="rack_cam", enabled=True),
+                ac.CameraConfig(name="Smith Cam", rtsp_url="rtsp://smith", slug="smith_cam", enabled=True),
+                ac.CameraConfig(
+                    name="Fly Machine Cam",
+                    rtsp_url="",
+                    slug="fly_cam",
+                    source_slug="smith_cam",
+                    enabled=True,
+                ),
+            ]
+            svc.cam_connected["rack_cam"] = True
+            svc.cam_connected["smith_cam"] = True
+            svc.record_clicker_seen({
+                "source": "armoryclicker",
+                "ip": "192.168.1.35",
+                "batt_pct": 97,
+                "batt_v": 4.16,
+                "event": "click",
+            })
+
+            spoken: list[str] = []
+            svc.voice._speak_fn = lambda txt: (spoken.append(txt), True)[1]
+
+            # Quick test from chest clicker -> single crisp report, always read back
+            ent_ck = svc.voice._emit_transcript(
+                "Hey Jarvis, This is a test.",
+                latency_ms=420,
+                from_oww=True,
+                source="armoryclicker_mic",
+            )
+            self.assertTrue(ent_ck.get("localHandled"))
+            self.assertEqual(len(spoken), 1)
+            self.assertIn("on the clicker", spoken[0].lower())
+            self.assertIn("97 percent", spoken[0].lower())
+            self.assertIn("2 cameras online", spoken[0].lower())
+            self.assertIn("all systems nominal", spoken[0].lower())
+
+            # Quick test from PowerConf room mic while a camera is down -> flags camera by name
+            spoken.clear()
+            svc.cam_connected["smith_cam"] = False
+            svc.recording = True
+            ent_pc = svc.voice._emit_transcript(
+                "Hey Jarvis, testing testing.",
+                latency_ms=380,
+                from_oww=True,
+                source="mic",
+            )
+            self.assertTrue(ent_pc.get("localHandled"))
+            self.assertEqual(len(spoken), 1)
+            self.assertIn("on the room mic", spoken[0].lower())
+            self.assertIn("smith cam offline", spoken[0].lower())
+
+            # Full diagnostics -> 2-beat speech ("Running quick diagnostics" then report)
+            spoken.clear()
+            svc.cam_connected["smith_cam"] = True
+            ent_full = svc.voice._emit_transcript(
+                "Hey Jarvis, run quick diagnostics.",
+                latency_ms=410,
+                from_oww=True,
+                source="armoryclicker_mic",
+            )
+            self.assertTrue(ent_full.get("localHandled"))
+            self.assertEqual(len(spoken), 2)
+            self.assertEqual(spoken[0], "Running quick diagnostics")
+            self.assertIn("Diagnostics complete.", spoken[1])
+            self.assertIn("Clicker online at 97 percent", spoken[1])
+            self.assertIn("2 cameras online", spoken[1])
+
+            # 3. Adversarial threaded tts_chain test: Beat 1 & Beat 2 play in order without coalescing
+            # and wake duck stays held across Beat 1 and releases cleanly ONLY after Beat 2 completes.
+            events: list[str] = []
+            done_evt = threading.Event()
+            duck_ends: list[float] = []
+            svc.voice._speak_fn = None
+            svc.voice._allow_hardware_audio = True
+            svc.voice._started = True
+            svc.voice._wake_duck_held = True
+            svc.voice._wake_duck_cbs = {
+                "extend": lambda *_a, **_kw: None,
+                "end": lambda: (duck_ends.append(time.monotonic()), events.append("unduck"), done_evt.set()),
+            }
+            svc.voice._resolve_speaker = lambda: {"index": 0, "name": "Mock", "sampleRate": 48000, "channels": 2}
+            svc.voice._call_tts_synthesize = lambda txt, voice="", speed=1.0: (
+                np.zeros(4800, dtype=np.float32),
+                48000,
+            )
+            orig_play = svc.voice._play_pcm_blocking
+
+            def _mock_play(pcm, sr, **kw):
+                time.sleep(0.05)
+                events.append("play")
+                return True
+
+            svc.voice._play_pcm_blocking = _mock_play
+            worker = threading.Thread(target=svc.voice._speaker_worker_loop, daemon=True)
+            worker.start()
+            try:
+                svc.voice._emit_transcript(
+                    "Hey Jarvis, run diagnostics.",
+                    latency_ms=300,
+                    from_oww=True,
+                    source="mic",
+                )
+                self.assertTrue(done_evt.wait(timeout=3.0), f"Timed out waiting for 2-beat unduck; events={events}")
+                self.assertEqual(events, ["play", "play", "unduck"])
+                self.assertEqual(len(duck_ends), 1)
+            finally:
+                svc.voice._stop_event.set()
+                svc.voice._speaker_queue.put(("stop", None))
+                worker.join(timeout=1.5)
+                svc.voice._started = False
+                svc.voice._play_pcm_blocking = orig_play
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

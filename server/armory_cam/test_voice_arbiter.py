@@ -347,6 +347,31 @@ class DecideTests(unittest.TestCase):
         self.assertTrue(d.confident)
         self.assertEqual(number_key(d.text), ("130", "15"))
 
+    def test_jarvis_test_and_diagnostic_phrases_pass_stage1(self) -> None:
+        for phrase in (
+            "Test.",
+            "This is a test.",
+            "Testing testing.",
+            "Testing, testing, testing.",
+            "Testing 1, 2, 3.",
+            "Mic check.",
+            "Sound check.",
+            "Can you hear me?",
+            "Run diagnostics.",
+            "Run quick diagnostics.",
+            "System status.",
+            "Status report.",
+        ):
+            self.assertFalse(is_repetition(phrase), f"Unexpected repetition reject: {phrase!r}")
+            self.assertTrue(looks_like_command(phrase), f"False reject on test phrase: {phrase!r}")
+            dec = decide([Cand("base", phrase, -0.18), Cand("parakeet", phrase)], is_halluc=_h)
+            self.assertTrue(dec.confident, f"Did not stop at Stage 1 for {phrase!r}: {dec}")
+            self.assertEqual(dec.reason, "independent_agree")
+
+        # Stuttered music echo repeats must stay rejected
+        self.assertTrue(is_repetition("Yeah. Yeah. Yeah."))
+        self.assertTrue(is_repetition("Check. Check. Check."))
+
 
 if __name__ == "__main__":
     unittest.main()

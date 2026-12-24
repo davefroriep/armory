@@ -282,6 +282,7 @@ PREWARM_TTS_PHRASES: tuple[str, ...] = (
     "Buddy mode off",
     "Workout paused",
     "Workout resumed",
+    "Running quick diagnostics",
 )
 
 HALLUCINATION_EXACT = frozenset({
@@ -675,6 +676,9 @@ def build_whisper_prompt(wake_word: str, bias_phrases: Sequence[str] = ()) -> tu
         "stop show",
         "rack lights",
         "smith lights",
+        "this is a test",
+        "testing",
+        "run diagnostics",
     ]
     seen = {x.lower() for x in core}
     seen.add(wake.lower())
@@ -3431,6 +3435,7 @@ class RoomVoiceService:
         self._remote_mic_mute_until_mono = 0.0
         self._last_spoken_text: str = ""
         self._last_spoken_mono: float = 0.0
+        self._last_local_meta: dict[str, Any] = {}
 
         self._enroll_active: bool = False
         self._enroll_phrase: str = ""
@@ -6251,6 +6256,12 @@ class RoomVoiceService:
 
         local_res: dict[str, Any] | None = None
         if local_handler is not None:
+            with self.lock:
+                self._last_local_meta = {
+                    "source": log_source,
+                    "latencyMs": int(latency_ms),
+                    "tsMs": now_ms,
+                }
             try:
                 if show_running:
                     # While a show is active, allow explicit stop commands or preempting with another show.
@@ -6323,6 +6334,8 @@ class RoomVoiceService:
             ack_txt = str(local_res.get("ackText") or speech_txt or "Done").strip()
             also_sse = bool(local_res.get("alsoEmitSse"))
             always_rb = bool(local_res.get("alwaysReadback"))
+            allow_repeat = bool(local_res.get("allowRepeat"))
+            follow_up_fn = local_res.get("followUpFn") if callable(local_res.get("followUpFn")) else None
             with self.lock:
                 self.armed_until_ms = 0
                 self._oww_awaiting_cmd = False
@@ -6368,12 +6381,47 @@ class RoomVoiceService:
                 self._extend_wake_duck(5.0, hold_listen_level=False)
                 if not self.play_record_chime():
                     self._release_wake_duck_async()
+            elif do_readback and speech_txt and follow_up_fn is not None:
+                with self.lock:
+                    self._release_wake_duck_on_play_done = False
+                self._extend_wake_duck(16.0, hold_listen_level=False)
+                beat1_ok = self.speak_confirmation(speech_txt, no_coalesce=True, allow_repeat=True)
+
+                def _run_follow_up() -> None:
+                    report_txt = ""
+                    try:
+                        res_fu = follow_up_fn()
+                        if isinstance(res_fu, dict):
+                            report_txt = str(res_fu.get("speech") or "").strip()
+                        else:
+                            report_txt = str(res_fu or "").strip()
+                    except Exception as exc:
+                        self.log.warning("Voice follow-up handler failed: %s", exc)
+                    if report_txt:
+                        duck_sec = max(8.0, min(18.0, 2.5 + 0.065 * len(report_txt)))
+                        self._extend_wake_duck(duck_sec, hold_listen_level=False)
+                        if self.speak_confirmation(report_txt, no_coalesce=True, allow_repeat=True):
+                            with self.lock:
+                                if self._wake_duck_held:
+                                    self._release_wake_duck_on_play_done = True
+                        else:
+                            self._release_wake_duck_async()
+                    else:
+                        self._release_wake_duck_async()
+
+                if not beat1_ok:
+                    _run_follow_up()
+                elif self._started:
+                    threading.Thread(target=_run_follow_up, name="armory-voice-followup", daemon=True).start()
+                else:
+                    _run_follow_up()
             elif do_readback and speech_txt:
                 with self.lock:
                     if self._wake_duck_held:
                         self._release_wake_duck_on_play_done = True
-                self._extend_wake_duck(6.0, hold_listen_level=False)
-                if not self.speak_confirmation(speech_txt):
+                duck_sec = max(6.0, min(14.0, 2.5 + 0.065 * len(speech_txt)))
+                self._extend_wake_duck(duck_sec, hold_listen_level=False)
+                if not self.speak_confirmation(speech_txt, allow_repeat=allow_repeat):
                     self._release_wake_duck_async()
             else:
                 self._release_wake_duck_async()
@@ -7121,18 +7169,19 @@ class RoomVoiceService:
                         kind="ready_chime",
                         mute_mic=False,
                     )
-                elif kind == "tts":
+                elif kind in ("tts", "tts_chain"):
                     stop_now = False
-                    while not self._stop_event.is_set():
-                        try:
-                            nxt_kind, nxt_data = self._speaker_queue.get_nowait()
-                        except queue.Empty:
-                            break
-                        if nxt_kind == "stop":
-                            stop_now = True
-                            break
-                        if nxt_kind == "tts":
-                            data = nxt_data
+                    if kind == "tts":
+                        while not self._stop_event.is_set():
+                            try:
+                                nxt_kind, nxt_data = self._speaker_queue.get_nowait()
+                            except queue.Empty:
+                                break
+                            if nxt_kind == "stop":
+                                stop_now = True
+                                break
+                            if nxt_kind == "tts":
+                                data = nxt_data
                     if stop_now or self._stop_event.is_set():
                         break
                     if len(data) >= 3:
@@ -7156,7 +7205,7 @@ class RoomVoiceService:
             except Exception as exc:
                 self.log.debug("Speaker worker error: %s", exc)
             finally:
-                if kind in ("pcm", "rec_chime", "err_chime", "tts") and self._speaker_queue.empty():
+                if kind in ("pcm", "rec_chime", "err_chime", "tts", "tts_chain") and self._speaker_queue.empty():
                     with self.lock:
                         should_rel = self._release_wake_duck_on_play_done
                     if should_rel:
@@ -7305,7 +7354,18 @@ class RoomVoiceService:
                 return False
         return self._play_pcm_blocking(pcm, sr, lead_ms=120, tail_ms=80, target_peak=0.38, kind="err_chime")
 
-    def speak_confirmation(self, text: str, *, speed: float = 1.0) -> bool:
+    def last_local_meta(self) -> dict[str, Any]:
+        with self.lock:
+            return dict(self._last_local_meta)
+
+    def speak_confirmation(
+        self,
+        text: str,
+        *,
+        speed: float = 1.0,
+        no_coalesce: bool = False,
+        allow_repeat: bool = False,
+    ) -> bool:
         """Synthesize natural neural confirmation speech and queue padded playback to House Audio / S330."""
         clean = re.sub(r"[\r\n]+", " ", str(text or "")).strip()
         if not clean:
@@ -7313,7 +7373,7 @@ class RoomVoiceService:
         now_mono = time.monotonic()
         norm = clean.lower()
         with self.lock:
-            if norm == self._last_spoken_text and (now_mono - self._last_spoken_mono) < 4.5:
+            if not allow_repeat and norm == self._last_spoken_text and (now_mono - self._last_spoken_mono) < 4.5:
                 return True
             self._last_spoken_text = norm
             self._last_spoken_mono = now_mono
@@ -7327,10 +7387,11 @@ class RoomVoiceService:
         eff_speed = float(speed or 1.0)
         if self._started:
             try:
-                est_dur = min(2.4, max(0.9, 0.70 + 0.055 * len(clean)))
+                est_dur = min(12.0, max(0.9, 0.70 + 0.055 * len(clean)))
                 self._mute_until_mono = max(self._mute_until_mono, time.monotonic() + est_dur)
                 item: tuple[Any, ...] = (clean, voice, eff_speed) if abs(eff_speed - 1.0) >= 0.01 else (clean, voice)
-                self._speaker_queue.put_nowait(("tts", item))
+                q_kind = "tts_chain" if no_coalesce else "tts"
+                self._speaker_queue.put_nowait((q_kind, item))
                 return True
             except queue.Full:
                 return False

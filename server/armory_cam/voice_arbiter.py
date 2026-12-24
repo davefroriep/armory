@@ -57,6 +57,7 @@ _CMD_WORDS = (
     "bw", "rpe", "pr", "checked", "logged", "music",
     "tv", "cube", "smartspin", "spin", "hdmi", "denon",
     "movie", "night", "mode", "shutdown", "power", "unpause",
+    "test", "testing", "diagnostic", "diagnostics", "mic", "microphone",
 )
 
 _REPS_ONLY_RE = re.compile(
@@ -310,7 +311,10 @@ def looks_like_command(text: str, extra_vocab: Iterable[str] = ()) -> bool:
         r"|(?:turn|switch|power|shut)\s+(?:on|off|down)"
         r"|(?:open|close)\s+up"
         r"|volume\s+(?:up|down)"
-        r"|(?:next|previous|prev|skip)\s+(?:song|track|camera))\b",
+        r"|(?:next|previous|prev|skip)\s+(?:song|track|camera)"
+        r"|(?:sound|system|health|status)\s+(?:check|report|status)"
+        r"|(?:can|do)\s+you\s+hear\s+me"
+        r"|(?:are\s+)?you\s+there)\b",
         clean,
     ):
         return True
@@ -323,10 +327,18 @@ def looks_like_command(text: str, extra_vocab: Iterable[str] = ()) -> bool:
     return any(w in tokens for w in _CMD_WORDS)
 
 
+_ALLOWED_REPETITION_WORDS = frozenset({"test", "testing"})
+
+
 def is_repetition(text: str) -> bool:
     """Music/echo stutter like 'Yeah. Yeah. Yeah.' or 'Red. Red. Red.' (Whisper is very confident on these)."""
     toks = re.findall(r"[a-z0-9']+", str(text or "").lower())
-    return len(toks) >= 3 and (len(set(toks)) / len(toks)) <= 0.34
+    if not toks:
+        return False
+    uniq = set(toks)
+    if uniq.issubset(_ALLOWED_REPETITION_WORDS):
+        return False
+    return len(toks) >= 3 and (len(uniq) / len(toks)) <= 0.34
 
 
 def number_key(text: str) -> tuple[str, ...]:
