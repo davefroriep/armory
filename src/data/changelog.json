@@ -1,5 +1,15 @@
 [
   {
+    "tag": "v0.253",
+    "date": "2026-12-24",
+    "title": "Extend Legacy Vault Clips Earlier/Later from Raw Video",
+    "changes": [
+      "Unlocked −5s Earlier and +5s Later inside the Edit sheet for all Lifting Vault clips (backed by your uncut raw Pixel videos on OptiPlex) so you can recover cut-off starts or endings right from your phone.",
+      "Added cache-busting on extended/re-trimmed clip playback and synced updated clip lengths & byte sizes automatically on phone sync.",
+      "Extended your 475×1 Deadlift clip earlier to include the full pre-pull setup and floor break, and kept phone inward trims synced with the Legacy Vault manifest."
+    ]
+  },
+  {
     "tag": "v0.252",
     "date": "2026-12-24",
     "title": "All 28 Approved Lifting Vault Clips, Thumbnails & Exact PR Matching",

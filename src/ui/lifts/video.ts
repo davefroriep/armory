@@ -3580,6 +3580,7 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
     meta!.clipStartMs != null &&
     withinRetention() &&
     (!tapeAnglesChecked || tapeAngles.length > 0);
+  const legacyRawAvail = (): boolean => !!meta!.legacyClipId && gymCam.online && !viewIsPreview;
 
   const getSavedSiblings = (): Map<string, VideoMeta> => {
     const out = new Map<string, VideoMeta>();
@@ -3718,8 +3719,8 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
              <button class="vp-qbtn pri" type="button" id="vpTrimSave" data-vtrim="save" hidden>Save Trim</button>
            </div>
          </div>
-         <div class="vp-tape-row" id="vpTapeRow"${tapeAvail() ? '' : ' hidden'}>
-           <small id="vpTapeLbl">2-Wk Tape</small>
+         <div class="vp-tape-row" id="vpTapeRow"${(tapeAvail() || legacyRawAvail()) ? '' : ' hidden'}>
+           <small id="vpTapeLbl">${meta.legacyClipId ? 'Raw Video' : '2-Wk Tape'}</small>
            <button class="vp-nbtn" type="button" data-vtape="5:0">−5s Earlier</button>
            <button class="vp-nbtn" type="button" data-vtape="0:5">+5s Later</button>
          </div>
@@ -3916,8 +3917,11 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
     lanUrl: string,
     bytesHint = 0,
   ): Promise<{ playUrl: string; objectUrl: string; blob: Blob | null } | null> => {
-    const absUrl = gymCam.resolveLanUrl(lanUrl);
-    if (!absUrl) return null;
+    const baseAbsUrl = gymCam.resolveLanUrl(lanUrl);
+    if (!baseAbsUrl) return null;
+    const absUrl = bytesHint > 0
+      ? `${baseAbsUrl}${baseAbsUrl.includes('?') ? '&' : '?'}b=${encodeURIComponent(String(bytesHint))}`
+      : baseAbsUrl;
     if (bytesHint > MAX_LOCAL_CACHE_BYTES) {
       if (closed) return null;
       const directUrl = isNative() ? ((await getPlayableNativeVideoUrl(absUrl, meta!.mime)) ?? absUrl) : absUrl;
@@ -4247,11 +4251,12 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
     }
 
     const tapeOk = tapeAvail();
+    const rawOk = legacyRawAvail();
     const daysLeft = tapeDaysRemaining(clipRefMs(), gymCam.retentionDays);
     const tapeRow = q('#vpTapeRow');
     const tapeLbl = q('#vpTapeLbl');
-    if (tapeRow) tapeRow.hidden = !tapeOk;
-    if (tapeLbl) tapeLbl.textContent = `Tape · ${daysLeft}d left`;
+    if (tapeRow) tapeRow.hidden = !(tapeOk || rawOk);
+    if (tapeLbl) tapeLbl.textContent = tapeOk ? `Tape · ${daysLeft}d left` : 'Raw Video';
 
     const angleOpts =
       meta!.source === 'gymcam' && gymCam.online && !!primaryPlayUrl
@@ -5216,12 +5221,19 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
     const vtape = t.closest<HTMLElement>('[data-vtape]');
     if (vtape && vid) {
       const [bStr, aStr] = vtape.dataset.vtape!.split(':');
+      const addBefore = Number(bStr);
+      const addAfter = Number(aStr);
       const wasPaused = vid.paused;
-      const btn = t.closest<HTMLButtonElement>('button');
-      if (btn) btn.disabled = true;
-      const sibs = [...getSavedSiblings().values()];
-      const updated = await gymCam.extendSetClips(meta!, sibs, Number(bStr), Number(aStr));
-      if (btn) btn.disabled = false;
+      const isLegacy = !!meta!.legacyClipId;
+      const allTapeBtns = [...sh.body.querySelectorAll<HTMLButtonElement>('[data-vtape]')];
+      const clickedBtn = t.closest<HTMLButtonElement>('button');
+      const origTxt = clickedBtn?.textContent || '';
+      allTapeBtns.forEach((b) => { b.disabled = true; });
+      if (clickedBtn) clickedBtn.textContent = 'Extending…';
+      const sibs = isLegacy ? [] : [...getSavedSiblings().values()];
+      const updated = await gymCam.extendSetClips(meta!, sibs, addBefore, addAfter);
+      allTapeBtns.forEach((b) => { b.disabled = false; });
+      if (clickedBtn) clickedBtn.textContent = origTxt;
       if (closed) return;
       if (updated?.lanUrl) {
         meta = updated;
@@ -5237,7 +5249,7 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
         if (fileEl) fileEl.textContent = viewFileName;
         st = createTrimState(updated.durationSec ?? st.dur, updated.trimStartSec, updated.trimEndSec);
         pendingSeekSec = null;
-        restoreAfterLoad = null;
+        restoreAfterLoad = addBefore > 0 ? { time: 0, paused: wasPaused } : null;
         const nextPlayUrl = await resolveLanPlayable(updated.lanUrl, updated.bytes);
         if (!closed && nextPlayUrl) {
           vid.autoplay = !wasPaused;
@@ -5245,10 +5257,10 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
           vid.load();
           if (!wasPaused) void vid.play().catch(() => {});
         }
-        toast(sibs.length ? 'Extended all saved angles from 2-Week Tape' : 'Extended clip from 2-Week Tape');
-        void refreshTapeAngles();
+        toast(isLegacy ? 'Extended clip from Raw Video' : (sibs.length ? 'Extended all saved angles from 2-Week Tape' : 'Extended clip from 2-Week Tape'));
+        if (!isLegacy) void refreshTapeAngles();
       } else {
-        toast('Tape window unavailable on OptiPlex');
+        toast(gymCam.lastExtendError || (isLegacy ? 'Raw video unavailable on OptiPlex' : 'Tape window unavailable on OptiPlex'));
       }
       syncUi();
       return;

@@ -396,6 +396,7 @@ class GymCamController {
   private savingSets = new Map<string, { cam: string; startedAtMs: number; gen: number }>();
   private setClipEpoch = new Map<string, number>();
   lastAutoClipReason: string | null = null;
+  lastExtendError: string | null = null;
   guestArmed: { sessionId: string; startEpochMs: number; camera?: string } | null = null;
   savingGuest = false;
   lastSkippedShort = false;
@@ -1901,7 +1902,46 @@ class GymCamController {
   }
 
   async extendTapeClip(meta: VideoMeta, addBeforeSec: number, addAfterSec: number): Promise<VideoMeta | null> {
-    if (!this.online || meta.clipStartMs == null || meta.clipEndMs == null) return null;
+    this.lastExtendError = null;
+    if (!this.online) {
+      this.lastExtendError = 'OptiPlex not reachable';
+      return null;
+    }
+    if (meta.legacyClipId) {
+      const extRes = await this.postJsonResult<ClipApiResponse>(
+        `/api/legacy/extend/${encodeURIComponent(meta.legacyClipId)}`,
+        { addBeforeSec, addAfterSec },
+        90_000,
+      );
+      if (!extRes.ok || !extRes.data?.ok || !extRes.data.lanUrl) {
+        this.lastExtendError = !extRes.ok ? extRes.error : (extRes.data?.error || 'Could not extend raw clip');
+        return null;
+      }
+      const res = extRes.data;
+      const next: VideoMeta = {
+        ...meta,
+        lanUrl: this.resolveLanUrl(res.lanUrl),
+        fileName: res.fileName || meta.fileName,
+        camera: res.camera || meta.camera,
+        bytes: res.bytes ?? meta.bytes,
+        thumb: res.thumb || meta.thumb,
+        durationSec: res.durationSec ?? meta.durationSec,
+        ...(res.startMs != null ? { clipStartMs: res.startMs } : {}),
+        ...(res.endMs != null ? { clipEndMs: res.endMs } : {}),
+        ...(res.hasAudio !== undefined ? { hasAudio: !!res.hasAudio } : {}),
+      };
+      delete next.trimStartSec;
+      delete next.trimEndSec;
+      await lifts.saveVideoMeta(next);
+      this.changed.emit();
+      if (next.fileName) {
+        setTimeout(() => {
+          void this.syncClipAnalytics({ fileNames: [next.fileName!], includeLegacyPromoted: false, force: true });
+        }, 4_000);
+      }
+      return next;
+    }
+    if (meta.clipStartMs == null || meta.clipEndMs == null) return null;
     const nextStartMs = Math.max(0, meta.clipStartMs - addBeforeSec * 1000);
     const nextEndMs = Math.max(nextStartMs + 2000, meta.clipEndMs + addAfterSec * 1000);
     const s = lifts.sessions.get(meta.sessionId);
@@ -1921,6 +1961,7 @@ class GymCamController {
       lanUrl: this.resolveLanUrl(res.lanUrl),
       fileName: res.fileName || meta.fileName,
       camera: res.camera || meta.camera,
+      bytes: res.bytes ?? meta.bytes,
       thumb: res.thumb || meta.thumb,
       durationSec: res.durationSec ?? meta.durationSec,
       clipStartMs: res.startMs ?? nextStartMs,

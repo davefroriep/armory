@@ -12767,6 +12767,44 @@ class ArmoryCamService:
             **({"driveUrl": drive_info["driveUrl"]} if drive_info.get("driveUrl") else {}),
         }
         self._update_clip_index_row(target.name, rel_url, updated)
+        # Keep Legacy Vault manifest trim bounds synced when trimming a promoted legacy clip inward from phone
+        if idx_row.get("legacyArchive") and idx_row.get("legacyClipId"):
+            try:
+                try:
+                    from . import legacy_takeout_pull as _ltp
+                except ImportError:
+                    import legacy_takeout_pull as _ltp  # type: ignore
+                leg_cid = str(idx_row["legacyClipId"])
+
+                def _sync_leg_trim(disk_doc: dict[str, Any]) -> None:
+                    c_m = disk_doc.get("clips", {}).get(leg_cid)
+                    if not c_m:
+                        return
+                    base_s = float(
+                        c_m["final_start_sec"]
+                        if c_m.get("final_start_sec") is not None
+                        else (c_m["trim_start_sec"] if c_m.get("trim_start_sec") is not None else (c_m.get("start_sec") or 0.0))
+                    )
+                    dur_raw = float(c_m.get("duration_sec") or 0.0)
+                    ns = max(0.0, base_s + s_sec)
+                    ne = ns + float(actual_dur)
+                    if dur_raw > 0.0:
+                        ne = min(dur_raw, ne)
+                    c_m["final_start_sec"] = round(ns, 3)
+                    c_m["final_end_sec"] = round(ne, 3)
+                    c_m["trim_start_sec"] = round(ns, 3)
+                    c_m["trim_end_sec"] = round(ne, 3)
+                    c_m["trimmed_duration_sec"] = round(float(actual_dur), 3)
+                    c_m["trimmed_bytes"] = bytes_len
+                    t_rel = c_m.get("trimmed_rel")
+                    if t_rel:
+                        t_dst = _ltp.DEFAULT_LEGACY_ROOT / str(t_rel)
+                        if t_dst.parent.exists():
+                            shutil.copy2(target, t_dst)
+
+                _ltp.update_manifest_atomic(_sync_leg_trim, _ltp.DEFAULT_LEGACY_ROOT)
+            except Exception:
+                pass
         self._record_manual_trim_and_rebuild(
             target,
             idx_row,

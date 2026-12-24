@@ -303,18 +303,29 @@ export function planAnalyticsAndLegacySync(args: {
       continue;
     }
 
+    const incomingBytes = typeof item.lc.bytes === 'number' && item.lc.bytes > 0 ? item.lc.bytes : 0;
+    const needMediaMeta = (incomingBytes > 0 && cur.bytes !== incomingBytes)
+      || (cur.durationSec != null && cur.durationSec !== item.durSec)
+      || (cur.durationSec == null && item.durSec > 0);
     const needAn = shouldReplaceAnalytics(cur.analytics, item.incomingAn);
     const needUrl = cur.lanUrl !== item.resolvedUrl;
     const needLid = cur.legacyClipId !== item.lid;
-    const needThumb = !!item.thumb && !cur.thumb;
-    if (needAn || needUrl || needLid || needThumb) {
-      updatedVideosMap.set(cur.id, {
+    const needThumb = !!item.thumb && (!cur.thumb || needMediaMeta);
+    if (needAn || needUrl || needLid || needThumb || needMediaMeta) {
+      const nextVid: VideoMeta = {
         ...cur,
         lanUrl: item.resolvedUrl,
         legacyClipId: item.lid,
+        ...(incomingBytes > 0 ? { bytes: incomingBytes } : {}),
+        ...(needMediaMeta ? { durationSec: item.durSec, clipStartMs: item.startMs, clipEndMs: item.endMs } : {}),
         ...(needThumb ? { thumb: item.thumb } : {}),
         ...(needAn ? { analytics: item.incomingAn! } : {}),
-      });
+      };
+      if (needMediaMeta) {
+        delete nextVid.trimStartSec;
+        delete nextVid.trimEndSec;
+      }
+      updatedVideosMap.set(cur.id, nextVid);
     }
   }
 

@@ -468,5 +468,20 @@ describe('Analytics & Lifting Vault Sync Merge', () => {
     expect(repeat.updatedVideos).toHaveLength(0);
     expect(repeat.changedSessions).toHaveLength(0);
     expect(repeat.deletedSessionIds).toHaveLength(0);
+
+    // Extending a Vault clip on OptiPlex (new durationSec + bytes, same fileName) refreshes phone VideoMeta
+    const extended28 = real28.map((c) =>
+      c.legacyClipId === 'c19' ? { ...c, durationSec: 9.0, bytes: 24_500_000 } : c,
+    );
+    const extPlan = planAnalyticsAndLegacySync({
+      payload: { ok: true, legacyClips: extended28 },
+      sessions,
+      videos,
+      resolveLanUrl: (rel) => `http://192.168.1.152:8766${rel}`,
+    });
+    expect(extPlan.updatedVideos).toHaveLength(1);
+    expect(extPlan.updatedVideos[0].legacyClipId).toBe('c19');
+    expect(extPlan.updatedVideos[0].durationSec).toBe(9);
+    expect(extPlan.updatedVideos[0].bytes).toBe(24_500_000);
   });
 });

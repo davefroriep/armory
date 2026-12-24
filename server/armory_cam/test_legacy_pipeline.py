@@ -1425,6 +1425,45 @@ class TestLegacyPipeline(unittest.TestCase):
             ps = cli.get("/api/legacy/promote-status").get_json()
             self.assertTrue(ps["ok"])
 
+            # Verify /api/legacy/extend/<cid> extends from raw video & returns boundary error at 0.0s
+            import cv2
+            import numpy as np
+            raw_mp4 = root / "raw" / "dl_raw.mp4"
+            raw_mp4.parent.mkdir(parents=True, exist_ok=True)
+            vw = cv2.VideoWriter(str(raw_mp4), cv2.VideoWriter_fourcc(*"mp4v"), 10.0, (160, 120))
+            for _ in range(120):  # 12.0s raw video
+                vw.write(np.full((120, 160, 3), 80, dtype=np.uint8))
+            vw.release()
+            doc2 = ltp.load_manifest(root)
+            doc2["clips"]["ext_dl"] = {
+                "clip_id": "ext_dl", "sha256": "aabbcc112233", "date": "2025-11-15",
+                "captured_ms": 1763255641000, "duration_sec": 12.0,
+                "raw_path": str(raw_mp4), "is_lift": True, "ex_id": "deadlift",
+                "review_status": "approved", "final_weight_lb": 475.0, "final_reps": 1.0,
+                "weight_locked": True, "reps_locked": True,
+                "final_start_sec": 6.0, "final_end_sec": 10.0,
+            }
+            ltp.save_manifest_atomic(doc2, root)
+
+            r_ext = cli.post("/api/legacy/extend/ext_dl", json={"addBeforeSec": 5.0, "addAfterSec": 0.0})
+            self.assertEqual(r_ext.status_code, 200)
+            ej = r_ext.get_json()
+            self.assertTrue(ej["ok"])
+            self.assertLessEqual(ej["rawHeadroomBeforeSec"], 1.1)
+            self.assertGreaterEqual(ej["durationSec"], 8.5)
+            self.assertTrue(ej["lanUrl"].startswith("/clips/2025-11-15/Deadlift_"))
+
+            # Extending past 0.0s clamps to 0.0s; second call at 0.0s returns 400 atBoundary
+            cli.post("/api/legacy/extend/ext_dl", json={"addBeforeSec": 5.0, "addAfterSec": 0.0})
+            r_edge = cli.post("/api/legacy/extend/ext_dl", json={"addBeforeSec": 5.0, "addAfterSec": 0.0})
+            self.assertEqual(r_edge.status_code, 400)
+            self.assertTrue(r_edge.get_json()["atBoundary"])
+
+            # Verify -4s and Start Here buttons are present in /legacy-audit HTML
+            html = cli.get("/legacy-audit").data.decode("utf-8")
+            self.assertIn('data-st-trim="minus4"', html)
+            self.assertIn('data-st-trim="start-here"', html)
+
 
 if __name__ == "__main__":
     unittest.main()

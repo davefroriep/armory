@@ -1658,18 +1658,24 @@ $('#clipList').addEventListener('click', async (ev) => {
       const sSec = effStart(clip);
       const curEnd = effEnd(clip);
       const dur = Number(clip.duration_sec || curEnd || 0);
+      let newStart = sSec;
       let newEnd = curEnd;
-      if (mode === 'plus4'){
+      if (mode === 'minus4'){
+        newStart = Math.max(0, sSec - 4.0);
+      } else if (mode === 'start-here'){
+        const absT = showingRaw ? v.currentTime : (sSec + v.currentTime);
+        newStart = Math.max(0, Math.min(curEnd - 1.0, absT - 0.5));
+      } else if (mode === 'plus4'){
         newEnd = Math.min(dur, curEnd + 4.0);
       } else if (mode === 'end-here'){
         const absT = showingRaw ? v.currentTime : (sSec + v.currentTime);
         newEnd = Math.min(dur, Math.max(sSec + 1.0, absT + 0.5));
       }
       stTrim.disabled = true;
-      toast(`Re-cutting trim (${sSec.toFixed(1)}s–${newEnd.toFixed(1)}s)…`, 3000);
+      toast(`Re-cutting trim (${newStart.toFixed(1)}s–${newEnd.toFixed(1)}s)…`, 3000);
       const res = await fetch(`/api/legacy/trim/${encodeURIComponent(cid)}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ start_sec: sSec, end_sec: newEnd }),
+        body: JSON.stringify({ start_sec: newStart, end_sec: newEnd }),
       });
       const d = await res.json();
       stTrim.disabled = false;
@@ -1694,6 +1700,8 @@ $('#clipList').addEventListener('click', async (ev) => {
           <div class="spd-grp">${renderSpeedButtonsHtml(false)}</div>
           <div style="display:flex;gap:4px;flex-wrap:wrap">
             <button class="btn xs" type="button" data-st-trim="toggle-raw" title="Switch between trimmed clip and full uncut video">Raw</button>
+            <button class="btn xs acc" type="button" data-st-trim="minus4" title="Extend trim start 4s earlier and re-cut">−4s</button>
+            <button class="btn xs" type="button" data-st-trim="start-here" title="Set trim start right here (−0.5s) and re-cut">Start Here</button>
             <button class="btn xs acc" type="button" data-st-trim="plus4" title="Extend trim end by +4s and re-cut">+4s</button>
             <button class="btn xs" type="button" data-st-trim="end-here" title="Set trim end right here (+0.5s) and re-cut">End Here</button>
           </div>
@@ -2801,6 +2809,143 @@ def register_legacy_routes(
         if updated_clip.get("review_status") == "approved" and is_live_default_root:
             promote_queued = _schedule_bg_promote()
         return jsonify({"ok": True, "mode": tres["mode"], "trimmed_duration_sec": tres["trimmed_duration_sec"], "clip": _enrich_clip(updated_clip), "promote_queued": promote_queued})
+
+    @app.post("/api/legacy/extend/<clip_id>")
+    def api_legacy_extend(clip_id: str) -> Response:
+        """Extend a trimmed Legacy Vault clip earlier/later from its uncut raw video and refresh promoted Clips & Drive."""
+        body = request.get_json(silent=True) or {}
+        doc = ltp.load_manifest(root)
+        clip = doc.get("clips", {}).get(clip_id)
+        if not clip:
+            return jsonify({"ok": False, "error": "Legacy clip not found"}), 404
+        raw_path = Path(str(clip.get("raw_path") or ""))
+        if not raw_path.is_file():
+            return jsonify({"ok": False, "error": "Uncut raw video unavailable on OptiPlex"}), 404
+
+        dur = float(clip.get("duration_sec") or 0.0)
+        if dur <= 0.0:
+            cap_p = cv2.VideoCapture(str(raw_path))
+            if cap_p.isOpened():
+                try:
+                    fps = float(cap_p.get(cv2.CAP_PROP_FPS) or 30.0)
+                    nf = float(cap_p.get(cv2.CAP_PROP_FRAME_COUNT) or 0.0)
+                    if fps > 1.0 and nf > 0.0:
+                        dur = nf / fps
+                finally:
+                    cap_p.release()
+        cur_s = float(
+            clip["final_start_sec"]
+            if clip.get("final_start_sec") is not None
+            else (clip["trim_start_sec"] if clip.get("trim_start_sec") is not None else (clip.get("start_sec") or 0.0))
+        )
+        cur_e = float(
+            clip["final_end_sec"]
+            if clip.get("final_end_sec") is not None
+            else (clip["trim_end_sec"] if clip.get("trim_end_sec") is not None else (clip.get("end_sec") or dur))
+        )
+        full_raw = bool(body.get("fullRaw"))
+        try:
+            add_before = max(0.0, float(body.get("addBeforeSec") or 0.0))
+            add_after = max(0.0, float(body.get("addAfterSec") or 0.0))
+        except (TypeError, ValueError):
+            return jsonify({"ok": False, "error": "Invalid extend seconds"}), 400
+
+        if full_raw:
+            new_s, new_e = 0.0, dur
+        else:
+            new_s = max(0.0, cur_s - add_before)
+            new_e = min(dur, cur_e + add_after) if dur > 0.0 else (cur_e + add_after)
+
+        if abs(new_s - cur_s) < 0.05 and abs(new_e - cur_e) < 0.05:
+            edge = "start" if add_before > 0 and add_after == 0 else ("end" if add_after > 0 and add_before == 0 else "edge")
+            return jsonify({
+                "ok": False,
+                "atBoundary": True,
+                "error": f"Already at {edge} of raw video",
+                "rawHeadroomBeforeSec": round(cur_s, 1),
+                "rawHeadroomAfterSec": round(max(0.0, dur - cur_e), 1),
+            }), 400
+
+        tres = lp.render_trimmed_clip(clip, new_s, new_e, root)
+        if not tres.get("ok"):
+            return jsonify({"ok": False, "error": tres.get("error") or "Failed to re-cut raw video"}), 500
+
+        patch = {
+            **tres,
+            "final_start_sec": tres["trim_start_sec"],
+            "final_end_sec": tres["trim_end_sec"],
+        }
+
+        def _apply_ext(disk_doc: dict[str, Any]) -> dict[str, Any] | None:
+            c = disk_doc.get("clips", {}).get(clip_id)
+            if not c:
+                return None
+            c.update(patch)
+            return dict(c)
+
+        updated_clip = ltp.update_manifest_atomic(_apply_ext, root)
+        if not updated_clip:
+            return jsonify({"ok": False, "error": "Clip not found"}), 404
+
+        if updated_clip.get("review_status") == "approved":
+            try:
+                lrv.promote_approved_to_armory_clips(
+                    legacy_root=root,
+                    clips_root=eff_clips_root,
+                    drive_clips_root=eff_drive_clips_root,
+                    drive_meta_root=eff_drive_meta_root,
+                )
+                fresh = ltp.load_manifest(root).get("clips", {}).get(clip_id)
+                if fresh:
+                    updated_clip = fresh
+            except Exception:
+                pass
+
+        lan_url = str(updated_clip.get("promoted_lan_url") or "")
+        fname = Path(lan_url).name if lan_url else ""
+        bytes_len = int(updated_clip.get("trimmed_bytes") or 0)
+        thumb_data_url = ""
+        if lan_url.startswith("/clips/"):
+            mp4_p = eff_clips_root / lan_url[len("/clips/"):]
+            if mp4_p.is_file():
+                bytes_len = mp4_p.stat().st_size
+                try:
+                    cap_t = cv2.VideoCapture(str(mp4_p))
+                    if cap_t.isOpened():
+                        nf_t = int(cap_t.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+                        if nf_t > 10:
+                            cap_t.set(cv2.CAP_PROP_POS_FRAMES, int(nf_t * 0.45))
+                        ok_t, fr_t = cap_t.read()
+                        cap_t.release()
+                        if ok_t and fr_t is not None and fr_t.size > 0:
+                            fh, fw = fr_t.shape[:2]
+                            if fw > 200:
+                                th = max(2, int(round(fh * (200 / max(1, fw)))) // 2 * 2)
+                                fr_t = cv2.resize(fr_t, (200, th), interpolation=cv2.INTER_AREA)
+                            ok_j, buf = cv2.imencode(".jpg", fr_t, [int(cv2.IMWRITE_JPEG_QUALITY), 84])
+                            if ok_j and len(buf) > 200:
+                                import base64 as _b64
+                                thumb_data_url = "data:image/jpeg;base64," + _b64.b64encode(buf.tobytes()).decode("ascii")
+                except Exception:
+                    pass
+
+        dur_out = round(float(tres.get("trimmed_duration_sec") or (tres["trim_end_sec"] - tres["trim_start_sec"])), 2)
+        cap_ms = int(updated_clip.get("captured_ms") or 0)
+        return jsonify({
+            "ok": True,
+            "lanUrl": lan_url,
+            "fileName": fname,
+            "camera": "Phone Cam",
+            "durationSec": dur_out,
+            "bytes": bytes_len,
+            "startMs": cap_ms,
+            "endMs": cap_ms + int(round(dur_out * 1000)) if cap_ms > 0 else None,
+            "hasAudio": True,
+            **({"thumb": thumb_data_url} if thumb_data_url else {}),
+            "rawHeadroomBeforeSec": round(float(tres["trim_start_sec"]), 1),
+            "rawHeadroomAfterSec": round(max(0.0, dur - float(tres["trim_end_sec"])), 1),
+            "clip": _enrich_clip(updated_clip),
+        })
 
     @app.post("/api/legacy/reread-plates/<clip_id>")
     def api_legacy_reread_plates(clip_id: str) -> Response:
