@@ -611,30 +611,25 @@ def build_whisper_prompt(
     workout_active: bool = True,
     replay_active: bool = False,
 ) -> tuple[str, str]:
-    """Build concise Whisper `initial_prompt` + `hotwords` tailored to active workout vs idle room mode."""
+    """Build concise Whisper `initial_prompt` + `hotwords` tailored to active workout vs idle room mode.
+
+    Walk-in guest names (especially "Jared", which collides phonetically with "Jarvis") are intentionally
+    omitted from Whisper prompts so "Hey Jarvis" is never hijacked into "Hey, Jared is..."; Whisper and
+    Parakeet recognize normal names naturally and ShowDirector matches all phonetic variants.
+    """
     wake = (wake_word or "armory").strip() or "armory"
     wake_cap = format_wake_display(wake)
-    room_core = [
+    room_shared = [
         "open the gym",
         "open gym",
         "close the gym",
         "close gym",
         "shut down",
-        "SmartSpin TV",
-        "Fire TV Cube",
-        "wallboard",
-        "launch remote",
         "play music",
         "pause music",
         "next song",
-        "next track",
-        "skip song",
-        "previous song",
-        "rewind",
-        "fast forward",
         "volume up",
         "volume down",
-        "set volume to 50",
         "mute",
         "unmute",
         "movie mode",
@@ -650,16 +645,21 @@ def build_whisper_prompt(
         "I PR'd",
         "we have guests",
         "welcome to the Armory",
-        "Matt just got here",
-        "Ryder is here",
-        "Jenna is here",
-        "Avenleigh is here",
-        "Brynn is here",
-        "Jared and Mark",
-        "Jared and Mark are here",
         "stop show",
         "rack lights",
         "smith lights",
+        "launch remote",
+    ]
+    room_idle_only = [
+        "SmartSpin TV",
+        "Fire TV Cube",
+        "wallboard",
+        "next track",
+        "skip song",
+        "previous song",
+        "rewind",
+        "fast forward",
+        "set volume to 50",
         "this is a test",
         "testing",
         "run diagnostics",
@@ -671,7 +671,7 @@ def build_whisper_prompt(
             f"{wake_cap}, close the gym. "
             f"{wake_cap}, music mode. "
         )
-        all_terms = [*room_core, *replay_hotwords]
+        all_terms = [*room_shared, *room_idle_only, *replay_hotwords]
         prompt = lead_sentences + ", ".join(all_terms) + "."
         hotwords = ", ".join([
             wake_cap,
@@ -680,20 +680,21 @@ def build_whisper_prompt(
             "play music", "pause music", "next song", "next track", "skip song",
             "volume up", "volume down", "set volume", "mute", "unmute", "Denon",
             "launch remote", "lights", "PR", "stop show",
-            "Jared and Mark", "Ryder", "Matt", "Jenna", "Avenleigh", "Brynn",
             *replay_hotwords,
         ])
         return prompt, hotwords
 
     # Always lead `initial_prompt` with natural punctuated wake+command pairs so Whisper biases
-    # strongly toward the wake word over music rather than substituting show names ("Ryder").
+    # strongly toward the wake word over music rather than substituting similar-sounding words.
     lead_sentences = (
         f"{wake_cap}, record this. "
         f"{wake_cap}, done. "
         f"{wake_cap}, check. "
+        f"{wake_cap}, start the hold. "
     )
     workout_core = [
         "start hold",
+        "start the hold",
         "rpe",
         "next exercise",
         "go to exercise",
@@ -713,19 +714,19 @@ def build_whisper_prompt(
         "back",
         "go back",
     ]
-    core = workout_core + room_core
+    core = workout_core + room_shared
     seen = {x.lower() for x in core}
     seen.add(wake.lower())
-    extras = _prioritize_bias_phrases(bias_phrases, seen, 16)
+    extras = _prioritize_bias_phrases(bias_phrases, seen, 12)
     all_terms = core + extras
     prompt = lead_sentences + ", ".join(all_terms) + "."
     hotwords = ", ".join([
-        wake_cap, "record this", "done", "check", "start hold", "skip rest", "next exercise",
+        wake_cap, "record this", "done", "check", "start hold", "start the hold", "skip rest", "next exercise",
         "go to exercise", "add set", "undo", "uncheck", "clear", "cancel", "nevermind",
         "back", "rack", "smith", "replay", *replay_hotwords, "switch views", "play music",
-        "next song", "next track", "skip song", "volume up", "volume down", "set volume", "mute", "unmute",
+        "next song", "volume up", "volume down", "mute", "unmute",
         "Denon", "music mode", "movie mode", "treadmill mode", "night mode", "launch remote",
-        "lights", "PR", "open the gym", "open gym", "close the gym", "close gym", "shut down",
+        "lights", "PR", "open the gym", "open gym", "close the gym", "close gym", "shut down", "stop show",
         *extras[:6],
     ])
     return prompt, hotwords
@@ -1088,7 +1089,8 @@ def _load_whisper_model(model_size: str) -> tuple[Any, str]:
         has_cuda = False
 
     if has_cuda:
-        warmup_pcm = np.zeros(SAMPLE_RATE_16K // 2, dtype=np.float32)
+        warmup_pcm = (1e-4 * np.random.randn(int(1.5 * SAMPLE_RATE_16K))).astype(np.float32)
+        wu_prompt, wu_hw = build_whisper_prompt("hey jarvis", workout_active=True)
         for ct in ("int8_float16", "float16"):
             try:
                 model = WhisperModel(model_size, device="cuda", compute_type=ct)
@@ -1100,7 +1102,9 @@ def _load_whisper_model(model_size: str) -> tuple[Any, str]:
                     temperature=0.0,
                     condition_on_previous_text=False,
                     vad_filter=False,
-                    max_new_tokens=4,
+                    max_new_tokens=8,
+                    initial_prompt=wu_prompt,
+                    hotwords=wu_hw,
                 )
                 _ = list(segs)
                 return model, f"cuda/{ct}"

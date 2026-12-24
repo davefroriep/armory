@@ -5009,9 +5009,10 @@ class ArmoryCamTests(unittest.TestCase):
             self.assertIn("I just hit a PR", prompt)
             self.assertIn("I PR'd", prompt)
             self.assertIn("new PR", prompt)
-            self.assertIn("Matt just got here", prompt)
-            self.assertIn("Ryder is here", prompt)
-            self.assertIn("Jared and Mark", prompt)
+            # Guest names like "Jared" are intentionally excluded from Whisper prompts so they never
+            # hijack "Hey Jarvis" -> "Hey, Jared is..."; ShowDirector still matches all walk-in triggers.
+            self.assertNotIn("Jared", prompt)
+            self.assertNotIn("Jared", hotwords)
 
             sd_dir = svc.shows
             self.assertEqual(sd_dir.get_show("pr").name, "PR")
@@ -21877,6 +21878,24 @@ console.log('CUBE_OK');
             self.assertEqual(cam_svc._match_local_voice_command_key("Hey Jarvis, I just did a PR"), "show:fire:pr:")
             self.assertIsNone(cam_svc._match_local_voice_command_key("Hey Jarvis, 225 for 8"))
             self.assertIsNone(cam_svc._match_local_voice_command_key("Hey Jarvis, close video"))
+
+            # 7. Walk-in shows work DURING active workouts ONLY with "Hey Jarvis" wake word — NEVER without wake!
+            cam_svc.voice.context_active = True
+            self.assertEqual(cam_svc._match_local_voice_command_key("Hey Jarvis, Jared and Mark are here"), "show:fire:jared_mark_walkin:")
+            no_wake_hits: list[str] = []
+            v_gate = rv.RoomVoiceService(
+                config=rv.RoomVoiceConfig(enabled=False, wake_word="hey jarvis", wake_engine="openwakeword", speaker_readback=False),
+                speak_fn=lambda _t: True,
+                local_command_handler=lambda t: (no_wake_hits.append(t), {"handled": True, "ok": True})[1],
+                allow_hardware_audio=False,
+            )
+            v_gate.context_active = True
+            r_no_wake = v_gate._emit_transcript("Jared and Mark are here.", latency_ms=200, from_rescue=True)
+            self.assertFalse(r_no_wake.get("emitted"))
+            self.assertEqual(no_wake_hits, [])
+            r_with_wake = v_gate._emit_transcript("Hey Jarvis, Jared and Mark are here.", latency_ms=200, from_rescue=True)
+            self.assertTrue(r_with_wake.get("emitted"))
+            self.assertEqual(len(no_wake_hits), 1)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

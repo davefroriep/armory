@@ -51,7 +51,7 @@ _CMD_WORDS = (
     "finish", "log",
     # amend / set-edit / navigation / media commands in voiceParser.ts & room_voice.py
     "change", "make", "weight", "reps", "rep", "amend", "last", "bodyweight",
-    "hold", "delete", "remove", "jump", "switch",
+    "delete", "remove", "jump", "switch",
     "uncheck", "clear", "previous", "prev", "film", "complete",
     "buddy", "solo", "guest", "guests", "remote", "wallboard", "treadmill",
     "bw", "rpe", "pr", "prd", "checked", "logged", "music",
@@ -316,6 +316,7 @@ def looks_like_command(text: str, extra_vocab: Iterable[str] = ()) -> bool:
         r"|(?:go|jump|switch|move)\s+to\s+(?:[1-9]\s*[a-d]|set\s+\d+)"
         r"|(?:add(?:\s+(?:a|1|one|another))?|(?:1|one)\s+more)\s+set"
         r"|go\s+back|(?:night|treadmill|movie|music|normal)\s+mode|(?:is|are)\s+here|just\s+got\s+here"
+        r"|(?:start|begin)\s+(?:(?:the|a)\s+)?(?:hold|timer|countdown)"
         r"|(?:turn|switch|power|shut)\s+(?:on|off|down)"
         r"|(?:open|close)\s+up"
         r"|volume\s+(?:up|down)"
@@ -569,8 +570,26 @@ def decide(
     if n_agree >= 2 and margin >= MARGIN_CONFIDENT:
         return Decision(best, True, "majority", n_agree)
     if margin >= MARGIN_CONFIDENT and (best.src in AI_SOURCES or best.src in PARAKEET_SOURCES):
-        if best.src in PARAKEET_SOURCES or best.eff_lp >= LP_AI_SINGLE:
+        if best.src in PARAKEET_SOURCES:
+            # Parakeet has no logprob confidence (lp=None); never let it blindly override a confident
+            # Stage-1 Whisper command before Stage 2 (small.en) gets to break the tie 2-vs-1.
+            runner_up = ranked_items[1][1]
+            confident_whisper_rival = any(
+                c.src in WHISPER_SOURCES and c.lp is not None and float(c.lp) >= -0.60
+                for c in runner_up
+            )
+            if final or not confident_whisper_rival:
+                return Decision(best, True, f"{best.src}_wins_conflict", n_agree)
+        elif best.eff_lp >= LP_AI_SINGLE:
             return Decision(best, True, f"{best.src}_wins_conflict", n_agree)
+    if (
+        margin >= MARGIN_CONFIDENT
+        and best.src == "base"
+        and best.lp is not None
+        and float(best.lp) >= -0.18
+        and top_sig[0] != "nums"
+    ):
+        return Decision(best, True, "base_wins_conflict", n_agree)
     if final and best.eff_lp >= LP_REJECT:
         return Decision(best, True, "final_conflict_best", n_agree)
     return Decision(best, False, "conflict", n_agree)

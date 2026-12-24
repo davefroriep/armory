@@ -417,6 +417,61 @@ class DecideTests(unittest.TestCase):
         self.assertTrue(d_close.confident)
         self.assertEqual(d_close.reason, "independent_agree")
 
+    def test_mangled_hold_garbage_rejected_and_parakeet_cannot_override_confident_base(self) -> None:
+        # 2026-12-24 16:55 & 17:02 real mishears: bare "hold" must never validate garbage sentences
+        for bad in (
+            "Hey Jarvis, I got hold.",
+            "Hey Jarvis, Hajar is starting to hold.",
+            "Hey Jarvis, Dart the hold.",
+            "Hey Jargis, I got a hold.",
+        ):
+            self.assertFalse(looks_like_command(bad), f"Garbage falsely validated: {bad!r}")
+
+        # Real hold commands stay valid
+        for good in (
+            "Hey Jarvis, start the hold.",
+            "Hey Jarvis, start hold.",
+            "Start the hold.",
+            "Begin timer.",
+            "start hold 30 seconds",
+            "hold 60 sec done",
+            "45 seconds",
+        ):
+            self.assertTrue(looks_like_command(good), f"Real hold cmd rejected: {good!r}")
+
+        # Stage-1 conflict: Parakeet (lp=None) must NOT override confident base.en without Stage 2 small.en!
+        d_s1 = decide(
+            [Cand("base", "225 for 8.", -0.35), Cand("parakeet", "225 for ten.")],
+            is_halluc=_h,
+        )
+        self.assertFalse(d_s1.confident)
+        self.assertEqual(d_s1.reason, "conflict")
+
+        # Stage 2 small.en breaks the tie 2-vs-1 cleanly
+        d_s2 = decide(
+            [
+                Cand("base", "225 for 8.", -0.35),
+                Cand("parakeet", "225 for ten."),
+                Cand("small", "225 for 8.", -0.38),
+            ],
+            is_halluc=_h,
+        )
+        self.assertTrue(d_s2.confident)
+        self.assertEqual(d_s2.reason, "majority")
+        self.assertEqual(number_key(d_s2.text), ("225", "8"))
+
+        # Ultra-confident non-numeric base.en ("Hey Jarvis, start the hold.", -0.067) beats garbled Parakeet at Stage 1
+        d_hold = decide(
+            [
+                Cand("base", "Hey Jarvis, start the hold.", -0.067),
+                Cand("parakeet", "Page arm is start to hold."),
+            ],
+            is_halluc=_h,
+        )
+        self.assertTrue(d_hold.confident)
+        self.assertEqual(d_hold.reason, "base_wins_conflict")
+        self.assertEqual(d_hold.text, "Hey Jarvis, start the hold.")
+
 
 if __name__ == "__main__":
     unittest.main()
