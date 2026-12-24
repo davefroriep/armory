@@ -1,8 +1,19 @@
 import { Capacitor } from '@capacitor/core';
-import { Geolocation } from '@capacitor/geolocation';
+import { Geolocation, type PositionOptions } from '@capacitor/geolocation';
 import { TrackAccumulator, type GpsFix } from '../domain/gps';
+import { Emitter } from '../emitter';
 
 export type GpsStatus = 'idle' | 'acquiring' | 'tracking' | 'denied' | 'unavailable';
+
+/** Fires on every accepted GPS fix so background recorders stay driven at 1 Hz even without BLE HR. */
+export const gpsFix = new Emitter<void>();
+
+interface AndroidWatchOptions extends PositionOptions {
+  /** Requested update interval in ms (`@capacitor/geolocation` Android defaults to `timeout` if omitted!). */
+  interval?: number;
+  /** Fastest allowed update interval in ms (`@capacitor/geolocation` Android defaults to 5000 ms if omitted!). */
+  minimumUpdateInterval?: number;
+}
 
 /**
  * Live GPS for outdoor ruck. Wraps `@capacitor/geolocation` (native fused location, kept alive by the
@@ -42,8 +53,15 @@ export class GpsTracker {
         if (perm.location !== 'granted') perm = await Geolocation.requestPermissions({ permissions: ['location'] });
         if (perm.location !== 'granted') { this.setStatus('denied'); return this.status; }
       }
+      const watchOpts: AndroidWatchOptions = {
+        enableHighAccuracy: true,
+        timeout: 20_000,
+        maximumAge: 0,
+        interval: 1000,
+        minimumUpdateInterval: 1000,
+      };
       this.watchId = await Geolocation.watchPosition(
-        { enableHighAccuracy: true, timeout: 20_000, maximumAge: 0 },
+        watchOpts,
         (pos, err) => {
           if (err) {
             if (/denied|permission/i.test(String((err as { message?: string }).message ?? ''))) this.setStatus('denied');
@@ -58,7 +76,10 @@ export class GpsTracker {
             ms: pos.timestamp || Date.now(),
             spdMs: pos.coords.speed ?? null,
           });
-          if (ok) this.setStatus('tracking');
+          if (ok) {
+            this.setStatus('tracking');
+            gpsFix.emit();
+          }
         },
       );
     } catch {

@@ -1,4 +1,5 @@
 import { HR_MATCH_MS, acsmTreadmillKcalPerMin, bikeFrame, bikeFresh, hrAtTime, hrBeat, live } from '../ble/telemetry';
+import { gpsFix } from './gps';
 import { pandolfKcalPerMin } from '../domain/ruckHud';
 import type { NativeBikeBucket, NativeTelemetryBatch } from '../native/service';
 import { putMeta, putSample, putSamples, replaceSamples } from '../store/db';
@@ -144,7 +145,7 @@ export class Recorder {
       const d = drive();
       if (d) this.tick(d.elapsed, d.targetRpm);
     };
-    const offs = [hrBeat.on(run), bikeFrame.on(run)];
+    const offs = [hrBeat.on(run), bikeFrame.on(run), gpsFix.on(run)];
     return () => offs.forEach((off) => off());
   }
 

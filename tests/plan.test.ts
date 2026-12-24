@@ -1142,10 +1142,10 @@ describe('local rolling schedule & queue reconciliation', () => {
     expect(q.stepIndex).toBe(42);
     expect(q.stagedDate).toBeNull();
     expect(completedByDate['2026-12-22']).toEqual(['Galloway 2:1 Long (40m)']);
-    expect(completedByDate['2026-12-28']).toEqual(['Strength Train — Wk 6 · Day 2 Upper 1', 'Galloway 3:1 Peak (48m)']);
-    expect(completedByDate['2027-01-04']).toEqual(['Strength Train — Wk 7 · Day 3 Lower 2', 'Galloway 4:1 Dress (35m)']);
+    expect(completedByDate['2026-12-28']).toEqual(['Galloway 3:1 Peak (48m)', 'Strength Train — Wk 6 · Day 2 Upper 1']);
+    expect(completedByDate['2027-01-04']).toEqual(['Galloway 3:1 Dress (35m)']);
     expect(completedByDate['2027-01-07']).toEqual(['Free Run / Walk (15m)']);
-    expect(completedByDate['2027-01-08']).toEqual(['Disney 10K Race (4:1)']);
+    expect(completedByDate['2027-01-08']).toEqual(['Disney 10K Race (3:1)']);
     expect((q.scheduleLog ?? []).filter((e) => e.action === 'missed_rollover')).toEqual([]);
   });
 });

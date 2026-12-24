@@ -273,6 +273,23 @@ function gallowaySegments(
   return out;
 }
 
+/** Race-day Galloway intervals: 0 s forced warm-up/cool-down, starts immediately on JOG REP 1 with full race buffer. */
+function gallowayRaceSegments(
+  reps: number,
+  jogSec: number,
+  jogMph: number,
+  walkSec: number,
+  walkMph: number,
+  inclinePct = 0,
+): Segment[] {
+  const out: Segment[] = [];
+  for (let i = 1; i <= reps; i++) {
+    out.push(s('work', 'JOG', jogSec, null, { mph: jogMph, incline: inclinePct, tag: `REP ${i}/${reps}` }));
+    out.push(s('rest', 'WALK', walkSec, null, { mph: walkMph, incline: inclinePct, tag: `REP ${i}/${reps}` }));
+  }
+  return out;
+}
+
 function treadRepeats(
   n: number,
   workSec: number,
@@ -364,16 +381,22 @@ export const TREADMILL_PROGRAMS: Program[] = [
     segments: gallowaySegments(180, 6, 240, 5.5, 60, 3.3, 1.0, 120),
   },
   {
+    id: 'tread-galloway-3-1-35', name: 'Galloway 3:1 Dress (35m)', intervalsName: 'Run Galloway 3:1 Dress Rehearsal (35m)',
+    group: 'z2', zone: 'Z2', equipment: 'treadmill',
+    blurb: 'Dress rehearsal · 8 × (3:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph) · 1.0% grade.',
+    segments: gallowaySegments(120, 8, 180, 5.5, 60, 3.3, 1.0, 60),
+  },
+  {
     id: 'tread-galloway-3-1-20', name: 'Galloway 3:1 Shakeout (20m)', intervalsName: 'Run Galloway 3:1 Shakeout (20m)',
     group: 'z2', zone: 'Z2', equipment: 'treadmill', hidden: true,
     blurb: 'Race-week shakeout · 4 × (3:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph) · 1.0% grade.',
     segments: gallowaySegments(120, 4, 180, 5.5, 60, 3.3, 1.0, 120),
   },
   {
-    id: 'tread-disney-10k', name: 'Disney 10K Race (4:1)', intervalsName: 'Disney 10K · Galloway',
+    id: 'tread-disney-10k', name: 'Disney 10K Race (3:1)', intervalsName: 'Disney 10K · Galloway',
     group: 'z2', zone: 'Z2', equipment: 'treadmill',
-    blurb: 'Race day 6.2 mi · 14 × (4:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph).',
-    segments: gallowaySegments(120, 14, 240, 5.5, 60, 3.3, 1.0, 120),
+    blurb: 'Race day 6.2 mi · 100m buffer · 3:1 (2:1 / 3:1 / 4:1 live toggle) · 0s warm-up.',
+    segments: gallowayRaceSegments(25, 180, 5.5, 60, 3.3, 0.0),
   },
   {
     id: 'tread-incline-z2', name: 'Zone 2 Incline Walk (45m)', intervalsName: 'Treadmill Z2 Incline Walk (45m)',

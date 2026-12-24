@@ -269,6 +269,15 @@ a.cal-empty { color: var(--blue); }
 .rep-trim .rep-mid { flex: 1; min-width: 0; height: 38px; min-height: 38px; max-height: 38px; display: flex; align-items: center; justify-content: center; gap: 6px; text-align: center; color: #dbe5f2; background: var(--card); border-radius: 12px; box-shadow: inset 0 0 0 1px var(--line); font-size: .76rem; font-weight: 800; letter-spacing: .04em; font-variant-numeric: tabular-nums; padding: 0 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rep-trim .rep-delta { color: #60a5fa; }
 .hud.tread-plan .rep-trim { margin: 8px 16px 0; }
+.rep-trim.has-ratio { gap: 8px; }
+.rep-trim.has-ratio .rep-compact { display: flex; align-items: center; gap: 4px; flex: none; }
+.rep-trim.has-ratio button[data-rep] { min-width: 34px; width: 34px; padding: 0; font-size: 1rem; font-weight: 900; }
+.rep-trim.has-ratio .rep-mid { flex: none; min-width: 44px; padding: 0 6px; font-size: .74rem; letter-spacing: .02em; }
+.ratio-seg { flex: 1; min-width: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px; height: 38px; min-height: 38px; max-height: 38px; padding: 3px; border-radius: 12px; background: var(--card); box-shadow: inset 0 0 0 1px var(--line); }
+.ratio-seg button { height: 100%; border-radius: 9px; background: transparent; color: var(--mut); font-weight: 800; font-size: .78rem; letter-spacing: .03em; font-variant-numeric: tabular-nums; }
+.ratio-seg button.on { background: var(--blue); color: #fff; box-shadow: 0 1px 6px rgba(30, 155, 255, .45); }
+.ratio-seg button:active:not(:disabled) { opacity: .82; }
+.ratio-seg button:disabled { opacity: .35; }
 
 .big { text-align: center; padding: 8px 16px 0; }
 .big small { display: block; height: 16px; line-height: 16px; color: var(--mut); font-size: .7rem; font-weight: 800; letter-spacing: .16em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -596,7 +605,8 @@ a.cal-empty { color: var(--blue); }
   .hud:not(.tread-plan) .trim button[data-lvl],
   .hud:not(.tread-plan) .trim-mid { height: 40px; min-height: 40px; max-height: 40px; }
   .rep-trim button[data-rep],
-  .rep-trim .rep-mid { height: 36px; min-height: 36px; max-height: 36px; }
+  .rep-trim .rep-mid,
+  .ratio-seg { height: 36px; min-height: 36px; max-height: 36px; }
   .hud:not(.tread-plan) .big { padding-top: 4px; }
   .hud:not(.tread-plan) .cd { font-size: min(21vw, 5.4rem); }
   .hud:not(.tread-plan) .cue { margin: 4px 16px 2px; height: 22px; min-height: 22px; line-height: 22px; }

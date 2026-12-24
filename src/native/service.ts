@@ -176,7 +176,7 @@ interface WorkoutServicePlugin {
   stop(): Promise<void>;
   setRest(o: { remainingMs: number; totalSec: number; label: string; sound: boolean; volume: number; wavBase64?: string }): Promise<void>;
   clearRest(): Promise<void>;
-  setCardio(o: { scheduleJson: string; wavBase64?: string; endWavBase64?: string; warnWavBase64?: string }): Promise<void>;
+  setCardio(o: { scheduleJson: string; wavBase64?: string; downWavBase64?: string; endWavBase64?: string; warnWavBase64?: string }): Promise<void>;
   clearCardio(): Promise<void>;
   attachTelemetryTap(): Promise<void>;
   getNativeTelemetry(o: { sinceMs: number }): Promise<{
@@ -255,7 +255,7 @@ export const workoutService = {
   setRest: (o: { remainingMs: number; totalSec: number; label: string; sound: boolean; volume: number; wavBase64?: string }) =>
     plugin?.setRest(o).catch(() => {}),
   clearRest: () => plugin?.clearRest().catch(() => {}),
-  setCardio: (o: { scheduleJson: string; wavBase64?: string; endWavBase64?: string; warnWavBase64?: string }) =>
+  setCardio: (o: { scheduleJson: string; wavBase64?: string; downWavBase64?: string; endWavBase64?: string; warnWavBase64?: string }) =>
     plugin?.setCardio(o).catch(() => {}),
   clearCardio: () => plugin?.clearCardio().catch(() => {}),
 };

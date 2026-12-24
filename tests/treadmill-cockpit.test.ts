@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { applyProgramTarget, programById } from '../src/domain/programs';
+import { ALERT_SPECS, synthesizeBellPcm } from '../src/audio/audio';
+import { PHASE1_DISNEY_10K_PLAN } from '../src/domain/plan';
+import { applyProgramTarget, programById, totalSeconds } from '../src/domain/programs';
 import {
   DEFAULT_FREESTYLE_TREAD_PREFS,
   adjustFreestyleIncline,
@@ -10,15 +12,19 @@ import {
   adjustPlannedTreadSpeed,
   checkFreestyleTick,
   createFreestyleState,
+  detectGallowayRatio,
   freestyleActiveIncline,
   freestyleActiveMph,
   freestyleCurrentSegment,
   freestyleToSegments,
+  isGallowayProgram,
   resolveFreestyleManualPace,
   sanitizeFreestyleTreadPrefs,
+  switchGallowayRatio,
   toggleFreestyleMode,
   toggleFreestyleRestOpenEnded,
 } from '../src/domain/treadmillCockpit';
+import { DEC_24_GALLOWAY_RANGES, smoothCardioSamples } from '../src/workout/repair';
 
 describe('Planned treadmill live adjustments', () => {
   it('freezes past bars and updates current + future segments of the same phase only', () => {
@@ -187,5 +193,102 @@ describe('Freestyle treadmill state machine', () => {
       restTimerSec: 15,
       restOpenEnded: true,
     });
+  });
+});
+
+describe('Disney 10K race mode, Galloway 2:1/3:1/4:1 toggle, Option C taper & Dec 24 repair', () => {
+  it('configures Disney 10K as a 100-min buffered 3:1 race preset with 0s warm-up', () => {
+    const race = programById('tread-disney-10k')!;
+    expect(race).toBeTruthy();
+    expect(isGallowayProgram(race)).toBe(true);
+    expect(race.segments[0].kind).toBe('work');
+    expect(race.segments[0].seconds).toBe(180);
+    expect(race.segments[1].kind).toBe('rest');
+    expect(race.segments[1].seconds).toBe(60);
+    expect(totalSeconds(race)).toBe(6000); // 100:00 buffer
+    expect(detectGallowayRatio(race.segments, 0)).toBe('3:1');
+  });
+
+  it('switches Disney 10K between 3:1, 4:1, and 2:1 while preserving the ~100-min buffer', () => {
+    const race = programById('tread-disney-10k')!;
+    const to4 = switchGallowayRatio(race.segments, 0, 0, true, '4:1');
+    expect(to4.changed).toBe(true);
+    expect(detectGallowayRatio(to4.segments, 0)).toBe('4:1');
+    expect(to4.segments[0].seconds).toBe(240);
+    expect(to4.segments.filter((g) => g.kind === 'work').length).toBe(20);
+    expect(totalSeconds({ ...race, segments: to4.segments })).toBe(6000);
+
+    const to2 = switchGallowayRatio(to4.segments, 0, 0, true, '2:1');
+    expect(to2.changed).toBe(true);
+    expect(detectGallowayRatio(to2.segments, 0)).toBe('2:1');
+    expect(to2.segments[0].seconds).toBe(120);
+    expect(to2.segments.filter((g) => g.kind === 'work').length).toBe(33);
+    expect(totalSeconds({ ...race, segments: to2.segments })).toBe(5940);
+  });
+
+  it('freezes past blocks, preserves live speeds, and never snaps backward when toggling mid-jog', () => {
+    const g3 = programById('tread-galloway-3-1-30')!;
+    // Customize jog speed to 5.3 mph before toggling
+    const custom = adjustPlannedTreadSpeed(g3.segments, 1, -0.2).segments;
+    // Active at Rep 2 JOG (index 3), already 135s into 180s jog -> toggle to 2:1 (120s)
+    const switched = switchGallowayRatio(custom, 3, 135, false, '2:1');
+    expect(switched.changed).toBe(true);
+    // Warm-up (0), Rep 1 JOG (1, 180s) and Rep 1 WALK (2, 60s) stay untouched
+    expect(switched.segments[0].kind).toBe('warmup');
+    expect(switched.segments[1].seconds).toBe(180);
+    expect(switched.segments[2].seconds).toBe(60);
+    // Active JOG clamps cleanly to ceil(135) + 5 = 140s instead of snapping to 120s
+    expect(switched.segments[3].seconds).toBe(140);
+    // Future JOG blocks use 120s AND preserve customized 5.3 mph speed
+    expect(switched.segments[4].kind).toBe('rest');
+    expect(switched.segments[5].kind).toBe('work');
+    expect(switched.segments[5].seconds).toBe(120);
+    expect(switched.segments[5].mph).toBe(5.3);
+    // Trailing cooldown stays preserved
+    expect(switched.segments[switched.segments.length - 1].kind).toBe('cooldown');
+  });
+
+  it('synthesizes distinct ascending chime vs descending chimeDown PCM buffers', () => {
+    const up = synthesizeBellPcm(ALERT_SPECS.chime.durSec, ALERT_SPECS.chime.hits);
+    const dn = synthesizeBellPcm(ALERT_SPECS.chimeDown.durSec, ALERT_SPECS.chimeDown.hits);
+    expect(up.length).toBeGreaterThan(10_000);
+    expect(dn.length).toBeGreaterThan(10_000);
+    expect(ALERT_SPECS.chime.hits[0].freq).toBeLessThan(ALERT_SPECS.chime.hits[2].freq);
+    expect(ALERT_SPECS.chimeDown.hits[0].freq).toBeGreaterThan(ALERT_SPECS.chimeDown.hits[2].freq);
+  });
+
+  it('applies Option C taper in PHASE1_DISNEY_10K_PLAN (drops Jan 4 Lower 2, 3:1 runs)', () => {
+    // Step index 37 = Wk 7 Day 3 (Mon Jan 4) -> Dress Rehearsal only, no Lower 2
+    const jan4 = PHASE1_DISNEY_10K_PLAN.steps[37];
+    expect(jan4.slots.some((sl) => sl.equipment === 'strength')).toBe(false);
+    expect(jan4.slots[0].programId).toBe('tread-galloway-3-1-35');
+    // Step index 41 = Fri Jan 8 Disney 10K Race
+    const raceDay = PHASE1_DISNEY_10K_PLAN.steps[41];
+    expect(raceDay.slots[0].programId).toBe('tread-disney-10k');
+    expect(raceDay.slots[0].seconds).toBe(6000);
+  });
+
+  it('repairs Dec 24 Galloway samples to ~2.25 mi & 1.0% incline while preserving HR', () => {
+    const broken = Array.from({ length: 1744 }, (_, t) => ({
+      t,
+      w: 0,
+      cad: 0,
+      hr: 120 + (t % 40),
+      dist: t * 0.39,
+      kcal: t * 0.04,
+      tr: 0,
+      spd: 1.43,
+      inc: 0.0,
+    }));
+    const fixed = smoothCardioSamples(broken, DEC_24_GALLOWAY_RANGES, 88.5);
+    expect(fixed.length).toBe(1744);
+    expect(fixed[0].hr).toBe(broken[0].hr);
+    expect(fixed[500].hr).toBe(broken[500].hr);
+    expect(fixed[200].spd).toBeCloseTo(5.5 * 1.609344, 1);
+    expect(fixed[200].inc).toBe(1.0);
+    expect(fixed[260].spd).toBeCloseTo(3.3 * 1.609344, 1);
+    const miles = fixed[fixed.length - 1].dist / 1609.344;
+    expect(miles).toBeGreaterThan(2.2);
+    expect(miles).toBeLessThan(2.3);
   });
 });

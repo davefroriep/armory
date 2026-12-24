@@ -9,14 +9,23 @@ export interface BellHit {
   amp?: number;
 }
 
-export const ALERT_SPECS: Record<'chime' | 'end' | 'chirp' | 'warn', { durSec: number; hits: BellHit[] }> = {
-  // Pleasant warm C-major triad ("ding · ding · ding") with 40ms Bluetooth wake-up lead-in
+export const ALERT_SPECS: Record<'chime' | 'chimeDown' | 'end' | 'chirp' | 'warn', { durSec: number; hits: BellHit[] }> = {
+  // Bright ascending C-major triad ("ding · ding · ding" = GO / JOG / WORK) with 40ms Bluetooth wake-up lead-in
   chime: {
     durSec: 1.30,
     hits: [
-      { at: 0.04, freq: 523.25, tau: 0.13, amp: 0.78 },
-      { at: 0.28, freq: 659.25, tau: 0.13, amp: 0.80 },
-      { at: 0.52, freq: 783.99, tau: 0.24, amp: 0.86 },
+      { at: 0.04, freq: 523.25, tau: 0.13, amp: 0.80 },
+      { at: 0.28, freq: 659.25, tau: 0.13, amp: 0.84 },
+      { at: 0.52, freq: 783.99, tau: 0.24, amp: 0.90 },
+    ],
+  },
+  // Warm descending 3-note cadence ("G5 → E5 → C5" = EASE DOWN / WALK / REST)
+  chimeDown: {
+    durSec: 1.15,
+    hits: [
+      { at: 0.04, freq: 783.99, tau: 0.12, amp: 0.78 },
+      { at: 0.24, freq: 659.25, tau: 0.13, amp: 0.78 },
+      { at: 0.44, freq: 523.25, tau: 0.24, amp: 0.84 },
     ],
   },
   // Warm 2-note resolving finish chime
@@ -333,9 +342,14 @@ class Audio {
     this.tone(at, accent ? 1500 : 1100, 0.045, accent ? 0.9 : 0.6, 'square');
   }
 
-  /** Rest / phase-change alert ("ding · ding · ding"). */
+  /** Ascending GO / JOG / WORK phase-change alert ("C5 → E5 → G5"). */
   chime(): void {
     this.playAlert('chime');
+  }
+
+  /** Descending EASE DOWN / WALK / REST phase-change alert ("G5 → E5 → C5"). */
+  chimeDown(): void {
+    this.playAlert('chimeDown');
   }
 
   /** Overshoot warning (fast double chirp). */

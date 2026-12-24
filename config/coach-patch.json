@@ -384,6 +384,47 @@
           "Rack Cam"
         ]
       }
+    },
+    {
+      "id": "2026-12-24-disney-10k-option-c-and-repair-v1",
+      "planId": "phase1-disney10k",
+      "label": "Applied Disney 10K Option C taper (3:1, drop Jan 4 Lower 2) & repaired Dec 24 Galloway speed/incline",
+      "programTargets": {
+        "tread-galloway-3-1-35": 5.5,
+        "tread-disney-10k": 5.5
+      },
+      "repairCardio": [
+        {
+          "workoutId": "my1nd6gmxxpm",
+          "activityId": "i227338490",
+          "notesReplace": [
+            "0.9mph@",
+            "5.5mph@"
+          ],
+          "smoothRanges": [
+            { "t0": 0, "t1": 119, "mph": 3.0, "inclinePct": 1.0 },
+            { "t0": 120, "t1": 239, "mph": 5.5, "inclinePct": 1.0 },
+            { "t0": 240, "t1": 299, "mph": 3.3, "inclinePct": 1.0 },
+            { "t0": 300, "t1": 419, "mph": 5.5, "inclinePct": 1.0 },
+            { "t0": 420, "t1": 479, "mph": 3.3, "inclinePct": 1.0 },
+            { "t0": 480, "t1": 599, "mph": 5.5, "inclinePct": 1.0 },
+            { "t0": 600, "t1": 659, "mph": 3.3, "inclinePct": 1.0 },
+            { "t0": 660, "t1": 779, "mph": 5.5, "inclinePct": 1.0 },
+            { "t0": 780, "t1": 839, "mph": 3.3, "inclinePct": 1.0 },
+            { "t0": 840, "t1": 959, "mph": 5.5, "inclinePct": 1.0 },
+            { "t0": 960, "t1": 1019, "mph": 3.3, "inclinePct": 1.0 },
+            { "t0": 1020, "t1": 1139, "mph": 5.5, "inclinePct": 1.0 },
+            { "t0": 1140, "t1": 1199, "mph": 3.3, "inclinePct": 1.0 },
+            { "t0": 1200, "t1": 1319, "mph": 5.5, "inclinePct": 1.0 },
+            { "t0": 1320, "t1": 1379, "mph": 3.3, "inclinePct": 1.0 },
+            { "t0": 1380, "t1": 1499, "mph": 5.5, "inclinePct": 1.0 },
+            { "t0": 1500, "t1": 1559, "mph": 3.3, "inclinePct": 1.0 },
+            { "t0": 1560, "t1": 1679, "mph": 5.5, "inclinePct": 1.0 },
+            { "t0": 1680, "t1": 1739, "mph": 3.3, "inclinePct": 1.0 },
+            { "t0": 1740, "t1": 1859, "mph": 2.5, "inclinePct": 0.0 }
+          ]
+        }
+      ]
     }
   ]
 }

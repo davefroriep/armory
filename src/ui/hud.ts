@@ -21,13 +21,13 @@ import {
   programById, repBounds, targetWatts, totalSeconds, workSeconds, type Program, type Segment,
 } from '../domain/programs';
 import {
-  TREAD_INCLINE_STEP, TREAD_PLANNED_TIME_MIN, TREAD_REST_TIME_MIN, TREAD_SPEED_STEP, TREAD_TIME_STEP,
+  GALLOWAY_RATIOS, TREAD_INCLINE_STEP, TREAD_PLANNED_TIME_MIN, TREAD_REST_TIME_MIN, TREAD_SPEED_STEP, TREAD_TIME_STEP,
   adjustFreestyleIncline, adjustFreestyleRestTime, adjustFreestyleSpeed,
   adjustPlannedTreadDuration, adjustPlannedTreadIncline, adjustPlannedTreadSpeed,
-  checkFreestyleTick, createFreestyleState, freestyleActiveIncline, freestyleActiveMph,
+  checkFreestyleTick, createFreestyleState, detectGallowayRatio, freestyleActiveIncline, freestyleActiveMph,
   freestyleCurrentSegment, freestyleOppositeSegment, freestylePrefsFromState, freestyleToSegments,
-  resolveFreestyleManualPace, toggleFreestyleMode, toggleFreestyleRestOpenEnded,
-  type FreestyleTreadState,
+  isGallowayProgram, resolveFreestyleManualPace, switchGallowayRatio, toggleFreestyleMode, toggleFreestyleRestOpenEnded,
+  type FreestyleTreadState, type GallowayRatio,
 } from '../domain/treadmillCockpit';
 import { FTP_LINE_H, profileBar } from '../domain/profile';
 import { WindowAvg } from '../domain/smooth';
@@ -112,6 +112,7 @@ class Hud {
   private lastIndex = -2;
   private lastBeaconTransitionAt: number | null = null;
   private beaconCells: HTMLElement[] = [];
+  private ratioBtns: HTMLButtonElement[] = [];
   private nativeHandledIndex = -1;
   private nativeHandledComplete = false;
   private nativeScheduleActive = false;
@@ -387,6 +388,8 @@ class Hud {
     const hasTrim = !isTread && this.sessionTarget != null && (this.baseProgram.zone === 'Z5' || this.baseProgram.zone === 'Z2');
     const hasFreeLvl = this.eq === 'spin' && !segs.length;
     const hasRepBar = canAdjustProgramReps(this.baseProgram);
+    const hasGallowayRatio = isGallowayProgram(this.baseProgram);
+    const initRatio = hasGallowayRatio ? detectGallowayRatio(segs, 0) : null;
     const trimStep = this.eq === 'spin' ? 5 : 1;
     const trimUnit = this.eq === 'spin' ? 'W' : 'RPM';
     const trimRow = hasTrim
@@ -402,7 +405,18 @@ class Hud {
           <button type="button" data-lvl="2" aria-label="Raise resistance level">+2 Lvl</button>
         </div>`
       : '';
-    const repRow = hasRepBar
+    const repRow = hasRepBar && hasGallowayRatio
+      ? `<div class="trim rep-trim has-ratio" id="repCtl">
+          <div class="rep-compact">
+            <button type="button" id="repDec" data-rep="-1" aria-label="Remove 1 rep">−</button>
+            <div class="rep-mid" id="repLbl"></div>
+            <button type="button" id="repInc" data-rep="1" aria-label="Add 1 rep">+</button>
+          </div>
+          <div class="ratio-seg" id="ratioCtl" role="group" aria-label="Galloway run-walk ratio">
+            ${GALLOWAY_RATIOS.map((r) => `<button type="button" data-ratio="${r.id}" class="${initRatio === r.id ? 'on' : ''}" aria-pressed="${initRatio === r.id ? 'true' : 'false'}">${r.id}</button>`).join('')}
+          </div>
+        </div>`
+      : hasRepBar
       ? `<div class="trim rep-trim" id="repCtl">
           <button type="button" id="repDec" data-rep="-1" aria-label="Remove 1 rep">−1 REP</button>
           <div class="rep-mid" id="repLbl"></div>
@@ -584,6 +598,9 @@ class Hud {
       this.el.repDec = q('repDec');
       this.el.repInc = q('repInc');
     }
+    this.ratioBtns = hasGallowayRatio
+      ? [...this.root.querySelectorAll<HTMLButtonElement>('#ratioCtl button[data-ratio]')]
+      : [];
 
     this.offChips?.();
     this.offChips = wireChips(this.root);
@@ -879,6 +896,25 @@ class Hud {
     this.loop();
   }
 
+  private setGallowayRatio(ratio: GallowayRatio): void {
+    if (!isGallowayProgram(this.baseProgram)) return;
+    const now = Date.now();
+    const ready = this.engine.state === 'ready';
+    const loc = ready ? { index: 0, into: 0 } : this.engine.locate(now);
+    const res = switchGallowayRatio(this.p.segments, Math.max(0, loc.index), loc.into, ready, ratio);
+    if (!res.changed) return;
+    this.p = { ...this.p, segments: res.segments };
+    this.engine.setProgram(this.p);
+    if (this.rec && !this.guest) {
+      this.rec.meta.customSegments = this.p.segments;
+      void putMeta(this.rec.meta);
+    }
+    if (getSettings().haptics) buzz([20]);
+    this.rebuildTimelineDom();
+    if (this.engine.state === 'running') this.syncNativeCardio(false, now);
+    this.loop();
+  }
+
   private setSessionTarget(nextTarget: number): void {
     if (this.sessionTarget == null) return;
     const clamped = clampProgramTarget(this.baseProgram, nextTarget);
@@ -981,6 +1017,11 @@ class Hud {
     this.root.querySelector('#trimLbl')?.addEventListener('click', () => this.openTargetsSheet());
     this.root.querySelectorAll<HTMLElement>('[data-rep]').forEach((b) =>
       b.addEventListener('click', () => this.adjustSessionReps(Number(b.dataset.rep) as 1 | -1)));
+    this.ratioBtns.forEach((b) =>
+      b.addEventListener('click', () => {
+        const r = b.dataset.ratio as GallowayRatio | undefined;
+        if (r) this.setGallowayRatio(r);
+      }));
     this.root.querySelectorAll<HTMLElement>('[data-lvl]').forEach((b) =>
       b.addEventListener('click', () => this.adjustManualLevel(Number(b.dataset.lvl))));
     this.root.querySelectorAll<HTMLElement>('[data-goal]').forEach((b) =>
@@ -1163,6 +1204,9 @@ class Hud {
       return;
     }
     const st = getSettings();
+    const chimeVol = this.eq === 'treadmill' && this.runSource() === 'gps'
+      ? Math.max(st.metroVolume, 0.9)
+      : st.metroVolume;
     const elapsedSec = this.engine.elapsed(now);
     if (this.isFreeTread) {
       if (this.freestyle.mode === 'rest' && this.freestyle.restCountdownSec != null) {
@@ -1193,7 +1237,7 @@ class Hud {
           equipment: this.eq,
           spinDeviceId: '',
           sound: st.chime,
-          volume: st.metroVolume,
+          volume: chimeVol,
           warnSec: 5,
           openGateIndex: -1,
         });
@@ -1204,6 +1248,7 @@ class Hud {
             ...(includeWavs
               ? {
                   wavBase64: audio.getWavBase64('chime'),
+                  downWavBase64: audio.getWavBase64('chimeDown'),
                   endWavBase64: audio.getWavBase64('end'),
                   warnWavBase64: audio.getWavBase64('warn'),
                 }
@@ -1230,7 +1275,7 @@ class Hud {
       equipment: this.eq,
       spinDeviceId: spinId,
       sound: st.chime,
-      volume: st.metroVolume,
+      volume: chimeVol,
       warnSec: 5,
       openGateIndex,
     });
@@ -1245,6 +1290,7 @@ class Hud {
       ...(includeWavs
         ? {
             wavBase64: audio.getWavBase64('chime'),
+            downWavBase64: audio.getWavBase64('chimeDown'),
             endWavBase64: audio.getWavBase64('end'),
             warnWavBase64: audio.getWavBase64('warn'),
           }
@@ -1254,9 +1300,9 @@ class Hud {
 
   private start(): void {
     audio.unlock();
-    audio.setVolume(getSettings().metroVolume);
     const s = getSettings();
     const src = this.runSource();
+    audio.setVolume(this.eq === 'treadmill' && src === 'gps' ? Math.max(s.metroVolume, 0.9) : s.metroVolume);
     const slot = this.guest ? null : (this.planSlot ?? calendar.forEquipment(this.eq).find((i) => i.programId === this.p.id)?.planSlot ?? null);
     const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
     const recName = this.guest ? `Guest · ${this.p.intervalsName}` : this.p.intervalsName;
@@ -1445,8 +1491,12 @@ class Hud {
         this.nativeHandledIndex = -1;
         this.syncNativeCardio(false, now);
         if (!suppress) {
-          if (st.chime) audio.chime();
-          if (st.haptics) buzz([200, 80, 200]);
+          const isEaseDown = loc.seg?.kind === 'rest' || loc.seg?.kind === 'float' || loc.seg?.kind === 'cooldown';
+          if (st.chime) {
+            if (isEaseDown) audio.chimeDown();
+            else audio.chime();
+          }
+          if (st.haptics) buzz(isEaseDown ? [120, 70, 120] : [220, 80, 220]);
         }
         this.refreshFreestyleTimeline(true, elapsed);
         freeTick = checkFreestyleTick(this.freestyle, elapsed);
@@ -1487,8 +1537,12 @@ class Hud {
           nativeHandledIndex: this.nativeHandledIndex,
         });
         if (!suppress) {
-          if (st.chime) audio.chime();
-          if (st.haptics) buzz([200, 80, 200]);
+          const isEaseDown = loc.seg?.kind === 'rest' || loc.seg?.kind === 'float' || loc.seg?.kind === 'cooldown';
+          if (st.chime) {
+            if (isEaseDown) audio.chimeDown();
+            else audio.chime();
+          }
+          if (st.haptics) buzz(isEaseDown ? [120, 70, 120] : [220, 80, 220]);
         }
       }
       this.lastIndex = loc.index;
@@ -1924,10 +1978,22 @@ class Hud {
     }
     if (e.repLbl) {
       const bounds = repBounds(p, this.defaultReps, ready ? -1 : index, ready);
-      const fmt = formatHudRepLabel(bounds.curReps, this.defaultReps);
-      e.repLbl.innerHTML = fmt.delta
-        ? `${esc(fmt.main)} · <span class="rep-delta">${esc(fmt.delta)}</span>`
-        : esc(fmt.main);
+      if (this.ratioBtns.length) {
+        e.repLbl.textContent = `${bounds.curReps}R`;
+        const curRatio = detectGallowayRatio(p.segments, ready ? 0 : Math.max(0, index));
+        const inCooldown = !ready && seg?.kind === 'cooldown';
+        for (const btn of this.ratioBtns) {
+          const activeRatio = btn.dataset.ratio === curRatio;
+          btn.classList.toggle('on', activeRatio);
+          btn.setAttribute('aria-pressed', activeRatio ? 'true' : 'false');
+          btn.disabled = inCooldown;
+        }
+      } else {
+        const fmt = formatHudRepLabel(bounds.curReps, this.defaultReps);
+        e.repLbl.innerHTML = fmt.delta
+          ? `${esc(fmt.main)} · <span class="rep-delta">${esc(fmt.delta)}</span>`
+          : esc(fmt.main);
+      }
       if (e.repDec) (e.repDec as HTMLButtonElement).disabled = bounds.curReps <= bounds.minReps;
       if (e.repInc) (e.repInc as HTMLButtonElement).disabled = bounds.curReps >= bounds.maxReps;
     }

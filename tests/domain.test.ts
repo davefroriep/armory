@@ -760,8 +760,9 @@ describe('Horizon T101 Treadmill programs, cues & Running TCX', () => {
     expect(totalSeconds(programById('tread-galloway-2-1-40')!)).toBe(40 * 60);
     expect(totalSeconds(programById('tread-galloway-3-1-25')!)).toBe(25 * 60);
     expect(totalSeconds(programById('tread-galloway-3-1-48')!)).toBe(48 * 60);
+    expect(totalSeconds(programById('tread-galloway-3-1-35')!)).toBe(35 * 60);
     expect(totalSeconds(programById('tread-galloway-4-1-35')!)).toBe(35 * 60);
-    expect(totalSeconds(programById('tread-disney-10k')!)).toBe(74 * 60);
+    expect(totalSeconds(programById('tread-disney-10k')!)).toBe(100 * 60);
   });
 
   it('speedCueFor, rampSpeedCueFor & computeGaugeModel track MPH targets', () => {

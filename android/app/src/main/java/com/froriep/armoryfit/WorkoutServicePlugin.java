@@ -314,6 +314,10 @@ public class WorkoutServicePlugin extends Plugin {
         if (wavB64 != null && !wavB64.isEmpty()) {
             WorkoutChime.cacheNamedWav(c, "chime", wavB64);
         }
+        String downWavB64 = call.getString("downWavBase64", "");
+        if (downWavB64 != null && !downWavB64.isEmpty()) {
+            WorkoutChime.cacheNamedWav(c, "chime_down", downWavB64);
+        }
         String endWavB64 = call.getString("endWavBase64", "");
         if (endWavB64 != null && !endWavB64.isEmpty()) {
             WorkoutChime.cacheNamedWav(c, "end", endWavB64);

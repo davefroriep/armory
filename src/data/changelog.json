@@ -1,5 +1,17 @@
 [
   {
+    "tag": "v0.249",
+    "date": "2026-12-24",
+    "title": "Disney 10K Race Mode, live 2:1/3:1/4:1 toggle, 1 Hz GPS & Option C taper",
+    "changes": [
+      "Fixed Android Outdoor GPS polling to request true 1 Hz location updates (instead of 5–20 s defaults) and wired GPS fixes to keep background recording active with the screen locked.",
+      "Upgraded Disney 10K Race to a 100-minute buffered 3:1 preset with 0-second forced warm-up so it launches straight into JOG 1 at the start mat and never auto-pauses before 6.2 miles.",
+      "Added a live 2:1 / 3:1 / 4:1 Galloway ratio toggle on all training Galloways and Disney 10K Race — switches remaining blocks mid-run without restarting GPS or losing completed reps, and immediately re-syncs background chimes.",
+      "Added distinct ascending JOG/WORK vs. descending WALK/REST chimes (with automatic outdoor GPS volume boost for Bluetooth earbuds).",
+      "Applied the Option C Disney 10K Race-Peak Taper (3:1 focus, final lower lift Jan 1, dropped Jan 4 Lower 2) and auto-repaired your Dec 24 local Galloway speed, incline, distance, and Intervals link."
+    ]
+  },
+  {
     "tag": "v0.248",
     "date": "2026-12-23",
     "title": "Transition light bar, full-screen flash & treadmill Intervals sync",

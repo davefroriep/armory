@@ -572,51 +572,50 @@ function buildPhase1Disney10kSteps(): PlanStep[] {
     z5Slot('n4x4', 'AirBike Z5 — Norwegian 4×4', '5m WU + 4x4m @ 58 RPM / 3m easy. Weekly VO2 stimulus.', 33),
   ]);
 
-  // Week 6 (Steps 30–34 · Sat Dec 26, [Sun Dec 27 REST], Mon Dec 28 – Thu Dec 31): Peak 3:1
-  pushStep(6, 1, 'Wk 6 · Day 1 — Lower 1 + Galloway 3:1 (25m)', [
-    strengthSlot(6, 1, 'Lower 1', 'Low Bar Squat · Smith RDL · Calf Raise / Cable Crunch (crisp RPE 7-8).', 55),
-    runSlot('tread-galloway-3-1-25', 'Galloway 3:1 (25m)', 25, '3:1 intro · 5 × (3:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph).'),
+  // Week 6 (Steps 30–34 · Sat Dec 26, [Sun Dec 27 REST], Mon Dec 28 – Thu Dec 31): Option C Peak 3:1
+  pushStep(6, 1, 'Wk 6 · Day 1 — Galloway 3:1 (25m) + Lower 1', [
+    runSlot('tread-galloway-3-1-25', 'Galloway 3:1 (25m)', 25, 'Run FIRST (ideal outdoor GPS test) · 5 × (3:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph).'),
+    strengthSlot(6, 1, 'Lower 1', 'Low Bar Squat · Smith RDL · Calf Raise / Cable Crunch (cap 3 crisp sets @ RPE 7, no PRs).', 50),
   ]);
-  pushStep(6, 2, 'Wk 6 · Day 2 — Upper 1 + Galloway 3:1 Peak (48m)', [
+  pushStep(6, 2, 'Wk 6 · Day 2 — Galloway 3:1 Peak (48m) + Upper 1', [
+    runSlot('tread-galloway-3-1-48', 'Galloway 3:1 Peak (48m)', 48, 'KEYSTONE RUN FIRST · 11 × (3:00/1:00 @ 5.5/3.3 mph) · test race shoes, sodium & 1 gel @ ~30m.'),
     strengthSlot(6, 2, 'Upper 1', 'Triceps Iso Primer · Bench / Smith Row · DB OHP / Pull-Up · Lat Raise / Pushdown.', 45),
-    runSlot('tread-galloway-3-1-48', 'Galloway 3:1 Peak (48m)', 48, 'Peak long run · 11 × (3:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph).'),
   ]);
-  pushStep(6, 3, 'Wk 6 · Day 3 — Lower 2 (Deadlift + Split Squat)', [
-    strengthSlot(6, 3, 'Lower 2', 'Deadlift · DB Bulgarian Split Squat · Calf Raise / Cable Crunch (crisp RPE 7-8).', 55),
+  pushStep(6, 3, 'Wk 6 · Day 3 — Lower 2 (Trimmed)', [
+    strengthSlot(6, 3, 'Lower 2', 'Deadlift 2-3×5 @ 275-295 (RPE 6.5-7) · drop/halve Split Squats · light 2×10 calves · Cable Crunch.', 40),
   ]);
   pushStep(6, 4, 'Wk 6 · Day 4 — Upper 2 + Galloway 3:1 (30m)', [
     strengthSlot(6, 4, 'Upper 2', 'Triceps Iso Primer · Smith OHP / Lat Pulldown · Chest Fly / DB Row · Rear Delt / Curl.', 45),
     runSlot('tread-galloway-3-1-30', 'Galloway 3:1 (30m)', 30, '3:1 consolidation · 6 × (3:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph).'),
   ]);
-  pushStep(6, 5, 'Wk 6 · Day 5 — Z5 (Classic VO2 5×3)', [
-    z5Slot('v5x3', 'AirBike Z5 — Classic VO2 5×3', '5m WU + 5x3m @ 58 RPM / 2m easy. Final pre-race VO2 stimulus.', 30),
+  pushStep(6, 5, 'Wk 6 · Day 5 — Z5 Sharpener (3–4×3)', [
+    z5Slot('v5x3', 'AirBike Z5 — Short Sharpener (3–4×3)', '3–4 × 3:00 @ RPE 7.5 (~56–57 RPM) — or swap to 20m Z2 Spin if work steps are high.', 24),
   ]);
 
-  // Week 7 (Steps 35–39 · Fri Jan 1 – Sat Jan 2, [Sun Jan 3 REST], Mon Jan 4 – Wed Jan 6): Taper & Dress Rehearsal
-  pushStep(7, 1, 'Wk 7 · Day 1 — Lower 1 (Taper) + Galloway 4:1 Test (25m)', [
-    strengthSlot(7, 1, 'Lower 1', 'Taper · Low Bar Squat · Smith RDL · Calf Raise / Cable Crunch (2-3 crisp sets @ RPE 7).', 45),
-    runSlot('tread-galloway-4-1-25', 'Galloway 4:1 Test (25m)', 25, '4:1 test · 4 × (4:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph).'),
+  // Week 7 (Steps 35–39 · Fri Jan 1 – Sat Jan 2, [Sun Jan 3 REST], Mon Jan 4 – Wed Jan 6): Option C Race-Peak Taper
+  pushStep(7, 1, 'Wk 7 · Day 1 — Final Lower 1 (Taper) + Galloway 3:1 (25m)', [
+    strengthSlot(7, 1, 'Lower 1', 'FINAL LOWER LIFT (T-7d) · 2 crisp sets @ 75–80% RPE 6.5–7, skip/light calves.', 35),
+    runSlot('tread-galloway-3-1-25', 'Galloway 3:1 (25m)', 25, '3:1 taper run · 5 × (3:00/1:00) · 2:1 / 3:1 / 4:1 toggle live.'),
   ]);
-  pushStep(7, 2, 'Wk 7 · Day 2 — Upper 1', [
-    strengthSlot(7, 2, 'Upper 1', 'Triceps Iso Primer · Bench / Smith Row · DB OHP / Pull-Up · Lat Raise / Pushdown.', 45),
+  pushStep(7, 2, 'Wk 7 · Day 2 — Upper 1 (Taper)', [
+    strengthSlot(7, 2, 'Upper 1', 'Taper · 2 crisp sets/ex @ RPE 7 (~30–35m).', 35),
   ]);
-  pushStep(7, 3, 'Wk 7 · Day 3 — Lower 2 (Taper) + Galloway 4:1 Dress (35m)', [
-    strengthSlot(7, 3, 'Lower 2', 'Taper · Deadlift · DB Bulgarian Split Squat · Calf Raise / Cable Crunch (2 crisp sets @ RPE 7).', 40),
-    runSlot('tread-galloway-4-1-35', 'Galloway 4:1 Dress (35m)', 35, 'Dress rehearsal · 6 × (4:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph).'),
+  pushStep(7, 3, 'Wk 7 · Day 3 — Galloway 3:1 Dress Rehearsal (35m)', [
+    runSlot('tread-galloway-3-1-35', 'Galloway 3:1 Dress (35m)', 35, 'Outdoor GPS dress rehearsal (Lower 2 dropped) · 8 × (3:00/1:00) · race kit, earbuds & sodium.'),
   ]);
-  pushStep(7, 4, 'Wk 7 · Day 4 — Upper 2', [
-    strengthSlot(7, 4, 'Upper 2', 'Triceps Iso Primer · Smith OHP / Lat Pulldown · Chest Fly / DB Row · Rear Delt / Curl.', 45),
+  pushStep(7, 4, 'Wk 7 · Day 4 — Upper 2 (Taper)', [
+    strengthSlot(7, 4, 'Upper 2', 'Taper · 2 crisp sets/ex @ RPE 6.5–7 (~25–30m, zero grind).', 30),
   ]);
   pushStep(7, 5, 'Wk 7 · Day 5 — Galloway 3:1 Shakeout (20m)', [
-    runSlot('tread-galloway-3-1-20', 'Galloway 3:1 Shakeout (20m)', 20, 'Race-week shakeout · 4 × (3:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph).'),
+    runSlot('tread-galloway-3-1-20', 'Galloway 3:1 Shakeout (20m)', 20, 'Race-week shakeout · 4 × (3:00/1:00) · finish snappier · start carb/sodium top-off · bank 8+ h sleep.'),
   ]);
 
   // Week 8 (Steps 40–41 · Thu Jan 7 – Fri Jan 8): Race Eve & Disney 10K
-  pushStep(8, 1, 'Wk 8 · Day 1 — Pre-Race Walk / Shakeout (15m)', [
-    runSlot('tread-free', 'Free Run / Walk (15m)', 15, 'Easy 15m leg flush / walk before Disney 10K.'),
+  pushStep(8, 1, 'Wk 8 · Day 1 — Travel / Expo (Optional 15m Walk)', [
+    runSlot('tread-free', 'Free Run / Walk (15m)', 15, 'Skip if flying/doing Expo · compression socks, electrolytes, low-fiber high-carb dinner by 6 PM.'),
   ]);
   pushStep(8, 2, 'Wk 8 · Day 2 — Disney 10K Race Day (6.2 mi)', [
-    runSlot('tread-disney-10k', 'Disney 10K Race (4:1)', 74, 'Race day 6.2 mi · Switch Source Pill to Outdoor GPS (3:1 or 4:1 per feel).'),
+    runSlot('tread-disney-10k', 'Disney 10K Race (3:1)', 100, 'Race day 6.2 mi · Switch to Outdoor GPS · 100m buffer, 3:1 default (2:1/3:1/4:1 live toggle), 0s WU.'),
   ]);
 
   return steps;

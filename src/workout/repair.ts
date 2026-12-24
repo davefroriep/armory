@@ -1,4 +1,6 @@
 import { acsmTreadmillKcalPerMin } from '../ble/telemetry';
+import { allMeta, getMeta, getSamples, putMeta, replaceSamples } from '../store/db';
+import { getSettings } from '../store/settings';
 import type { Sample } from '../types';
 
 export interface CardioSmoothRange {
@@ -15,6 +17,10 @@ export interface CardioSmoothRange {
 export interface CardioRepairSpec {
   workoutId: string;
   smoothRanges: CardioSmoothRange[];
+  /** Optional replacement Intervals.icu activity ID after re-uploading a repaired TCX. */
+  activityId?: string;
+  /** Optional `[from, to]` substring replacement applied to `meta.notes`. */
+  notesReplace?: [string, string];
 }
 
 /**
@@ -96,4 +102,75 @@ export function smoothCardioSamples(
   }
 
   return out;
+}
+
+/** Prescribed Galloway 2:1 (30m) speed & incline ranges for the 2026-12-24 run affected by SmartTread v1.4 Hall deadlock. */
+export const DEC_24_GALLOWAY_RANGES: readonly CardioSmoothRange[] = [
+  { t0: 0, t1: 119, mph: 3.0, inclinePct: 1.0 },
+  { t0: 120, t1: 239, mph: 5.5, inclinePct: 1.0 },
+  { t0: 240, t1: 299, mph: 3.3, inclinePct: 1.0 },
+  { t0: 300, t1: 419, mph: 5.5, inclinePct: 1.0 },
+  { t0: 420, t1: 479, mph: 3.3, inclinePct: 1.0 },
+  { t0: 480, t1: 599, mph: 5.5, inclinePct: 1.0 },
+  { t0: 600, t1: 659, mph: 3.3, inclinePct: 1.0 },
+  { t0: 660, t1: 779, mph: 5.5, inclinePct: 1.0 },
+  { t0: 780, t1: 839, mph: 3.3, inclinePct: 1.0 },
+  { t0: 840, t1: 959, mph: 5.5, inclinePct: 1.0 },
+  { t0: 960, t1: 1019, mph: 3.3, inclinePct: 1.0 },
+  { t0: 1020, t1: 1139, mph: 5.5, inclinePct: 1.0 },
+  { t0: 1140, t1: 1199, mph: 3.3, inclinePct: 1.0 },
+  { t0: 1200, t1: 1319, mph: 5.5, inclinePct: 1.0 },
+  { t0: 1320, t1: 1379, mph: 3.3, inclinePct: 1.0 },
+  { t0: 1380, t1: 1499, mph: 5.5, inclinePct: 1.0 },
+  { t0: 1500, t1: 1559, mph: 3.3, inclinePct: 1.0 },
+  { t0: 1560, t1: 1679, mph: 5.5, inclinePct: 1.0 },
+  { t0: 1680, t1: 1739, mph: 3.3, inclinePct: 1.0 },
+  { t0: 1740, t1: 1859, mph: 2.5, inclinePct: 0.0 },
+];
+
+const DEC_24_MIG_KEY = 'armory.mig.fix_2026_12_24_galloway.v1';
+
+/**
+ * One-time local IndexedDB repair for Dave's 2026-12-24 Galloway 2:1 (30m) (`my1nd6gmxxpm`):
+ * restores prescribed speeds (3.0/5.5/3.3/2.5 mph) and 1.0% grade while preserving 100% of real Polar H10 HR,
+ * re-integrates distance & kcal, updates rep notes (`0.9mph@` -> `5.5mph@`), and links Intervals activity `i227338490`.
+ */
+export async function repairDec24GallowayLocal(): Promise<boolean> {
+  if (typeof localStorage === 'undefined' || typeof indexedDB === 'undefined') return false;
+  if (localStorage.getItem(DEC_24_MIG_KEY)) return false;
+  try {
+    let meta = await getMeta('my1nd6gmxxpm');
+    if (!meta) {
+      const metas = await allMeta();
+      meta = metas.find((m) => {
+        if (m.equipment !== 'treadmill' || m.status !== 'saved' || m.programId !== 'tread-galloway-2-1-30') return false;
+        const d = new Date(m.startEpochMs);
+        const ymd = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        return ymd === '2026-12-24' && (m.distanceM ?? 0) < 1500;
+      });
+    }
+    if (!meta) {
+      localStorage.setItem(DEC_24_MIG_KEY, 'not_found');
+      return false;
+    }
+    const samples = await getSamples(meta.id);
+    if (!samples.length) {
+      localStorage.setItem(DEC_24_MIG_KEY, 'empty');
+      return false;
+    }
+    const wt = getSettings().weightKg ?? 88.5;
+    const repaired = smoothCardioSamples(samples, DEC_24_GALLOWAY_RANGES, wt);
+    await replaceSamples(meta.id, repaired);
+    const nextMeta = { ...meta };
+    nextMeta.distanceM = Math.round(repaired[repaired.length - 1].dist);
+    nextMeta.activityId = 'i227338490';
+    if (nextMeta.notes && nextMeta.notes.includes('0.9mph@')) {
+      nextMeta.notes = nextMeta.notes.split('0.9mph@').join('5.5mph@');
+    }
+    await putMeta(nextMeta, true);
+    localStorage.setItem(DEC_24_MIG_KEY, '1');
+    return true;
+  } catch {
+    return false;
+  }
 }

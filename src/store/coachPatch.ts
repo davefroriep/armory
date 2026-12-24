@@ -161,6 +161,11 @@ const defaultDeps: CoachPatchDeps = {
     if (nextMeta.distanceM != null || nextMeta.equipment === 'treadmill') {
       nextMeta.distanceM = Math.round(repaired[repaired.length - 1].dist);
     }
+    if (spec.activityId) nextMeta.activityId = spec.activityId;
+    if (spec.notesReplace && nextMeta.notes) {
+      const [from, to] = spec.notesReplace;
+      if (from) nextMeta.notes = nextMeta.notes.split(from).join(to);
+    }
     await putMeta(nextMeta, true);
   },
 };

@@ -458,3 +458,137 @@ export function freestyleOppositeSegment(st: FreestyleTreadState): Segment {
     incline: nextIsRun ? st.runIncline : st.restIncline,
   };
 }
+
+export type GallowayRatio = '2:1' | '3:1' | '4:1';
+
+export const GALLOWAY_RATIOS: readonly { id: GallowayRatio; jogSec: number; walkSec: number }[] = [
+  { id: '2:1', jogSec: 120, walkSec: 60 },
+  { id: '3:1', jogSec: 180, walkSec: 60 },
+  { id: '4:1', jogSec: 240, walkSec: 60 },
+];
+
+export function isGallowayProgram(p: { id: string; equipment?: string }): boolean {
+  return p.equipment === 'treadmill' && (p.id.startsWith('tread-galloway-') || p.id === 'tread-disney-10k');
+}
+
+export function detectGallowayRatio(segments: readonly Segment[], activeIndex = 0): GallowayRatio | null {
+  if (!segments.length) return null;
+  const idx = Math.max(0, Math.min(segments.length - 1, activeIndex));
+  const workSeg = segments.slice(idx).find((g) => g.kind === 'work') ?? segments.find((g) => g.kind === 'work');
+  if (!workSeg) return null;
+  if (workSeg.seconds >= 105 && workSeg.seconds <= 150) return '2:1';
+  if (workSeg.seconds >= 151 && workSeg.seconds <= 210) return '3:1';
+  if (workSeg.seconds >= 211 && workSeg.seconds <= 270) return '4:1';
+  return null;
+}
+
+function renumberGallowayTags(segs: Segment[]): Segment[] {
+  const totalWork = segs.filter((g) => g.kind === 'work').length;
+  let rep = 0;
+  return segs.map((g) => {
+    if (g.kind === 'work') {
+      rep++;
+      return { ...g, tag: `REP ${rep}/${totalWork}` };
+    }
+    if (g.kind === 'rest') {
+      return { ...g, tag: `REP ${Math.max(1, rep)}/${totalWork}` };
+    }
+    return g;
+  });
+}
+
+/**
+ * Live Galloway ratio switcher (`2:1`, `3:1`, `4:1`): freezes past blocks (`i < idx`),
+ * smoothly adjusts the active jog/walk block without snapping backward (`>= intoSec + 5`),
+ * and rebuilds remaining jog/walk pairs to preserve the remaining workout/race duration
+ * while carrying forward any live speed or incline adjustments.
+ */
+export function switchGallowayRatio(
+  segments: readonly Segment[],
+  activeIndex: number,
+  intoSec: number,
+  ready: boolean,
+  ratio: GallowayRatio,
+): { segments: Segment[]; ratio: GallowayRatio; changed: boolean } {
+  const spec = GALLOWAY_RATIOS.find((r) => r.id === ratio);
+  if (!spec || !segments.length) return { segments: [...segments], ratio, changed: false };
+  const idx = ready ? 0 : Math.max(0, Math.min(segments.length - 1, activeIndex));
+  const cur = segments[idx];
+  if (!cur || (!ready && cur.kind === 'cooldown')) {
+    return { segments: [...segments], ratio, changed: false };
+  }
+
+  const workRef = segments.slice(idx).find((g) => g.kind === 'work') ?? segments.find((g) => g.kind === 'work');
+  const restRef = segments.slice(idx).find((g) => g.kind === 'rest') ?? segments.find((g) => g.kind === 'rest');
+  if (!workRef) return { segments: [...segments], ratio, changed: false };
+
+  const jogLabel = workRef.label || 'JOG';
+  const walkLabel = restRef?.label || 'WALK';
+  const jogMph = workRef.mph ?? 5.5;
+  const jogInc = workRef.incline ?? 1.0;
+  const walkMph = restRef?.mph ?? 3.3;
+  const walkInc = restRef?.incline ?? jogInc;
+
+  // Separate trailing cooldown(s) so they stay preserved at the end
+  let cdStart = segments.length;
+  while (cdStart > 0 && segments[cdStart - 1].kind === 'cooldown') cdStart--;
+  const cooldowns = segments.slice(cdStart).map((g) => ({ ...g }));
+
+  let prefix: Segment[];
+  let splitIdx: number;
+  let needWalkAfterActiveWork = false;
+
+  if (ready) {
+    splitIdx = 0;
+    while (splitIdx < cdStart && segments[splitIdx].kind === 'warmup') splitIdx++;
+    prefix = segments.slice(0, splitIdx).map((g) => ({ ...g }));
+  } else if (cur.kind === 'warmup') {
+    splitIdx = idx + 1;
+    while (splitIdx < cdStart && segments[splitIdx].kind === 'warmup') splitIdx++;
+    prefix = segments.slice(0, splitIdx).map((g) => ({ ...g }));
+  } else if (cur.kind === 'work') {
+    const nextWorkSec = Math.max(spec.jogSec, Math.ceil(intoSec) + 5);
+    prefix = [
+      ...segments.slice(0, idx).map((g) => ({ ...g })),
+      { ...cur, seconds: nextWorkSec },
+    ];
+    splitIdx = idx + 1;
+    needWalkAfterActiveWork = splitIdx < cdStart;
+  } else {
+    // cur.kind === 'rest'
+    const nextWalkSec = Math.max(spec.walkSec, Math.ceil(intoSec) + 5);
+    prefix = [
+      ...segments.slice(0, idx).map((g) => ({ ...g })),
+      { ...cur, seconds: nextWalkSec },
+    ];
+    splitIdx = idx + 1;
+  }
+
+  const remainingOld = segments.slice(splitIdx, cdStart);
+  const remBudgetSec = remainingOld.reduce((a, g) => a + g.seconds, 0);
+  const rebuilt: Segment[] = [];
+  const pairDur = spec.jogSec + spec.walkSec;
+
+  if (needWalkAfterActiveWork) {
+    rebuilt.push({ kind: 'rest', label: walkLabel, seconds: spec.walkSec, rpm: null, mph: walkMph, incline: walkInc });
+    const afterWalkSec = Math.max(0, remBudgetSec - spec.walkSec);
+    if (afterWalkSec >= Math.min(spec.jogSec, 90)) {
+      const pairs = Math.max(1, Math.round(afterWalkSec / pairDur));
+      for (let i = 0; i < pairs; i++) {
+        rebuilt.push({ kind: 'work', label: jogLabel, seconds: spec.jogSec, rpm: null, mph: jogMph, incline: jogInc });
+        rebuilt.push({ kind: 'rest', label: walkLabel, seconds: spec.walkSec, rpm: null, mph: walkMph, incline: walkInc });
+      }
+    }
+  } else if (remBudgetSec > 0) {
+    const pairs = Math.max(1, Math.round(remBudgetSec / pairDur));
+    for (let i = 0; i < pairs; i++) {
+      rebuilt.push({ kind: 'work', label: jogLabel, seconds: spec.jogSec, rpm: null, mph: jogMph, incline: jogInc });
+      rebuilt.push({ kind: 'rest', label: walkLabel, seconds: spec.walkSec, rpm: null, mph: walkMph, incline: walkInc });
+    }
+  }
+
+  const next = renumberGallowayTags([...prefix, ...rebuilt, ...cooldowns]);
+  const changed = next.length !== segments.length
+    || next.some((g, i) => g.seconds !== segments[i].seconds || g.kind !== segments[i].kind);
+  return { segments: next, ratio, changed };
+}

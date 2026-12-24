@@ -543,10 +543,14 @@ public class WorkoutForegroundService extends Service {
                         NativeBleBridge.releaseSpinErg(handler, cardioSpinDeviceId);
                     }
                 }
+                boolean isEaseDown = "rest".equals(cur.kind) || "float".equals(cur.kind) || "cooldown".equals(cur.kind);
                 if (cardioSound) {
-                    WorkoutChime.playNamedCached(this, "chime", cardioVolume);
+                    WorkoutChime.playNamedCached(this, isEaseDown ? "chime_down" : "chime", cardioVolume);
                 }
-                WorkoutChime.vibratePattern(this, new long[] {0L, 200L, 80L, 200L});
+                WorkoutChime.vibratePattern(
+                        this,
+                        isEaseDown ? new long[] {0L, 120L, 70L, 120L} : new long[] {0L, 220L, 80L, 220L}
+                );
                 notifySafe(buildCardioNotification(cur, next, remMs, false, false, true));
                 updateOverlay();
                 WorkoutServicePlugin.emitCardioSync("transition", cur.index, cur.watts, true);
