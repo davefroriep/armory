@@ -21355,6 +21355,26 @@ console.log('CUBE_OK');
             r_spin2 = svc._ensure_denon_workout_preset_sync("cardio:spin:Z2", "tv_movie")
             self.assertTrue(r_spin2.get("ok"))
             self.assertEqual(len(applied), 2)
+
+            # Concurrency regression: 8 rapid 1 Hz wallboard ticks must NOT stampede Denon
+            svc._clear_denon_workout_audio_key()
+            applied.clear()
+            gate = threading.Event()
+            orig_apply = svc.house_audio.denon.apply_audio_preset
+            def slow_apply(pid, blast_guard=True):
+                gate.wait(timeout=1.0)
+                return orig_apply(pid, blast_guard=blast_guard)
+            svc.house_audio.denon.apply_audio_preset = slow_apply
+            for _ in range(8):
+                svc._ensure_denon_workout_preset_async("cardio:treadmill:Galloway 2:1 (30m)", "treadmill")
+            time.sleep(0.08)
+            gate.set()
+            deadline = time.monotonic() + 2.0
+            while svc._inflight_denon_workout_key is not None and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertEqual(len(applied), 1)
+            self.assertEqual(applied[0], ("treadmill", True))
+            self.assertEqual(svc._last_denon_workout_key, "cardio:treadmill:Galloway 2:1 (30m)")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

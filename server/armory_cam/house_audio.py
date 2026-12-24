@@ -1023,7 +1023,17 @@ class DenonAvrClient:
 
     def get_live_remote_state(self, *, force: bool = False) -> dict[str, Any]:
         """Query live Denon Telnet + HTTP signal metadata for the `/denon` remote control UI."""
-        with self._lock:
+        # If another Denon command (preset switch / voice duck) currently holds the lock,
+        # serve a recent cached state instead of stalling the Room sheet past its 3.5s HTTP timeout.
+        acquired = self._lock.acquire(timeout=1.2)
+        if not acquired:
+            cached = self._live_state_cache
+            if cached is not None and (time.monotonic() - self._live_state_mono) < 60.0:
+                out = copy.deepcopy(cached)
+                out["busy"] = True
+                return out
+            self._lock.acquire()
+        try:
             cfg = self._get_cfg()
             if not cfg.denon_enabled:
                 return {"ok": False, "disabled": True, "error": "Denon AVR disabled"}
@@ -1051,6 +1061,8 @@ class DenonAvrClient:
             self._live_state_cache = copy.deepcopy(out)
             self._live_state_mono = time.monotonic()
             return out
+        finally:
+            self._lock.release()
 
     def apply_audio_preset(
         self,

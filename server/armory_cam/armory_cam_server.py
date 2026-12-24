@@ -4239,6 +4239,7 @@ class ArmoryCamService:
         self.paused: bool = False
         self._session_last_activity_mono: float = 0.0
         self._last_denon_workout_key: str | None = None
+        self._inflight_denon_workout_key: str | None = None
         self.server_armed_clip: dict[str, Any] | None = None
 
         self.ring_segments: dict[str, list[SegmentInfo]] = {}
@@ -6428,66 +6429,94 @@ class ArmoryCamService:
         with self.lock:
             self._last_denon_workout_key = None
 
-    def _ensure_denon_workout_preset_sync(self, workout_key: str, preset_id: str) -> dict[str, Any]:
+    def _ensure_denon_workout_preset_sync(
+        self,
+        workout_key: str,
+        preset_id: str,
+        *,
+        _claimed_inflight: bool = False,
+    ) -> dict[str, Any]:
         """Ensure Denon AVR is in the target workout preset (if powered ON), deduplicated per workout."""
         clean_key = str(workout_key or "").strip()
         target = normalize_denon_preset_id(preset_id)
         if not target:
+            if _claimed_inflight and clean_key:
+                with self.lock:
+                    if self._inflight_denon_workout_key == clean_key:
+                        self._inflight_denon_workout_key = None
             return {"ok": False, "skipped": True, "reason": "unknown_preset"}
         with self.lock:
             if clean_key and self._last_denon_workout_key == clean_key:
+                if _claimed_inflight and self._inflight_denon_workout_key == clean_key:
+                    self._inflight_denon_workout_key = None
                 return {"ok": True, "skipped": True, "reason": "already_applied_for_session"}
+            if not _claimed_inflight and clean_key:
+                if self._inflight_denon_workout_key == clean_key:
+                    return {"ok": True, "skipped": True, "reason": "in_flight_for_session"}
+                self._inflight_denon_workout_key = clean_key
         try:
-            st = self.house_audio.denon.get_live_remote_state(force=True)
-        except Exception as exc:
-            self.log.debug("Workout start Denon check skipped (%s): %s", clean_key, exc)
-            return {"ok": False, "skipped": True, "reason": "probe_error", "error": str(exc)}
-        if not isinstance(st, dict) or not st.get("ok"):
-            return {"ok": False, "skipped": True, "reason": "denon_unavailable"}
-        power = str(st.get("power") or "").strip().upper()
-        if power != "ON":
-            with self.lock:
-                if clean_key:
-                    self._last_denon_workout_key = clean_key
-            return {"ok": True, "skipped": True, "reason": "denon_standby"}
-        active_preset = str(st.get("activePreset") or detect_denon_active_preset(st)).strip().lower()
-        nm = st.get("nightMode")
-        night_on = bool(isinstance(nm, dict) and nm.get("enabled"))
-        if active_preset == target and not night_on:
-            with self.lock:
-                if clean_key:
-                    self._last_denon_workout_key = clean_key
-            return {"ok": True, "skipped": True, "reason": f"already_{target}"}
-        res = self.house_audio.denon.apply_audio_preset(target, blast_guard=True)
-        if res.get("ok"):
-            with self.lock:
-                if clean_key:
-                    self._last_denon_workout_key = clean_key
-            self.log.info(
-                "Workout start (%s) -> Denon preset %s (was %s%s)%s",
-                clean_key or "?",
-                target,
-                active_preset or "?",
-                " + Night" if night_on else "",
-                " [blast-guarded]" if res.get("blastGuarded") else "",
-            )
-        else:
-            self.log.warning(
-                "Workout start (%s) -> Denon preset %s failed: %s",
-                clean_key or "?",
-                target,
-                res.get("error"),
-            )
-        return res
+            try:
+                st = self.house_audio.denon.get_live_remote_state(force=True)
+            except Exception as exc:
+                self.log.debug("Workout start Denon check skipped (%s): %s", clean_key, exc)
+                return {"ok": False, "skipped": True, "reason": "probe_error", "error": str(exc)}
+            if not isinstance(st, dict) or not st.get("ok"):
+                return {"ok": False, "skipped": True, "reason": "denon_unavailable"}
+            power = str(st.get("power") or "").strip().upper()
+            if power != "ON":
+                with self.lock:
+                    if clean_key:
+                        self._last_denon_workout_key = clean_key
+                return {"ok": True, "skipped": True, "reason": "denon_standby"}
+            active_preset = str(st.get("activePreset") or detect_denon_active_preset(st)).strip().lower()
+            nm = st.get("nightMode")
+            night_on = bool(isinstance(nm, dict) and nm.get("enabled"))
+            if active_preset == target and not night_on:
+                with self.lock:
+                    if clean_key:
+                        self._last_denon_workout_key = clean_key
+                return {"ok": True, "skipped": True, "reason": f"already_{target}"}
+            res = self.house_audio.denon.apply_audio_preset(target, blast_guard=True)
+            if res.get("ok"):
+                with self.lock:
+                    if clean_key:
+                        self._last_denon_workout_key = clean_key
+                self.log.info(
+                    "Workout start (%s) -> Denon preset %s (was %s%s)%s",
+                    clean_key or "?",
+                    target,
+                    active_preset or "?",
+                    " + Night" if night_on else "",
+                    " [blast-guarded]" if res.get("blastGuarded") else "",
+                )
+            else:
+                self.log.warning(
+                    "Workout start (%s) -> Denon preset %s failed: %s",
+                    clean_key or "?",
+                    target,
+                    res.get("error"),
+                )
+            return res
+        finally:
+            if clean_key:
+                with self.lock:
+                    if self._inflight_denon_workout_key == clean_key:
+                        self._inflight_denon_workout_key = None
 
     def _ensure_denon_workout_preset_async(self, workout_key: str, preset_id: str) -> None:
         clean_key = str(workout_key or "").strip()
         with self.lock:
-            if clean_key and self._last_denon_workout_key == clean_key:
+            if clean_key and (
+                self._last_denon_workout_key == clean_key
+                or self._inflight_denon_workout_key == clean_key
+            ):
                 return
+            if clean_key:
+                self._inflight_denon_workout_key = clean_key
         threading.Thread(
             target=self._ensure_denon_workout_preset_sync,
             args=(clean_key, preset_id),
+            kwargs={"_claimed_inflight": True},
             name="armory-denon-workout",
             daemon=True,
         ).start()
