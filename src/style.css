@@ -653,8 +653,11 @@ a.cal-empty { color: var(--blue); }
 .modal { position: fixed; inset: 0; z-index: 50; background: rgba(0, 0, 0, .78); display: flex; align-items: flex-end; justify-content: center; touch-action: manipulation; }
 body:has(> .modal:not([hidden])) #app { pointer-events: none; }
 .sheet { width: 100%; max-width: 560px; background: #12161b; border-radius: 26px 26px 0 0; padding: 26px 20px calc(24px + var(--sab)); display: flex; flex-direction: column; gap: 12px; text-align: center; }
-.sheet h2 { font-size: 1.5rem; }
-.sheet p { color: var(--mut); margin-bottom: 6px; }
+.sheet h2 { font-size: 1.5rem; font-variant-numeric: tabular-nums; }
+.sheet p { color: var(--mut); margin-bottom: 6px; font-variant-numeric: tabular-nums; }
+.btn.alt { background: rgba(30, 155, 255, .14); color: #7cc4ff; box-shadow: inset 0 0 0 1.5px rgba(30, 155, 255, .42); }
+.btn.alt:active { background: rgba(30, 155, 255, .24); }
+.pause-sep { height: 1px; background: var(--line); margin: 4px 0; }
 .lsheet { text-align: left; max-height: 92dvh; overflow-y: auto; gap: 10px; align-items: stretch; }
 .lsheet.full { height: 92dvh; }
 .lsheet .btn { width: 100%; }

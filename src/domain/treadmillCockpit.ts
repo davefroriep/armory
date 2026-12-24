@@ -592,3 +592,114 @@ export function switchGallowayRatio(
     || next.some((g, i) => g.seconds !== segments[i].seconds || g.kind !== segments[i].kind);
   return { segments: next, ratio, changed };
 }
+
+/**
+ * Restarts the active work/jog block cleanly from pause by extending its duration to
+ * `Math.round(intoSec) + nominalDurSec` so remaining time resets to a full fresh block
+ * without shifting rep indices, triggering false chimes, or inflating rep counts.
+ */
+export function restartPlannedActiveBlock(
+  segments: readonly Segment[],
+  activeIndex: number,
+  intoSec: number,
+  nominalDurSec: number,
+): { segments: Segment[]; changed: boolean } {
+  const idx = Math.max(0, Math.min(segments.length - 1, activeIndex));
+  const cur = segments[idx];
+  if (!cur || nominalDurSec < 15) return { segments: [...segments], changed: false };
+  const targetSec = Math.min(TREAD_PLANNED_TIME_MAX, Math.max(nominalDurSec, Math.round(intoSec) + Math.round(nominalDurSec)));
+  if (targetSec === cur.seconds) return { segments: [...segments], changed: false };
+  const out = segments.map((g, i) => (i === idx ? { ...g, seconds: targetSec } : g));
+  return { segments: out, changed: true };
+}
+
+export interface PauseModalPlan {
+  primaryLabel: string;
+  altAction: 'restart_work' | 'skip_to_next' | 'freestyle_run' | null;
+  altLabel: string;
+  blockSummary: string;
+  nominalWorkSec: number;
+}
+
+/**
+ * Pure presentation & action planner for the cardio Pause modal across Treadmill, AirBike, and Spin.
+ */
+export function computePauseModalPlan(args: {
+  isFreeTread: boolean;
+  freestyleMode?: FreestyleMode;
+  freestyleRestRemSec?: number | null;
+  seg: Segment | null;
+  nextSeg: Segment | null;
+  intoSec: number;
+  remainingSec: number;
+  nominalSegSec: number;
+  isGalloway: boolean;
+  segments: readonly Segment[];
+  activeIndex: number;
+}): PauseModalPlan {
+  const fmt = (sec: number): string => {
+    const s = Math.max(0, Math.ceil(sec));
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  };
+  if (args.isFreeTread) {
+    if (args.freestyleMode === 'rest') {
+      const rem = args.freestyleRestRemSec;
+      return {
+        primaryLabel: rem != null ? `Resume REST (${fmt(rem)} left)` : 'Resume REST',
+        altAction: 'freestyle_run',
+        altLabel: 'Start RUN now',
+        blockSummary: rem != null ? `REST · ${fmt(rem)} left` : 'REST · Open',
+        nominalWorkSec: 0,
+      };
+    }
+    return {
+      primaryLabel: 'Resume RUN',
+      altAction: null,
+      altLabel: '',
+      blockSummary: 'RUN · Open',
+      nominalWorkSec: 0,
+    };
+  }
+  const { seg, nextSeg, intoSec, remainingSec } = args;
+  if (!seg) {
+    return { primaryLabel: 'Resume', altAction: null, altLabel: '', blockSummary: '', nominalWorkSec: 0 };
+  }
+  const remTxt = fmt(remainingSec);
+  const tagPart = seg.tag ? ` ${seg.tag}` : '';
+  const blockSummary = `${seg.label}${tagPart} · ${remTxt} left`;
+
+  if (seg.kind === 'work' || seg.kind === 'steady') {
+    let nominal = args.nominalSegSec;
+    if (args.isGalloway) {
+      const ratio = detectGallowayRatio(args.segments, args.activeIndex);
+      const spec = GALLOWAY_RATIOS.find((r) => r.id === ratio);
+      if (spec) nominal = spec.jogSec;
+    }
+    const canRestart = seg.kind === 'work' && intoSec >= 10 && nominal >= 30;
+    return {
+      primaryLabel: `Resume ${seg.label} (${remTxt} left)`,
+      altAction: canRestart ? 'restart_work' : null,
+      altLabel: canRestart ? `Restart ${seg.label} (${fmt(nominal)})` : '',
+      blockSummary,
+      nominalWorkSec: nominal,
+    };
+  }
+
+  if ((seg.kind === 'rest' || seg.kind === 'float' || seg.kind === 'warmup') && nextSeg) {
+    return {
+      primaryLabel: `Resume ${seg.label} (${remTxt} left)`,
+      altAction: 'skip_to_next',
+      altLabel: `Start ${nextSeg.label} now (${fmt(nextSeg.seconds)})`,
+      blockSummary,
+      nominalWorkSec: nextSeg.seconds,
+    };
+  }
+
+  return {
+    primaryLabel: `Resume (${remTxt} left)`,
+    altAction: null,
+    altLabel: '',
+    blockSummary,
+    nominalWorkSec: 0,
+  };
+}

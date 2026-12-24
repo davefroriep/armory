@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ALERT_SPECS, synthesizeBellPcm } from '../src/audio/audio';
+import { TrackAccumulator } from '../src/domain/gps';
 import { PHASE1_DISNEY_10K_PLAN } from '../src/domain/plan';
 import { applyProgramTarget, programById, totalSeconds } from '../src/domain/programs';
 import {
@@ -11,6 +12,7 @@ import {
   adjustPlannedTreadIncline,
   adjustPlannedTreadSpeed,
   checkFreestyleTick,
+  computePauseModalPlan,
   createFreestyleState,
   detectGallowayRatio,
   freestyleActiveIncline,
@@ -19,6 +21,7 @@ import {
   freestyleToSegments,
   isGallowayProgram,
   resolveFreestyleManualPace,
+  restartPlannedActiveBlock,
   sanitizeFreestyleTreadPrefs,
   switchGallowayRatio,
   toggleFreestyleMode,
@@ -290,5 +293,91 @@ describe('Disney 10K race mode, Galloway 2:1/3:1/4:1 toggle, Option C taper & De
     const miles = fixed[fixed.length - 1].dist / 1609.344;
     expect(miles).toBeGreaterThan(2.2);
     expect(miles).toBeLessThan(2.3);
+  });
+});
+
+describe('Hardened Pause environment & GPS re-anchor on resume', () => {
+  it('plans Resume vs Restart JOG / Start JOG now cleanly by block position', () => {
+    const race = programById('tread-disney-10k')!;
+    // Early in JOG (<10s in): no redundant Restart button
+    const early = computePauseModalPlan({
+      isFreeTread: false,
+      seg: race.segments[0],
+      nextSeg: race.segments[1],
+      intoSec: 5,
+      remainingSec: 175,
+      nominalSegSec: 180,
+      isGalloway: true,
+      segments: race.segments,
+      activeIndex: 0,
+    });
+    expect(early.primaryLabel).toBe('Resume JOG (2:55 left)');
+    expect(early.altAction).toBeNull();
+
+    // Mid-JOG (160s in, 20s left): offers Restart JOG (3:00)
+    const midJog = computePauseModalPlan({
+      isFreeTread: false,
+      seg: race.segments[0],
+      nextSeg: race.segments[1],
+      intoSec: 160,
+      remainingSec: 20,
+      nominalSegSec: 180,
+      isGalloway: true,
+      segments: race.segments,
+      activeIndex: 0,
+    });
+    expect(midJog.primaryLabel).toBe('Resume JOG (0:20 left)');
+    expect(midJog.altAction).toBe('restart_work');
+    expect(midJog.altLabel).toBe('Restart JOG (3:00)');
+
+    // Mid-WALK (15s in, 45s left): offers Start JOG now (3:00)
+    const midWalk = computePauseModalPlan({
+      isFreeTread: false,
+      seg: race.segments[1],
+      nextSeg: race.segments[2],
+      intoSec: 15,
+      remainingSec: 45,
+      nominalSegSec: 60,
+      isGalloway: true,
+      segments: race.segments,
+      activeIndex: 1,
+    });
+    expect(midWalk.primaryLabel).toBe('Resume WALK (0:45 left)');
+    expect(midWalk.altAction).toBe('skip_to_next');
+    expect(midWalk.altLabel).toBe('Start JOG now (3:00)');
+  });
+
+  it('restarts active jog block to full nominal duration without inflating reps or doubling on repeat', () => {
+    const race = programById('tread-disney-10k')!;
+    const r1 = restartPlannedActiveBlock(race.segments, 0, 160, 180);
+    expect(r1.changed).toBe(true);
+    expect(r1.segments.length).toBe(race.segments.length);
+    // Remaining at into=160 is 340 - 160 = 180s (exact 3:00!)
+    expect(r1.segments[0].seconds).toBe(340);
+
+    // Pausing again 20s later (into=180) and restarting again yields 180 + 180 = 360 (still 3:00 left, not 6:00!)
+    const r2 = restartPlannedActiveBlock(r1.segments, 0, 180, 180);
+    expect(r2.segments[0].seconds).toBe(360);
+  });
+
+  it('re-anchors TrackAccumulator cleanly on resume after an indoor restroom GPS drop', () => {
+    const tr = new TrackAccumulator();
+    tr.setActive(true);
+    tr.ingest({ lat: 28.3747, lon: -81.5494, alt: 30, acc: 5, ms: 1000, spdMs: 2.4 });
+    tr.ingest({ lat: 28.3748, lon: -81.5494, alt: 30, acc: 5, ms: 5000, spdMs: 2.4 });
+    const distBeforePause = tr.distM;
+    expect(distBeforePause).toBeGreaterThan(8);
+
+    // Pause during restroom stop (no valid GPS inside; user walks 40m away while paused)
+    tr.setActive(false);
+    // Resume outside 40m away -> first post-resume fix MUST re-anchor instead of adding a 40m teleport jump!
+    tr.setActive(true);
+    expect(tr.speedMs).toBe(0);
+    tr.ingest({ lat: 28.3752, lon: -81.5494, alt: 30, acc: 5, ms: 125_000, spdMs: 2.0 });
+    expect(tr.distM).toBeCloseTo(distBeforePause, 3);
+    // Next real running step adds normal distance cleanly
+    tr.ingest({ lat: 28.3753, lon: -81.5494, alt: 30, acc: 5, ms: 129_000, spdMs: 2.4 });
+    expect(tr.distM).toBeGreaterThan(distBeforePause + 8);
+    expect(tr.distM).toBeLessThan(distBeforePause + 18);
   });
 });

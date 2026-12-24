@@ -35,8 +35,8 @@ export class GpsTracker {
     this.onStatus?.(s);
   }
 
-  /** Count distance only while the workout is actually running. */
-  setActive(on: boolean): void { this.track.active = on; }
+  /** Count distance only while the workout is actually running (re-anchors cleanly on resume). */
+  setActive(on: boolean): void { this.track.setActive(on); }
   seed(distM: number): void { this.track.seed(distM); }
 
   /** Requests permission (once) and starts watching. Resolves with the resulting status. */

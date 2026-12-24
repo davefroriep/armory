@@ -24,10 +24,10 @@ import {
   GALLOWAY_RATIOS, TREAD_INCLINE_STEP, TREAD_PLANNED_TIME_MIN, TREAD_REST_TIME_MIN, TREAD_SPEED_STEP, TREAD_TIME_STEP,
   adjustFreestyleIncline, adjustFreestyleRestTime, adjustFreestyleSpeed,
   adjustPlannedTreadDuration, adjustPlannedTreadIncline, adjustPlannedTreadSpeed,
-  checkFreestyleTick, createFreestyleState, detectGallowayRatio, freestyleActiveIncline, freestyleActiveMph,
+  checkFreestyleTick, computePauseModalPlan, createFreestyleState, detectGallowayRatio, freestyleActiveIncline, freestyleActiveMph,
   freestyleCurrentSegment, freestyleOppositeSegment, freestylePrefsFromState, freestyleToSegments,
-  isGallowayProgram, resolveFreestyleManualPace, switchGallowayRatio, toggleFreestyleMode, toggleFreestyleRestOpenEnded,
-  type FreestyleTreadState, type GallowayRatio,
+  isGallowayProgram, resolveFreestyleManualPace, restartPlannedActiveBlock, switchGallowayRatio, toggleFreestyleMode, toggleFreestyleRestOpenEnded,
+  type FreestyleTreadState, type GallowayRatio, type PauseModalPlan,
 } from '../domain/treadmillCockpit';
 import { FTP_LINE_H, profileBar } from '../domain/profile';
 import { WindowAvg } from '../domain/smooth';
@@ -111,6 +111,8 @@ class Hud {
   private lastBgDriveAt = 0;
   private lastIndex = -2;
   private lastBeaconTransitionAt: number | null = null;
+  private pausedAtMs: number | null = null;
+  private pausePlan: PauseModalPlan | null = null;
   private beaconCells: HTMLElement[] = [];
   private ratioBtns: HTMLButtonElement[] = [];
   private nativeHandledIndex = -1;
@@ -563,8 +565,10 @@ class Hud {
       <div class="rt-note" id="sigNote"></div>
     </div>
     <div class="modal" id="pauseModal" hidden>
-      <div class="sheet" role="dialog" aria-modal="true"><h2>Paused</h2><p id="pauseSub"></p>
+      <div class="sheet" role="dialog" aria-modal="true"><h2 id="pauseTitle">Paused</h2><p id="pauseSub"></p>
         <button class="btn primary big" id="resume">Resume</button>
+        <button class="btn alt big" id="resumeAlt" hidden></button>
+        <div class="pause-sep" aria-hidden="true"></div>
         <button class="btn big" id="finish">Finish workout</button>
         <button class="btn danger big" id="discardHud">Discard workout</button></div></div>
     <div class="modal" id="doneModal" hidden>
@@ -576,7 +580,7 @@ class Hud {
     this.el = {} as Record<string, HTMLElement>;
     const baseIds = ['banner', 'ph', 'tag', 'cdLabel', 'cd', 'mHr', 'mW', 'mCad',
       'hr', 'hrSub', 'w', 'wSub', 'cad', 'cadSub', 'sEl', 'sLeft', 'sAvg', 'sCal', 'sX', 'metro', 'metroTxt', 'go', 'pauseModal',
-      'pauseSub', 'doneModal', 'ovText', 'ovRight', 'tl', 'sigNote', 'skip', 'hudWash', 'hudBeacon'];
+      'pauseTitle', 'pauseSub', 'resume', 'resumeAlt', 'doneModal', 'ovText', 'ovRight', 'tl', 'sigNote', 'skip', 'hudWash', 'hudBeacon'];
     for (const id of baseIds) this.el[id] = q(id);
     this.beaconCells = [...this.el.hudBeacon.querySelectorAll<HTMLElement>('i[data-idx]')];
     if (isTreadCockpit) {
@@ -966,7 +970,8 @@ class Hud {
     });
     on('go', () => (this.engine.state === 'ready' ? this.start() : this.pause()));
     on('resume', () => this.resume());
-    on('finish', () => void this.finish());
+    on('resumeAlt', () => this.resumeWithAlt());
+    on('finish', () => void this.confirmFinish());
     on('discardHud', () => void this.discardActive());
     on('doneFinish', () => void this.finish());
     on('doneKeep', () => {
@@ -1083,11 +1088,12 @@ class Hud {
     }
     this.attachRecorderSensors();
     this.engine.hydratePaused(samples.length, meta.releasedGates);
+    this.pausedAtMs = Date.now();
     this.guard.arm();
     this.el.go.textContent = 'PAUSED';
     this.el.go.classList.add('pause');
     this.root.querySelector('#goalCtl')?.setAttribute('hidden', '');
-    this.el.pauseSub.textContent = `${hms(samples.length)} recovered · ready to resume`;
+    this.updatePauseModal(Date.now());
     this.el.pauseModal.hidden = false;
     this.loop();
   }
@@ -1353,9 +1359,43 @@ class Hud {
     this.root.querySelector('#goalCtl')?.setAttribute('hidden', '');
   }
 
+  private updatePauseModal(now: number): void {
+    const elapsed = this.engine.elapsed(now);
+    const pausedSec = this.pausedAtMs != null ? Math.max(0, Math.floor((now - this.pausedAtMs) / 1000)) : 0;
+    this.el.pauseTitle.textContent = pausedSec > 0 ? `Paused · ${mmss(pausedSec)}` : 'Paused';
+
+    const loc = this.engine.locate(now);
+    const freeTick = this.isFreeTread ? checkFreestyleTick(this.freestyle, elapsed) : null;
+    const baseSeg = !this.isFreeTread && loc.index >= 0
+      ? (this.baseProgram.segments[loc.index] ?? this.baseProgram.segments.find((g) => g.kind === loc.seg?.kind) ?? loc.seg)
+      : null;
+    const plan = computePauseModalPlan({
+      isFreeTread: this.isFreeTread,
+      freestyleMode: this.freestyle.mode,
+      freestyleRestRemSec: freeTick?.remainingSec ?? null,
+      seg: this.isFreeTread ? null : loc.seg,
+      nextSeg: this.isFreeTread ? null : loc.next,
+      intoSec: loc.into,
+      remainingSec: loc.remaining,
+      nominalSegSec: baseSeg?.seconds ?? loc.seg?.seconds ?? 0,
+      isGalloway: isGallowayProgram(this.baseProgram),
+      segments: this.p.segments,
+      activeIndex: Math.max(0, loc.index),
+    });
+    this.pausePlan = plan;
+    this.el.pauseSub.textContent = plan.blockSummary
+      ? `${hms(elapsed)} elapsed · ${plan.blockSummary}`
+      : `${hms(elapsed)} elapsed`;
+    this.el.resume.textContent = plan.primaryLabel;
+    this.el.resumeAlt.hidden = !plan.altAction;
+    if (plan.altAction) this.el.resumeAlt.textContent = plan.altLabel;
+  }
+
   private pause(): void {
     if (this.engine.state !== 'running') return;
-    this.engine.pause(Date.now());
+    const now = Date.now();
+    this.engine.pause(now);
+    this.pausedAtMs = now;
     this.lastBeaconTransitionAt = null;
     audio.setMetronome(false, null);
     this.releaseErg();
@@ -1363,17 +1403,25 @@ class Hud {
     this.gps?.setActive(false);
     this.nativeScheduleActive = false;
     void workoutService.clearCardio();
-    this.el.pauseSub.textContent = `${hms(this.engine.elapsed(Date.now()))} elapsed`;
+    if (this.rec && !this.guest) {
+      this.rec.meta.releasedGates = this.engine.exportReleased();
+      if (!this.isFreeTread && this.p.segments.length) this.rec.meta.customSegments = this.p.segments;
+      if (this.isFreeTread) this.rec.meta.freestyleState = this.freestyle;
+      void putMeta(this.rec.meta);
+    }
+    this.updatePauseModal(now);
     this.el.pauseModal.hidden = false;
     this.loop();
     workoutKeepAlive.updateWorkout('cardio', {
       title: `Armory Fit · ${this.p.name}`,
-      text: `PAUSED · ${hms(this.engine.elapsed(Date.now()))}`,
+      text: `PAUSED · ${hms(this.engine.elapsed(now))}`,
     });
   }
 
   private resume(): void {
     this.el.pauseModal.hidden = true;
+    this.pausedAtMs = null;
+    this.pausePlan = null;
     const now = Date.now();
     this.engine.resume(now);
     workoutKeepAlive.startWorkout('cardio', {
@@ -1384,6 +1432,86 @@ class Hud {
     if (src === 'smart') this.treadLan?.start();
     else if (src === 'gps') this.gps?.setActive(true);
     this.syncNativeCardio(true, now);
+    this.loop();
+  }
+
+  private resumeWithAlt(): void {
+    const plan = this.pausePlan;
+    if (!plan?.altAction || this.engine.state !== 'paused') {
+      this.resume();
+      return;
+    }
+    const now = Date.now();
+    if (plan.altAction === 'freestyle_run') {
+      this.el.pauseModal.hidden = true;
+      this.pausedAtMs = null;
+      this.pausePlan = null;
+      this.engine.resume(now);
+      const src = this.runSource();
+      if (src === 'smart') this.treadLan?.start();
+      else if (src === 'gps') this.gps?.setActive(true);
+      workoutKeepAlive.startWorkout('cardio', {
+        title: this.guest ? `Guest · ${this.p.name}` : `Armory Fit · ${this.p.name}`,
+        text: 'Resumed…',
+      });
+      if (this.freestyle.mode === 'rest') this.toggleFreestyle();
+      else {
+        this.syncNativeCardio(true, now);
+        this.loop();
+      }
+      return;
+    }
+    if (plan.altAction === 'restart_work') {
+      const loc = this.engine.locate(now);
+      const res = restartPlannedActiveBlock(this.p.segments, Math.max(0, loc.index), loc.into, plan.nominalWorkSec);
+      if (res.changed) {
+        this.p = { ...this.p, segments: res.segments };
+        this.engine.setProgram(this.p);
+        if (this.rec && !this.guest) {
+          this.rec.meta.customSegments = this.p.segments;
+          void putMeta(this.rec.meta);
+        }
+        this.rebuildTimelineDom();
+      }
+      if (getSettings().haptics) buzz([40]);
+      this.resume();
+      return;
+    }
+    if (plan.altAction === 'skip_to_next') {
+      this.el.pauseModal.hidden = true;
+      this.pausedAtMs = null;
+      this.pausePlan = null;
+      this.engine.resume(now);
+      if (this.engine.skip(now)) {
+        this.lastIndex = this.engine.locate(now).index;
+        this.lastBeaconTransitionAt = now;
+        if (this.rec && !this.guest) {
+          this.rec.meta.releasedGates = this.engine.exportReleased();
+          void putMeta(this.rec.meta);
+        }
+        if (getSettings().haptics) buzz([60]);
+      }
+      workoutKeepAlive.startWorkout('cardio', {
+        title: this.guest ? `Guest · ${this.p.name}` : `Armory Fit · ${this.p.name}`,
+        text: 'Resumed…',
+      });
+      const src = this.runSource();
+      if (src === 'smart') this.treadLan?.start();
+      else if (src === 'gps') this.gps?.setActive(true);
+      this.syncNativeCardio(true, now);
+      this.loop();
+    }
+  }
+
+  private async confirmFinish(): Promise<void> {
+    if (this.finishing) return;
+    const elapsed = this.engine.elapsed(Date.now());
+    const dist = this.rec?.lastDist ?? 0;
+    const sub = this.eq === 'treadmill' && dist > 16
+      ? `${hms(elapsed)} · ${(dist / 1609.344).toFixed(2)} mi recorded. End now and go to summary?`
+      : `${hms(elapsed)} recorded. End now and go to summary?`;
+    if (!(await confirmSheet('Finish workout?', sub, 'Finish'))) return;
+    await this.finish();
   }
 
   private async finish(): Promise<void> {
@@ -2037,8 +2165,12 @@ class Hud {
 
     e.skip.hidden = this.isFreeTread || !(running && seg && (seg.kind === 'rest' || seg.kind === 'warmup'));
     e.skip.textContent = seg?.kind === 'warmup' ? 'SKIP WARM-UP' : 'READY ▶';
-    if (this.engine.state === 'paused') e.go.textContent = 'PAUSED';
-    else if (running) e.go.textContent = 'PAUSE';
+    if (this.engine.state === 'paused') {
+      e.go.textContent = 'PAUSED';
+      if (!this.el.pauseModal.hidden) this.updatePauseModal(Date.now());
+    } else if (running) {
+      e.go.textContent = 'PAUSE';
+    }
 
     if (running || this.engine.state === 'paused') {
       const k = shown?.kind;

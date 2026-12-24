@@ -1,5 +1,16 @@
 [
   {
+    "tag": "v0.250",
+    "date": "2026-12-24",
+    "title": "Rock-solid Pause sheet, 1-tap block restart & GPS re-anchor",
+    "changes": [
+      "Protected Finish workout inside the Pause sheet with a confirmation prompt and visual divider so a stray tap with sweaty fingers can never end a live race or workout by mistake.",
+      "Added live Pause duration and active block context (e.g. Paused · 1:42 · JOG REP 7 · 1:18 left) plus a smart 1-tap option to Restart JOG (3:00) when paused mid-jog or Start JOG now (3:00) when paused during a walk or rest.",
+      "GPS tracking now re-anchors cleanly on Resume across Outdoor Run and Outdoor Ruck so indoor restroom stops never cause a straight-line distance jump or speed spike.",
+      "Pause now flushes your workout timeline and custom segments immediately to storage for bulletproof crash recovery."
+    ]
+  },
+  {
     "tag": "v0.249",
     "date": "2026-12-24",
     "title": "Disney 10K Race Mode, live 2:1/3:1/4:1 toggle, 1 Hz GPS & Option C taper",

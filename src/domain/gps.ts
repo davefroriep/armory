@@ -51,6 +51,18 @@ export class TrackAccumulator {
     this.distM = Math.max(0, distM);
   }
 
+  /**
+   * Toggle active distance recording. Re-anchors cleanly when resuming from pause so
+   * indoor GPS drop-outs (e.g. restroom stops) never cause a straight-line teleport jump.
+   */
+  setActive(on: boolean): void {
+    if (on && !this.active) {
+      this.anchor = null;
+      this.speedMs = 0;
+    }
+    this.active = on;
+  }
+
   ingest(fix: GpsFix): boolean {
     if (!Number.isFinite(fix.lat) || !Number.isFinite(fix.lon)) return false;
     if (!(fix.acc <= MAX_ACCURACY_M)) return false;
