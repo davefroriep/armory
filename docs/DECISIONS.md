@@ -408,6 +408,9 @@
 - ✅ **D128** (2026-12-23) **Armory Fit v0.248: 5+5 top transition light bar, full-screen wash, indoor TCX virtual altitude & mph rep notes** — Added height-locked 14px 5+5 inward-collapsing top LED light bar (#hudBeacon) + z-index:35 full-screen peripheral glow/flash (#hudWash) across Treadmill, Freestyle Run/Rest, AirBike, and Spin (Amber->Red into work, Cyan into rest/walk; 5s countdown, 4s post-transition flash, instant synchronous clear on Pause), plus virtual <AltitudeMeters> on indoor inclined TCX runs and mph-formatted treadmill rep notes.
   - Evidence: 30/30 test files (400/400 tests) pass; 2-pass Playwright dogfood at 360x740 and 393x851 passed with 0 errors and 0px layout shift across idle/cruise/countdown/flash/pause/resume/freestyle/airbike.
   - Files: src/domain/beacon.ts, src/ui/hud.ts, src/style.css, src/domain/tcx.ts, src/domain/reps.ts, tests/domain.test.ts
+- ✅ **D132** (2026-12-24) **SmartTread v1.5 speed step confirmation, Room Denon in-flight guard & thermal incline characterization** — Fixed v1.4 Hall median deadlock on rapid startup/accel/decel using 2-consecutive-pulse step confirmation plus server.enableCORS(true) (OTA-flashed v1.5 live). Fixed :8766 Room timeout by adding _inflight_denon_workout_key before thread spawn + 1.2s lock timeout cached fallback in house_audio.py. Characterized full 29m thermal run: MPU-6500 hot-glued to steel side rail warmed 26.9->43.3C (+16.4C), drifting incline linearly -1.6% to -2.0% (~-0.062 deg/C, R^2=0.887) plus ~-0.35% dynamic JOG vs WALK deck-flex wave and cooling hysteresis.
+  - Evidence: 5/5 speed state-machine sims pass (incl. captured /api/diag stream -> 3.31 mph, 0 dbl); v1.5 live verified (fw_rev=1.5, ACAO=*); 13/13 Denon server tests pass and live :8766 /api/room/state?force=1 returns 200 in 1.1-1.5s.
+  - Files: server/armory_cam/armory_cam_server.py, server/armory_cam/house_audio.py, server/armory_cam/test_armory_cam.py
 
 ## ui
 
