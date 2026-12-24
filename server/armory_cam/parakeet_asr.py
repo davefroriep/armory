@@ -46,9 +46,9 @@ class ParakeetAsr:
                     quantization="int8",
                     providers=["CPUExecutionProvider"],
                 )
-                # Warm up ONNX CPU runtime once
+                # Warm up ONNX CPU runtime at typical command length (3.0 s) so first real command hits ~370 ms
                 _ = mdl.recognize(
-                    1e-4 * np.random.randn(16000).astype(np.float32),
+                    1e-4 * np.random.randn(48_000).astype(np.float32),
                     sample_rate=16_000,
                 )
                 self._mdl = mdl

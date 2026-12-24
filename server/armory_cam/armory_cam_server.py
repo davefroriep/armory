@@ -4175,6 +4175,7 @@ class ArmoryCamService:
             root_dir=self.root,
             house_audio_router=self.house_audio.try_route_voice_pcm,
             local_command_handler=self._handle_local_voice_command,
+            local_command_matcher=self._match_local_voice_command_key,
             on_pcm_chunk=self.room_audio.push_pcm,
             on_aec_ref_chunk=self.room_audio.push_ref_pcm,
             wake_duck_callbacks=self.house_audio.wake_duck_callbacks(),
@@ -15711,6 +15712,50 @@ class ArmoryCamService:
             end_ms=end_ms,
             cameras=cams,
         )
+
+    def _match_local_voice_command_key(self, transcript: str) -> str | None:
+        """Pure read-only (<0.1 ms, zero side-effect) matcher for Stage-1 ASR local-command fast-path."""
+        txt = str(transcript or "").strip()
+        if not txt:
+            return None
+        wake = self.voice.cfg.wake_word
+        workout_active = bool(self.voice.context_active or self.voice.wallboard_active)
+        show_running = bool(self.shows.is_active())
+        show_match = self.shows.match_voice_command(txt, wake_word=wake, workout_active=bool(self.voice.context_active))
+        if show_match:
+            act = str(show_match.get("action") or "fire")
+            if act == "lights" and show_running:
+                return None
+            sid = str(show_match.get("showId") or show_match.get("zone") or "")
+            return f"show:{act}:{sid}:{show_match.get('on', '')}"
+        if show_running:
+            return None
+        ck_tail = " ".join(re.sub(r"[^a-z0-9\s]+", " ", strip_wake_word(txt, wake).lower()).split())
+        if ck_tail in ("cancel", "cancel that", "cancel it") and self.wallboard.has_active_replay():
+            return "wallboard:close_replay"
+        if ck_tail and re.match(
+            r"^(?:please\s+)?(?:launch|open|show|pull\s+up|bring\s+up|start)(?:\s+the)?\s+(?:armory\s+|workout\s+|lift(?:ing)?\s+)?remote(?:\s+(?:control|app|page|screen|ui))?(?:\s+(?:now|please))?$",
+            ck_tail,
+        ):
+            return "remote:launch"
+        if ck_tail and re.match(
+            r"^(?:please\s+)?(?:sleep(?:\s+the)?\s+(?:armory\s+)?(?:clicker|button)|put(?:\s+the)?\s+(?:armory\s+)?(?:clicker|button)\s+to\s+sleep|(?:armory\s+)?(?:clicker|button)\s+(?:to\s+)?sleep|(?:turn|power|shut)\s+off(?:\s+the)?\s+(?:armory\s+)?(?:clicker|button)|(?:turn|power|shut)(?:\s+the)?\s+(?:armory\s+)?(?:clicker|button)\s+(?:off|down))(?:\s+(?:now|please))?$",
+            ck_tail,
+        ):
+            return "clicker:sleep"
+        diag_cmd = parse_diagnostic_voice_command(txt, wake_word=wake)
+        if diag_cmd:
+            return f"diag:{diag_cmd.get('mode', 'quick')}"
+        parsed = parse_display_voice_command(txt, wake_word=wake, workout_active=workout_active)
+        if parsed:
+            return f"display:{parsed.get('target', '')}:{parsed.get('action', '')}"
+        cam_cmd = parse_camera_voice_command(txt, wake_word=wake)
+        if cam_cmd:
+            act = str(cam_cmd.get("action") or "")
+            if act == "commit_done" and self.active_server_armed_clip() is None:
+                return None
+            return f"cam:{act}:{cam_cmd.get('camera') or ''}"
+        return None
 
     def _handle_local_voice_command(self, transcript: str) -> dict[str, Any] | None:
         self.room_audio.mark_activity(hold_sec=60.0)

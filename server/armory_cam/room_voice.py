@@ -604,39 +604,21 @@ def _prioritize_bias_phrases(
     return (specific + generic)[:limit]
 
 
-def build_whisper_prompt(wake_word: str, bias_phrases: Sequence[str] = ()) -> tuple[str, str]:
-    """Build concise Whisper `initial_prompt` + `hotwords` led by wake-word gym commands and current exercises."""
+def build_whisper_prompt(
+    wake_word: str,
+    bias_phrases: Sequence[str] = (),
+    *,
+    workout_active: bool = True,
+    replay_active: bool = False,
+) -> tuple[str, str]:
+    """Build concise Whisper `initial_prompt` + `hotwords` tailored to active workout vs idle room mode."""
     wake = (wake_word or "armory").strip() or "armory"
     wake_cap = format_wake_display(wake)
-    # Always lead `initial_prompt` with natural punctuated wake+command pairs so Whisper biases
-    # strongly toward the wake word over music rather than substituting show names ("Ryder").
-    lead_sentences = (
-        f"{wake_cap}, record this. "
-        f"{wake_cap}, done. "
-        f"{wake_cap}, check. "
-    )
-    core = [
-        "start hold",
-        "rpe",
-        "next exercise",
-        "go to exercise",
-        "add set",
-        "skip rest",
-        "record rack",
-        "clip that",
-        "replay slow",
-        "switch views",
-        "buddy mode",
-        "undo",
-        "undo last set",
-        "uncheck",
-        "clear",
-        "cancel",
-        "nevermind",
-        "back",
-        "go back",
+    room_core = [
         "open the gym",
+        "open gym",
         "close the gym",
+        "close gym",
         "shut down",
         "SmartSpin TV",
         "Fire TV Cube",
@@ -662,6 +644,7 @@ def build_whisper_prompt(wake_word: str, bias_phrases: Sequence[str] = ()) -> tu
         "night mode",
         "normal mode",
         "I just hit a PR",
+        "I just did a PR",
         "hit a PR",
         "new PR",
         "I PR'd",
@@ -673,6 +656,7 @@ def build_whisper_prompt(wake_word: str, bias_phrases: Sequence[str] = ()) -> tu
         "Avenleigh is here",
         "Brynn is here",
         "Jared and Mark",
+        "Jared and Mark are here",
         "stop show",
         "rack lights",
         "smith lights",
@@ -680,6 +664,56 @@ def build_whisper_prompt(wake_word: str, bias_phrases: Sequence[str] = ()) -> tu
         "testing",
         "run diagnostics",
     ]
+    replay_hotwords = ["cancel playback", "stop playback", "close video"] if replay_active else []
+    if not workout_active:
+        lead_sentences = (
+            f"{wake_cap}, open the gym. "
+            f"{wake_cap}, close the gym. "
+            f"{wake_cap}, music mode. "
+        )
+        all_terms = [*room_core, *replay_hotwords]
+        prompt = lead_sentences + ", ".join(all_terms) + "."
+        hotwords = ", ".join([
+            wake_cap,
+            "open the gym", "open gym", "close the gym", "close gym", "shut down",
+            "music mode", "movie mode", "TV mode", "treadmill mode", "night mode", "normal mode",
+            "play music", "pause music", "next song", "next track", "skip song",
+            "volume up", "volume down", "set volume", "mute", "unmute", "Denon",
+            "launch remote", "lights", "PR", "stop show",
+            "Jared and Mark", "Ryder", "Matt", "Jenna", "Avenleigh", "Brynn",
+            *replay_hotwords,
+        ])
+        return prompt, hotwords
+
+    # Always lead `initial_prompt` with natural punctuated wake+command pairs so Whisper biases
+    # strongly toward the wake word over music rather than substituting show names ("Ryder").
+    lead_sentences = (
+        f"{wake_cap}, record this. "
+        f"{wake_cap}, done. "
+        f"{wake_cap}, check. "
+    )
+    workout_core = [
+        "start hold",
+        "rpe",
+        "next exercise",
+        "go to exercise",
+        "add set",
+        "skip rest",
+        "record rack",
+        "clip that",
+        "replay slow",
+        "switch views",
+        "buddy mode",
+        "undo",
+        "undo last set",
+        "uncheck",
+        "clear",
+        "cancel",
+        "nevermind",
+        "back",
+        "go back",
+    ]
+    core = workout_core + room_core
     seen = {x.lower() for x in core}
     seen.add(wake.lower())
     extras = _prioritize_bias_phrases(bias_phrases, seen, 16)
@@ -688,9 +722,10 @@ def build_whisper_prompt(wake_word: str, bias_phrases: Sequence[str] = ()) -> tu
     hotwords = ", ".join([
         wake_cap, "record this", "done", "check", "start hold", "skip rest", "next exercise",
         "go to exercise", "add set", "undo", "uncheck", "clear", "cancel", "nevermind",
-        "back", "rack", "smith", "replay", "cancel playback", "stop playback", "close video", "switch views", "play music",
-        "next song", "next track", "skip song", "volume up", "volume down", "set volume", "mute", "unmute", "Denon", "treadmill mode", "launch remote",
-        "lights", "PR", "open the gym", "close the gym", "shut down",
+        "back", "rack", "smith", "replay", *replay_hotwords, "switch views", "play music",
+        "next song", "next track", "skip song", "volume up", "volume down", "set volume", "mute", "unmute",
+        "Denon", "music mode", "movie mode", "treadmill mode", "night mode", "launch remote",
+        "lights", "PR", "open the gym", "open gym", "close the gym", "close gym", "shut down",
         *extras[:6],
     ])
     return prompt, hotwords
@@ -1870,7 +1905,7 @@ class UtteranceDetector:
                         self._armed_post_speech_frames += 1
                         if self._armed_saw_gap:
                             self._armed_post_speech_after_gap += 1
-                        if self._armed_post_speech_frames >= 8 or (
+                        if self._armed_post_speech_frames >= 4 or (
                             self._armed_saw_gap and self._armed_post_speech_after_gap >= 3
                         ):
                             self._armed_wait_speech = False
@@ -2960,13 +2995,24 @@ class OpenWakeWordSpotter:
             return None
 
 
-def looks_like_workout_app_command(text: str, wake_word: str = "hey armory") -> bool:
+def looks_like_workout_app_command(
+    text: str,
+    wake_word: str = "hey armory",
+    *,
+    replay_active: bool = True,
+) -> bool:
     """Return True only for workout-logging / phone-session commands that actually require the Armory Fit app."""
     tail = strip_wake_word(text, wake_word).strip().lower()
     if not tail:
         return False
-    # Video/buddy commands containing "close" or "guest" still belong to the workout app
-    if re.search(r"\b(?:close\s+video|(?:cancel|stop|end|exit|dismiss|kill)\s+(?:the\s+|this\s+|that\s+)?(?:play\s*back|replay|video|clip)|guest\s+(?:record|recording|rack|smith))\b", tail):
+    # Video/replay dismissal only belongs to the workout app when a workout or replay is actually active;
+    # when idle, a mishear like "close video" for "close gym" must never speak "Start a workout first".
+    if replay_active and re.search(
+        r"\b(?:close\s+video|(?:cancel|stop|end|exit|dismiss|kill)\s+(?:the\s+|this\s+|that\s+)?(?:play\s*back|replay|video|clip))\b",
+        tail,
+    ):
+        return True
+    if re.search(r"\bguest\s+(?:record|recording|rack|smith)\b", tail):
         return True
     # Never alert "App not connected" on room/gym open/close/stop/chatter commands
     if re.search(r"\b(?:open|close|shut\s*down|power\s*(?:on|off|down)|guests?|welcome|lights?)\b", tail):
@@ -3181,6 +3227,12 @@ class _UtterancePriorityQueue:
     def get_nowait(self) -> Any:
         return self.get(block=False)
 
+    def purge_rescue(self) -> int:
+        with self._cond:
+            n = len(self._lo)
+            self._lo.clear()
+            return n
+
     def qsize(self) -> int:
         with self._cond:
             return len(self._hi) + len(self._lo)
@@ -3216,6 +3268,7 @@ class RoomVoiceService:
         root_dir: Path | None = None,
         house_audio_router: Callable[..., dict[str, Any] | None] | None = None,
         local_command_handler: Callable[[str], dict[str, Any] | None] | None = None,
+        local_command_matcher: Callable[[str], str | None] | None = None,
         on_pcm_chunk: Callable[[np.ndarray, int, float], None] | None = None,
         on_aec_ref_chunk: Callable[[np.ndarray, int, float], None] | None = None,
         wake_duck_callbacks: dict[str, Callable[..., Any]] | None = None,
@@ -3251,6 +3304,7 @@ class RoomVoiceService:
         self._allow_hardware_audio = allow_hardware_audio
         self._house_audio_router = house_audio_router
         self._local_command_handler = local_command_handler
+        self._local_command_matcher = local_command_matcher
         self._on_pcm_chunk = on_pcm_chunk
         self._on_aec_ref_chunk = on_aec_ref_chunk
         self._wake_duck_cbs: dict[str, Callable[..., Any]] = dict(wake_duck_callbacks or {})
@@ -3347,6 +3401,7 @@ class RoomVoiceService:
         self._aec_last_active_mono: float = 0.0
         self._pending_oww_score: float | None = None
         self._pending_oww_aec_active: bool = False
+        self._pending_oww_line_in_db: float | None = None
         self._oww_followup_after_lone_wake: bool = False
         self._idle_local_grace_until_ms: int = 0
         self._wake_duck_held = False
@@ -5969,6 +6024,7 @@ class RoomVoiceService:
         oww_score: float | None = None,
         aec_active_at_wake: bool | None = None,
         oww_followup: bool = False,
+        asr_stage: str = "",
     ) -> dict[str, Any]:
         clean = re.sub(r"\s+", " ", transcript or "").strip()
         now_ms = int(time.time() * 1000)
@@ -6435,6 +6491,7 @@ class RoomVoiceService:
                     "localHandled": True,
                     **({"triggeredWake": triggered_wake} if triggered_wake else {}),
                     **({"idleLocalGrace": True} if promoted_idle_local else {}),
+                    **({"asrStage": asr_stage} if asr_stage else {}),
                     "transcript": display_clean,
                     "ackText": ack_txt,
                     "latencyMs": int(latency_ms),
@@ -6444,7 +6501,11 @@ class RoomVoiceService:
             return entry
 
         with self.lock:
-            is_app_cmd = looks_like_workout_app_command(display_clean, wake)
+            is_app_cmd = looks_like_workout_app_command(
+                display_clean,
+                wake,
+                replay_active=bool(self.context_active or self.wallboard_active or replay_running),
+            )
         if from_rescue and not is_app_cmd:
             if promoted_followup:
                 self._release_wake_duck_async()
@@ -6586,6 +6647,8 @@ class RoomVoiceService:
             }
             if oww_score is not None:
                 ev_payload["owwScore"] = round(float(oww_score), 3)
+            if asr_stage:
+                ev_payload["asrStage"] = asr_stage
             self._log_voice_event("utterance", ev_payload)
             return {
                 "id": 0,
@@ -6645,6 +6708,7 @@ class RoomVoiceService:
                 "localHandled": False,
                 "wakeMatched": bool(has_wake),
                 **({"triggeredWake": triggered_wake} if triggered_wake else {}),
+                **({"asrStage": asr_stage} if asr_stage else {}),
                 "transcript": display_clean,
                 "ackText": str(entry.get("ackText") or ""),
                 "latencyMs": int(latency_ms),
@@ -7574,11 +7638,13 @@ class RoomVoiceService:
                         self._pending_oww_aec_active
                         or self._is_tv_audio_active(now_mono=cur_mono, aec_active=aec_active)
                     ),
+                    "lineInDb": self._pending_oww_line_in_db,
                     "followup": bool(self._oww_followup_after_lone_wake),
                     "remoteMic": bool(remote_mic),
                 }
                 self._pending_oww_score = None
                 self._pending_oww_aec_active = False
+                self._pending_oww_line_in_db = None
                 self._oww_followup_after_lone_wake = False
                 self._enqueue_utterance((utterances[0], True, False, 0.0, oww_meta))
                 # Consume armed window on first follow-up utterance so background group chatter
@@ -7731,6 +7797,7 @@ class RoomVoiceService:
             self._rescue_active = False
             self._rescue_chunks.clear()
             self._rescue_post_samples = 0
+            self._utt_queue.purge_rescue()
             self._aec_vad_detector.reset()
             self._didnt_catch_streak = 0
             self._mute_until_mono = 0.0
@@ -7742,6 +7809,14 @@ class RoomVoiceService:
             self._pending_oww_aec_active = bool(
                 self._is_tv_audio_active(now_mono=cur_mono, aec_active=aec_active)
             )
+            try:
+                self._pending_oww_line_in_db = (
+                    float(self._aec.status_dict().get("lineInDb", -99.0) or -99.0)
+                    if self._aec is not None
+                    else -99.0
+                )
+            except Exception:
+                self._pending_oww_line_in_db = -99.0
             self._oww_followup_after_lone_wake = False
             self._idle_local_grace_until_ms = 0
             # Seed an immediately-active utterance with the FULL unbroken 1.2s pre-roll so one-breath
@@ -7752,9 +7827,9 @@ class RoomVoiceService:
             self._detector.begin_armed_utterance(
                 pre_cat,
                 preroll_sec=1.2,
-                max_post_sec=3.8,
-                end_silence_ms=520,
-                initial_silence_ms=1350,
+                max_post_sec=2.8,
+                end_silence_ms=380,
+                initial_silence_ms=1050,
             )
             pool = self._wake_duck_pool
             if pool is not None and not self._stop_event.is_set():
@@ -7773,8 +7848,10 @@ class RoomVoiceService:
 
         # Zero-Miss Silero-VAD Safety Net (active BOTH during Line-In AEC AND in quiet rooms when AEC is idle):
         # Run Silero VAD on RES-cleaned audio (when AEC is active) or raw 16 kHz mic audio (quiet room)
-        # and silently verify any speech burst via GPU Whisper (zero false Denon ducks, catches OWW misses on try #1).
-        if muted:
+        # and silently verify any speech burst via fast GPU Whisper (zero false Denon ducks, catches OWW misses on try #1).
+        # Suppress background tier2_rescue while an active show is playing so show voiceovers never clog the GPU queue.
+        show_playing_now = self._is_show_active()
+        if muted or show_playing_now:
             self._aec_vad_detector.push_samples(lin_16k, muted=True)
             vad_utts: list[np.ndarray] = []
         else:
@@ -7794,7 +7871,7 @@ class RoomVoiceService:
                 self._rescue_active = False
                 self._rescue_chunks.clear()
                 self._rescue_post_samples = 0
-                meta_t2: dict[str, Any] = {}
+                meta_t2: dict[str, Any] = {"queuedMono": cur_mono}
                 if remote_mic:
                     meta_t2["remoteMic"] = True
                 if recent_t2_spike:
@@ -7808,20 +7885,17 @@ class RoomVoiceService:
                                 meta_t2["refSlice"] = ref_sl
                         except Exception:
                             pass
-                if meta_t2:
-                    self._enqueue_utterance((utt, False, True, vad_score, meta_t2))
-                else:
-                    self._enqueue_utterance((utt, False, True, vad_score))
+                self._enqueue_utterance((utt, False, True, vad_score, meta_t2))
 
-        if aec_active or vad_utts or self._aec_vad_detector._in_speech:
-            if aec_active or vad_utts:
+        if aec_active or vad_utts or self._aec_vad_detector._in_speech or show_playing_now:
+            if aec_active or vad_utts or show_playing_now:
                 self._rescue_active = False
                 self._rescue_chunks.clear()
                 self._rescue_post_samples = 0
             return
 
         # Two-Tier Silent Rescue Gate (when Line-In AEC is idle/bypassed): grey-zone hits
-        # (rescueThreshold <= score < wakeThreshold) capture quietly and verify via GPU Whisper.
+        # (rescueThreshold <= score < wakeThreshold) capture quietly and verify via fast GPU Whisper.
         rescue_thr = float(getattr(self.cfg, "rescue_threshold", 0.0) or 0.0)
         if self._rescue_active:
             self._rescue_chunks.append(lin_16k.copy())
@@ -7835,10 +7909,10 @@ class RoomVoiceService:
                 self._rescue_chunks.clear()
                 self._rescue_post_samples = 0
                 self._rescue_peak_score = 0.0
+                gz_meta: dict[str, Any] = {"queuedMono": cur_mono}
                 if remote_mic:
-                    self._enqueue_utterance((cat, False, True, pk_sc, {"remoteMic": True}))
-                else:
-                    self._enqueue_utterance((cat, False, True, pk_sc))
+                    gz_meta["remoteMic"] = True
+                self._enqueue_utterance((cat, False, True, pk_sc, gz_meta))
         elif (
             rescue_thr > 0.0
             and rescue_thr <= score < float(self.cfg.wake_threshold)
@@ -8279,7 +8353,13 @@ class RoomVoiceService:
             phrases = list(self.bias_phrases)
             fn = self._asr_transcribe_fn
             model = model_override if model_override is not None else self._model
-        prompt, hotwords = build_remote_mic_prompt(wake, phrases) if remote_mic else build_whisper_prompt(wake, phrases)
+            workout_active = bool(self.context_active or self.wallboard_active)
+        replay_active = self._is_replay_active()
+        prompt, hotwords = (
+            build_remote_mic_prompt(wake, phrases)
+            if remote_mic
+            else build_whisper_prompt(wake, phrases, workout_active=workout_active, replay_active=replay_active)
+        )
         eff_prompt = None if from_rescue else prompt
         if fn is not None and model_override is None:
             raw = str(fn(audio16, eff_prompt or "", hotwords) or "").strip()
@@ -8348,14 +8428,24 @@ class RoomVoiceService:
                 audio16, from_oww = raw_item, False
             oww_score = oww_meta.get("owwScore") if oww_meta else None
             aec_active_at_wake = oww_meta.get("aecActive") if oww_meta else None
+            line_in_db_at_wake = oww_meta.get("lineInDb") if oww_meta else None
             oww_followup = bool(oww_meta.get("followup")) if oww_meta else False
             remote_mic = bool(oww_meta.get("remoteMic")) if oww_meta else False
             ref_veto_check = bool(oww_meta.get("refVetoCheck")) if oww_meta else False
             ref_oww_score = float(oww_meta.get("refOwwScore") or 0.0) if oww_meta else 0.0
             ref_slice = oww_meta.get("refSlice") if oww_meta else None
+            queued_mono = float(oww_meta.get("queuedMono") or 0.0) if oww_meta else 0.0
+            if from_rescue:
+                if (
+                    (queued_mono > 0.0 and (time.monotonic() - queued_mono) > 2.5)
+                    or self._is_show_active()
+                    or (self._oww_awaiting_cmd and not self._oww_followup_after_lone_wake)
+                ):
+                    continue
             t0 = time.perf_counter()
             text = ""
             asr_lp: float | None = None
+            asr_stage = ""
             drop_reason = ""
             raw_debug_text = ""
             with self.lock:
@@ -8363,91 +8453,256 @@ class RoomVoiceService:
                 fast_mdl = self._fast_model if not has_custom_fn else None
                 active_w = self._active_set_weight
                 active_r = self._active_set_reps
+                cur_wakes = (self._effective_wake_word_locked(), *self.cfg.extra_wake_words)
+                grace_open = bool(
+                    self._oww_followup_after_lone_wake
+                    or (int(time.time() * 1000) < self._idle_local_grace_until_ms)
+                )
+            if line_in_db_at_wake is None and self._aec is not None:
+                try:
+                    line_in_db_at_wake = float(self._aec.status_dict().get("lineInDb", -99.0) or -99.0)
+                except Exception:
+                    line_in_db_at_wake = -99.0
+            audio_active = bool(aec_active_at_wake) or (
+                line_in_db_at_wake is not None and float(line_in_db_at_wake) > -52.0
+            )
+            local_matcher = self._local_command_matcher
+            halluc_fn = lambda t: is_hallucination(t) or _arb_is_repetition(t)  # noqa: E731
 
-            # PowerConf "Hey Jarvis" Dual-Brain path: parallel base.en (GPU) + Parakeet (CPU) -> small.en -> Kim
+            def _local_key(t: str) -> str | None:
+                if local_matcher is None or not t or halluc_fn(t):
+                    return None
+                try:
+                    return local_matcher(t)
+                except Exception:
+                    return None
+
+            def _is_lone_wake_txt(t: str) -> bool:
+                return bool(
+                    t
+                    and not halluc_fn(t)
+                    and matches_any_wake_word(t, cur_wakes)
+                    and not strip_any_wake_word(t, cur_wakes)
+                )
+
+            # PowerConf "Hey Jarvis" Dual-Brain path: parallel base.en (GPU) + Parakeet (CPU) -> small.en -> music-gated Kim
             use_dual = from_oww and not from_rescue and not remote_mic and not has_custom_fn and self._parakeet.ready and audio16.size >= int(0.4 * SAMPLE_RATE_16K)
             if use_dual:
                 try:
-                    halluc_fn = lambda t: is_hallucination(t) or _arb_is_repetition(t)  # noqa: E731
                     f_para = self._arb_pool.submit(self._parakeet.recognize, audio16)
                     first_src = "base" if fast_mdl is not None else "small"
                     w_txt, w_lp = self._transcribe_conf(audio16, from_rescue=False, remote_mic=False, model_override=fast_mdl)
                     s_txt: str = ""
                     s_lp: float | None = None
-                    cands = [_ArbCand(first_src, w_txt, w_lp)]
+                    w_local = _local_key(w_txt)
+                    # Quiet-room Stage-1 shortcut: if base.en cleanly matched a known local room/show/AV command,
+                    # give Parakeet a short 220 ms window instead of blocking for a full CPU pass.
+                    para_timeout = (
+                        0.22
+                        if (not audio_active and w_local and w_lp is not None and w_lp >= -0.45)
+                        else 3.5
+                    )
                     p_txt = ""
                     try:
-                        p_txt = f_para.result(timeout=3.5)
+                        p_txt = f_para.result(timeout=para_timeout)
+                    except concurrent.futures.TimeoutError:
+                        self.log.debug("S330 Parakeet skipped via quiet-room Stage-1 local shortcut (%s)", w_local)
                     except Exception as exc:  # noqa: BLE001
                         self.log.debug("S330 Parakeet error: %s", exc)
-                    cands.append(_ArbCand("parakeet", p_txt, None))
-                    d = _arb_decide(cands, is_halluc=halluc_fn, active_weight=active_w, active_reps=active_r)
-                    if not d.confident and fast_mdl is not None:
-                        s_txt, s_lp = self._transcribe_conf(audio16, from_rescue=False, remote_mic=False)
-                        cands.append(_ArbCand("small", s_txt, s_lp))
+                    p_local = _local_key(p_txt)
+
+                    # Fast-exit 1: Stage-1 local room/show/AV command match (skips small.en + Kim completely!)
+                    local_fast_txt = ""
+                    local_fast_lp: float | None = w_lp
+                    if w_local and p_local and w_local == p_local:
+                        local_fast_txt = w_txt
+                        local_fast_lp = w_lp
+                        asr_stage = "s1_local_agree"
+                    elif w_local and not p_local and (w_lp is None or w_lp >= -0.68):
+                        p_is_other_cmd = bool(p_txt and not halluc_fn(p_txt) and _arb_looks_like_command(p_txt))
+                        if not p_is_other_cmd or (not audio_active and w_lp is not None and w_lp >= -0.45):
+                            local_fast_txt = w_txt
+                            local_fast_lp = w_lp
+                            asr_stage = "s1_local_base"
+                    elif p_local and not w_local:
+                        w_is_other_cmd = bool(
+                            w_txt
+                            and not halluc_fn(w_txt)
+                            and _arb_looks_like_command(w_txt)
+                            and (w_lp is None or w_lp >= -0.68)
+                        )
+                        if not w_is_other_cmd:
+                            # Preserve verified wake word if base.en heard it and Parakeet dropped the prefix.
+                            if w_txt and matches_any_wake_word(w_txt, cur_wakes) and not matches_any_wake_word(p_txt, cur_wakes):
+                                local_fast_txt = f"{format_wake_display(cur_wakes[0])}, {p_txt}"
+                            else:
+                                local_fast_txt = p_txt
+                            local_fast_lp = w_lp
+                            asr_stage = "s1_local_para"
+
+                    # Fast-exit 2: Stage-1 bare lone wake ("Hey Jarvis") — arm immediately without Stage 2/3!
+                    lone_wake_fast_txt = ""
+                    if not local_fast_txt:
+                        w_lone = _is_lone_wake_txt(w_txt) and (w_lp is None or w_lp >= -0.80)
+                        p_lone = _is_lone_wake_txt(p_txt)
+                        p_empty = not str(p_txt or "").strip()
+                        if (w_lone and p_lone) or (not audio_active and w_lone and p_empty and (w_lp is None or w_lp >= -0.55)):
+                            lone_wake_fast_txt = w_txt
+                            asr_stage = "s1_lone_wake"
+
+                    if local_fast_txt:
+                        text = _arb_normalize_for_app(local_fast_txt)
+                        asr_lp = local_fast_lp
+                    elif lone_wake_fast_txt:
+                        text = lone_wake_fast_txt
+                        asr_lp = w_lp
+                    else:
+                        cands = [_ArbCand(first_src, w_txt, w_lp), _ArbCand("parakeet", p_txt, None)]
                         d = _arb_decide(cands, is_halluc=halluc_fn, active_weight=active_w, active_reps=active_r)
-                    if not d.confident and self._vocal.ready:
-                        clean_pc = self._vocal.strip(audio16)
-                        k_txt, k_lp = self._transcribe_conf(clean_pc, from_rescue=False, remote_mic=False, as_remote_audio=True)
-                        cands.append(_ArbCand("kim", k_txt, k_lp))
-                        d = _arb_decide(cands, final=True, is_halluc=halluc_fn, active_weight=active_w, active_reps=active_r)
-                    else:
-                        d = _arb_decide(cands, final=True, is_halluc=halluc_fn, active_weight=active_w, active_reps=active_r)
-                    if d.confident and d.text:
-                        text = _arb_normalize_for_app(d.text)
-                        asr_lp = d.cand.lp if d.cand else w_lp
-                    else:
-                        with self.lock:
-                            cur_wakes = (self._effective_wake_word_locked(), *self.cfg.extra_wake_words)
-                        fb_cands = [
-                            (txt_c, lp_c)
-                            for (txt_c, lp_c) in ((w_txt, w_lp), (s_txt, s_lp))
-                            if txt_c and not halluc_fn(txt_c)
-                        ]
-                        lone_wake_cands = [
-                            (txt_c, lp_c)
-                            for (txt_c, lp_c) in [*fb_cands, (p_txt, -0.45)]
-                            if txt_c
-                            and matches_any_wake_word(txt_c, cur_wakes)
-                            and not strip_any_wake_word(txt_c, cur_wakes)
-                            and (lp_c is None or lp_c >= -0.95)
-                        ]
-                        if lone_wake_cands:
-                            raw_fb, fb_lp = max(lone_wake_cands, key=lambda x: -99.0 if x[1] is None else float(x[1]))
-                            is_lone_wake = True
-                        elif fb_cands:
-                            raw_fb, fb_lp = max(fb_cands, key=lambda x: -99.0 if x[1] is None else float(x[1]))
-                            is_lone_wake = False
-                        else:
-                            raw_fb, fb_lp = "", w_lp
-                            is_lone_wake = False
-                        bare_fb = bool(raw_fb) and len(_arb_number_key(raw_fb)) == 1 and not _arb_looks_like_command(raw_fb)
-                        if (
-                            raw_fb
-                            and d.reason != "silence_guarded"
-                            and not bare_fb
-                            and (
-                                is_lone_wake
-                                or (len(raw_fb.split()) >= 2 and fb_lp is not None and fb_lp >= -0.75)
-                            )
-                        ):
-                            text, asr_lp = _arb_normalize_for_app(raw_fb), fb_lp
-                        else:
-                            text, asr_lp = "", fb_lp
-                            drop_reason = str(d.reason or "dual_brain_rejected")
-                            raw_debug_text = str(d.text or raw_fb or next((c.text for c in reversed(cands) if c.text), "")).strip()
+                        if d.confident:
+                            asr_stage = f"s1_{d.reason}"
+                        if not d.confident and fast_mdl is not None:
+                            s_txt, s_lp = self._transcribe_conf(audio16, from_rescue=False, remote_mic=False)
+                            s_local = _local_key(s_txt)
+                            if s_local and (s_lp is None or s_lp >= -0.68):
+                                text = _arb_normalize_for_app(s_txt)
+                                asr_lp = s_lp
+                                asr_stage = "s2_local"
+                            else:
+                                cands.append(_ArbCand("small", s_txt, s_lp))
+                                d = _arb_decide(cands, is_halluc=halluc_fn, active_weight=active_w, active_reps=active_r)
+                                if d.confident:
+                                    asr_stage = f"s2_{d.reason}"
+                        if not text:
+                            # Stage 3 (Kim_Vocal_2) is strictly gated on live room/TV audio (lineInDb > -52 dB or AEC active):
+                            # in a quiet room Kim adds ~1.4s latency and degrades clean speech (D025).
+                            if not d.confident and audio_active and self._vocal.ready:
+                                clean_pc = self._vocal.strip(audio16)
+                                k_txt, k_lp = self._transcribe_conf(clean_pc, from_rescue=False, remote_mic=False, as_remote_audio=True)
+                                k_local = _local_key(k_txt)
+                                if k_local and (k_lp is None or k_lp >= -0.75):
+                                    text = _arb_normalize_for_app(k_txt)
+                                    asr_lp = k_lp
+                                    asr_stage = "s3_kim_local"
+                                else:
+                                    cands.append(_ArbCand("kim", k_txt, k_lp))
+                                    d = _arb_decide(cands, final=True, is_halluc=halluc_fn, active_weight=active_w, active_reps=active_r)
+                                    if d.confident:
+                                        asr_stage = f"s3_kim_{d.reason}"
+                            else:
+                                d = _arb_decide(cands, final=True, is_halluc=halluc_fn, active_weight=active_w, active_reps=active_r)
+                                if d.confident and not asr_stage:
+                                    asr_stage = f"s2_final_{d.reason}"
+                        if not text:
+                            if d.confident and d.text:
+                                text = _arb_normalize_for_app(d.text)
+                                asr_lp = d.cand.lp if d.cand else w_lp
+                            else:
+                                fb_cands = [
+                                    (txt_c, lp_c)
+                                    for (txt_c, lp_c) in ((w_txt, w_lp), (s_txt, s_lp))
+                                    if txt_c and not halluc_fn(txt_c)
+                                ]
+                                lone_wake_cands = [
+                                    (txt_c, lp_c)
+                                    for (txt_c, lp_c) in [*fb_cands, (p_txt, -0.45)]
+                                    if txt_c
+                                    and matches_any_wake_word(txt_c, cur_wakes)
+                                    and not strip_any_wake_word(txt_c, cur_wakes)
+                                    and (lp_c is None or lp_c >= -0.95)
+                                ]
+                                if lone_wake_cands:
+                                    raw_fb, fb_lp = max(lone_wake_cands, key=lambda x: -99.0 if x[1] is None else float(x[1]))
+                                    is_lone_wake = True
+                                elif fb_cands:
+                                    raw_fb, fb_lp = max(fb_cands, key=lambda x: -99.0 if x[1] is None else float(x[1]))
+                                    is_lone_wake = False
+                                else:
+                                    raw_fb, fb_lp = "", w_lp
+                                    is_lone_wake = False
+                                bare_fb = bool(raw_fb) and len(_arb_number_key(raw_fb)) == 1 and not _arb_looks_like_command(raw_fb)
+                                if (
+                                    raw_fb
+                                    and d.reason != "silence_guarded"
+                                    and not bare_fb
+                                    and (
+                                        is_lone_wake
+                                        or (len(raw_fb.split()) >= 2 and fb_lp is not None and fb_lp >= -0.75)
+                                    )
+                                ):
+                                    text, asr_lp = _arb_normalize_for_app(raw_fb), fb_lp
+                                    if not asr_stage:
+                                        asr_stage = "s2_lone_wake_fb" if is_lone_wake else "s2_fb"
+                                else:
+                                    text, asr_lp = "", fb_lp
+                                    drop_reason = str(d.reason or "dual_brain_rejected")
+                                    raw_debug_text = str(d.text or raw_fb or next((c.text for c in reversed(cands) if c.text), "")).strip()
+                                    if not asr_stage:
+                                        asr_stage = "s3_drop" if (audio_active and self._vocal.ready) else "s2_drop"
                 except Exception as exc:
                     self.log.warning("S330 Dual-Brain ASR error: %s", exc)
                     text = ""
                     drop_reason = "dual_brain_error"
+                    asr_stage = "dual_error"
+            elif from_rescue and not has_custom_fn and fast_mdl is not None:
+                # Fast tier2_rescue: screen background room chatter with base.en (~180 ms) instead of small.en (~900 ms).
+                # Drop 99.5% of non-wake chatter immediately; only confirm with small.en if wake matched ambiguously.
+                try:
+                    text, asr_lp = self._transcribe_conf(
+                        audio16, from_rescue=True, remote_mic=remote_mic, model_override=fast_mdl
+                    )
+                    asr_stage = "rescue_base"
+                except Exception as exc:
+                    self.log.warning("ASR rescue fast transcription error: %s", exc)
+                    continue
+                if text and not halluc_fn(text):
+                    wake_hit = matches_any_wake_word(text, cur_wakes)
+                    if wake_hit or grace_open:
+                        tail_now = strip_any_wake_word(text, cur_wakes) if wake_hit else text
+                        need_confirm = (
+                            (asr_lp is not None and asr_lp < -0.65)
+                            or not tail_now
+                            or (
+                                wake_hit
+                                and not _local_key(text)
+                                and not looks_like_workout_app_command(
+                                    text,
+                                    cur_wakes[0],
+                                    replay_active=bool(self.context_active or self.wallboard_active or self._is_replay_active()),
+                                )
+                            )
+                        )
+                        if need_confirm and self._model is not None:
+                            try:
+                                s_txt, s_lp = self._transcribe_conf(audio16, from_rescue=True, remote_mic=remote_mic)
+                                if s_txt and not halluc_fn(s_txt):
+                                    s_wake = matches_any_wake_word(s_txt, cur_wakes)
+                                    s_tail = strip_any_wake_word(s_txt, cur_wakes) if s_wake else s_txt
+                                    if (s_wake and s_tail) or (grace_open and not wake_hit):
+                                        text, asr_lp = s_txt, s_lp
+                                        asr_stage = "rescue_small"
+                            except Exception as exc:
+                                self.log.debug("ASR rescue small.en confirm error: %s", exc)
+                    else:
+                        # Non-wake background chatter screened out by base.en — skip small.en and emit path.
+                        continue
             else:
                 try:
                     text, asr_lp = self._transcribe_conf(audio16, from_rescue=from_rescue, remote_mic=remote_mic)
+                    asr_stage = "rescue_single" if from_rescue else "single_whisper"
                 except Exception as exc:
                     self.log.warning("ASR transcription error: %s", exc)
                     continue
-                # PowerConf fallback when Parakeet isn't ready: strip leftover music with Kim vocal AI on failure
-                if from_oww and not from_rescue and not remote_mic and not has_custom_fn and audio16.size >= int(0.4 * SAMPLE_RATE_16K) and self._vocal.ready:
+                # PowerConf fallback when Parakeet isn't ready: strip leftover music with Kim vocal AI ONLY when room audio is active
+                if (
+                    from_oww
+                    and not from_rescue
+                    and not remote_mic
+                    and not has_custom_fn
+                    and audio_active
+                    and audio16.size >= int(0.4 * SAMPLE_RATE_16K)
+                    and self._vocal.ready
+                ):
                     bare_num = bool(text) and len(_arb_number_key(text)) == 1 and not _arb_looks_like_command(text)
                     bad = (
                         not text
@@ -8472,6 +8727,7 @@ class RoomVoiceService:
                             self.log.info("S330 Kim rescue: %r (lp=%s) -> %r (lp=%s) %s", text, asr_lp, txt2, lp2, "ADOPT" if better else "keep")
                             if better:
                                 text = txt2
+                                asr_stage = "s3_kim_fallback"
                         except Exception as exc:  # noqa: BLE001
                             self.log.debug("S330 Kim rescue error: %s", exc)
             dt_ms = int(round((time.perf_counter() - t0) * 1000.0))
@@ -8504,6 +8760,7 @@ class RoomVoiceService:
                             "emitted": False,
                             "asrDropped": True,
                             "reason": drop_reason or ("hallucination" if text else "empty_asr"),
+                            **({"asrStage": asr_stage} if asr_stage else {}),
                             "transcript": raw_debug_text or text,
                             "owwScore": round(float(oww_score), 3) if oww_score is not None else 0.0,
                             "latencyMs": int(dt_ms),
@@ -8575,6 +8832,7 @@ class RoomVoiceService:
                         oww_score=oww_score,
                         aec_active_at_wake=aec_active_at_wake,
                         oww_followup=oww_followup,
+                        asr_stage=asr_stage,
                     )
                     continue
                 except Exception:
@@ -8589,4 +8847,5 @@ class RoomVoiceService:
                 oww_score=oww_score,
                 aec_active_at_wake=aec_active_at_wake,
                 oww_followup=oww_followup,
+                asr_stage=asr_stage,
             )

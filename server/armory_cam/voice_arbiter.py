@@ -53,11 +53,12 @@ _CMD_WORDS = (
     "change", "make", "weight", "reps", "rep", "amend", "last", "bodyweight",
     "hold", "delete", "remove", "jump", "switch",
     "uncheck", "clear", "previous", "prev", "film", "complete",
-    "buddy", "solo", "guest", "remote", "wallboard", "treadmill",
-    "bw", "rpe", "pr", "checked", "logged", "music",
+    "buddy", "solo", "guest", "guests", "remote", "wallboard", "treadmill",
+    "bw", "rpe", "pr", "prd", "checked", "logged", "music",
     "tv", "cube", "smartspin", "spin", "hdmi", "denon",
     "movie", "night", "mode", "shutdown", "power", "unpause",
     "test", "testing", "diagnostic", "diagnostics", "mic", "microphone",
+    "armory", "show",
 )
 
 _REPS_ONLY_RE = re.compile(
@@ -290,10 +291,17 @@ def has_oov_numeric_prefix(text: str, extra_vocab: Iterable[str] = ()) -> bool:
     return False
 
 
+def _normalize_acronym_tokens(clean: str) -> str:
+    """Collapse spaced acronyms Parakeet splits ('p r' -> 'pr', 't v' -> 'tv') without altering numbers."""
+    s = re.sub(r"\bp\.?\s+r\.?(?:'?e?d)?\b", lambda m: "prd" if m.group(0).lower().endswith("d") else "pr", clean)
+    s = re.sub(r"\bt\.?\s+v\.?\b", "tv", s)
+    return s
+
+
 def looks_like_command(text: str, extra_vocab: Iterable[str] = ()) -> bool:
     """True when transcript looks like a real Armory command rather than a bare number / OOV prefix / music fragment."""
     clean = re.sub(r"^\s*(?:hey\s+(?:jarvis|armory|pixel)\s*[,:\-!\.]?\s*)", "", str(text or ""), flags=re.I)
-    clean = normalize_spoken_numbers(clean)
+    clean = _normalize_acronym_tokens(normalize_spoken_numbers(clean))
     if not clean:
         return False
     if has_oov_numeric_prefix(clean, extra_vocab=extra_vocab):
@@ -307,7 +315,7 @@ def looks_like_command(text: str, extra_vocab: Iterable[str] = ()) -> bool:
         r"\b(?:(?:next|previous|prev|go\s+to|jump\s+to|switch\s+to)\s+exercise"
         r"|(?:go|jump|switch|move)\s+to\s+(?:[1-9]\s*[a-d]|set\s+\d+)"
         r"|(?:add(?:\s+(?:a|1|one|another))?|(?:1|one)\s+more)\s+set"
-        r"|go\s+back|(?:night|treadmill|movie|music)\s+mode|is\s+here"
+        r"|go\s+back|(?:night|treadmill|movie|music|normal)\s+mode|(?:is|are)\s+here|just\s+got\s+here"
         r"|(?:turn|switch|power|shut)\s+(?:on|off|down)"
         r"|(?:open|close)\s+up"
         r"|volume\s+(?:up|down)"
@@ -346,14 +354,22 @@ def number_key(text: str) -> tuple[str, ...]:
     return tuple(re.findall(r"\b\d+(?:\.\d+)?\b", norm))
 
 
+_SIG_ARTICLES = frozenset({"the", "a", "an"})
+
+
 def command_sig(text: str) -> tuple:
     """Group key preventing empty () == () false-agreement across non-numeric commands."""
     nums = number_key(text)
     if nums:
         return ("nums", nums)
     clean = re.sub(r"^\s*(?:hey\s+(?:jarvis|armory|pixel)\s*[,:\-!\.]?\s*)", "", str(text or ""), flags=re.I)
-    norm = normalize_spoken_numbers(clean)
-    return ("words", tuple(norm.split()))
+    norm = _normalize_acronym_tokens(normalize_spoken_numbers(clean))
+    toks = norm.split()
+    if len(toks) >= 2:
+        stripped = [t for t in toks if t not in _SIG_ARTICLES]
+        if stripped:
+            toks = stripped
+    return ("words", tuple(toks))
 
 
 @dataclass

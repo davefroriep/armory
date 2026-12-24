@@ -10202,7 +10202,15 @@ class ArmoryCamTests(unittest.TestCase):
         self.assertEqual(svc._transcribe_utterance(sample, from_rescue=True), "Hey Armory, record this.")
         self.assertIn("Hey Armory", str(seen_calls[-1]["hotwords"]))
 
-        # 3. Normal Tier-1 OWW path keeps initial_prompt & standard thresholds
+        # 3. Normal Tier-1 OWW path keeps initial_prompt & standard thresholds (idle vs active workout)
+        svc._model = _FakeWhisperModel([
+            types.SimpleNamespace(text="Hey Armory, open the gym.", no_speech_prob=0.15, avg_logprob=-0.95),
+        ])
+        self.assertEqual(svc._transcribe_utterance(sample, from_rescue=False), "Hey Armory, open the gym.")
+        self.assertIn("Hey Armory, open the gym.", str(seen_calls[-1]["initial_prompt"]))
+        self.assertAlmostEqual(float(seen_calls[-1]["no_speech_threshold"]), 0.72)
+
+        svc.context_active = True
         svc._model = _FakeWhisperModel([
             types.SimpleNamespace(text="Hey Armory, done.", no_speech_prob=0.15, avg_logprob=-0.95),
         ])
@@ -21621,6 +21629,254 @@ console.log('CUBE_OK');
             r_ov = svc._revert_denon_post_workout_sync("treadmill")
             self.assertEqual(r_ov.get("reason"), "manual_override_tv_movie")
             self.assertEqual(len(rev_applied), 2)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_voice_boost_stage1_fastpath_kim_gate_idle_prompt_and_rescue(self) -> None:
+        import types
+
+        # 1. Idle Whisper prompt strips "close video" / workout clutter and prioritizes gym/room commands
+        p_idle, hw_idle = rv.build_whisper_prompt("hey jarvis", ["Barbell Bench Press"], workout_active=False, replay_active=False)
+        self.assertTrue(p_idle.startswith("Hey Jarvis, open the gym. Hey Jarvis, close the gym."))
+        self.assertNotIn("close video", hw_idle)
+        self.assertNotIn("cancel playback", hw_idle)
+        self.assertNotIn("Barbell Bench Press", p_idle)
+        self.assertIn("close gym", hw_idle)
+        self.assertIn("open gym", hw_idle)
+        self.assertIn("music mode", hw_idle)
+
+        p_rep, hw_rep = rv.build_whisper_prompt("hey jarvis", workout_active=False, replay_active=True)
+        self.assertIn("close video", hw_rep)
+        self.assertIn("close video", p_rep)
+
+        # 2. Phonetic gym fallback ("close jim", "open gem") parses cleanly
+        c_jim = dc.parse_display_voice_command("Hey Jarvis, close jim", wake_word="hey jarvis")
+        o_gem = dc.parse_display_voice_command("Hey Jarvis, open gem", wake_word="hey jarvis")
+        self.assertIsNotNone(c_jim)
+        self.assertEqual((c_jim["target"], c_jim["action"]), ("close_gym", "run"))
+        self.assertIsNotNone(o_gem)
+        self.assertEqual((o_gem["target"], o_gem["action"]), ("open_gym", "run"))
+
+        # 3. Idle "close video" mishear must NEVER speak "Start a workout first" when no workout/replay is active
+        self.assertFalse(rv.looks_like_workout_app_command("Hey Jarvis, close video.", "hey jarvis", replay_active=False))
+        self.assertTrue(rv.looks_like_workout_app_command("Hey Jarvis, close video.", "hey jarvis", replay_active=True))
+        spoken_idle: list[str] = []
+        v_idle = rv.RoomVoiceService(
+            config=rv.RoomVoiceConfig(enabled=False, wake_word="hey jarvis", wake_engine="openwakeword", speaker_readback=True),
+            speak_fn=lambda txt: (spoken_idle.append(txt), True)[1],
+            local_command_handler=lambda _t: None,
+            replay_active_fn=lambda: False,
+            allow_hardware_audio=False,
+        )
+        res_cv = v_idle._emit_transcript(
+            "Hey Jarvis, close video.",
+            latency_ms=420,
+            from_oww=True,
+            oww_score=0.95,
+            aec_active_at_wake=True,
+        )
+        self.assertFalse(res_cv.get("emitted"))
+        self.assertTrue(res_cv.get("idleDropped"))
+        self.assertEqual(spoken_idle, [])
+
+        # 4. Smooth 1-breath short command (5 frames = 160 ms) unlocks fast end_silence_ms (380 ms) instead of hanging 1050 ms
+        class _SeqVad:
+            def __init__(self, probs: list[float]) -> None:
+                self._probs = list(probs)
+                self._i = 0
+
+            def reset(self) -> None:
+                pass
+
+            def score_frame(self, _frame: np.ndarray, rms_gate: float = 0.0025) -> float:
+                p = self._probs[self._i] if self._i < len(self._probs) else 0.0
+                self._i += 1
+                return p
+
+        vad_short = _SeqVad([0.95] * 5 + [0.05] * 20)
+        det_short = rv.UtteranceDetector(vad=vad_short, vad_threshold=0.45, rms_gate=0.002)
+        det_short.begin_armed_utterance(
+            np.full(int(1.2 * rv.SAMPLE_RATE_16K), 0.05, dtype=np.float32),
+            preroll_sec=1.2,
+            max_post_sec=2.8,
+            end_silence_ms=380,
+            initial_silence_ms=1050,
+        )
+        utts_short = det_short.push_samples(np.full(rv.VAD_FRAME_SAMPLES * 20, 0.05, dtype=np.float32))
+        self.assertEqual(len(utts_short), 1)
+        # 1.2 s preroll + 5 speech frames (0.16 s) + 12 silence frames (0.384 s) = ~1.74 s (well under 1.2 + 1.05 s)
+        self.assertLess(utts_short[0].size / float(rv.SAMPLE_RATE_16K), 1.95)
+
+        # 5. Dual-Brain Stage-1 Local Fast-Path, Stage-1 Lone Wake, Music-Gated Kim, and Fast tier2_rescue
+        tmp = Path(tempfile.mkdtemp(prefix="ac_voice_boost_"))
+        try:
+            log_path = tmp / "logs" / "voice_events.jsonl"
+            handled_cmds: list[str] = []
+            show_flag = {"active": False}
+
+            def _matcher(txt: str) -> str | None:
+                low = txt.lower()
+                if "close gym" in low or "close the gym" in low:
+                    return "display:gym:close"
+                if "open the gym" in low or "open gym" in low:
+                    return "display:gym:open"
+                if "jared and mark" in low:
+                    return "show:fire:jared_mark:"
+                return None
+
+            def _handler(txt: str) -> dict | None:
+                k = _matcher(txt)
+                if not k:
+                    return None
+                handled_cmds.append(f"{k}|{txt}")
+                return {"handled": True, "ok": True, "speech": "Done", "ackText": k}
+
+            svc_v = rv.RoomVoiceService(
+                config=rv.RoomVoiceConfig(enabled=False, wake_word="hey jarvis", wake_engine="openwakeword", speaker_readback=False),
+                speak_fn=lambda _t: True,
+                local_command_handler=_handler,
+                local_command_matcher=_matcher,
+                show_active_fn=lambda: bool(show_flag["active"]),
+                root_dir=tmp,
+                allow_hardware_audio=False,
+            )
+            fast_tok = object()
+            small_tok = object()
+            svc_v._fast_model = fast_tok
+            svc_v._model = small_tok
+            calls: list[str] = []
+            kim_calls: list[int] = []
+            script = {"base": ("", -0.3), "small": ("", -0.3), "kim": ("", -0.3), "para": ""}
+
+            def _fake_transcribe(audio16, *, from_rescue=False, remote_mic=False, model_override=None, as_remote_audio=None):
+                if as_remote_audio:
+                    calls.append("kim_whisper")
+                    return script["kim"]
+                if model_override is fast_tok:
+                    calls.append("base")
+                    return script["base"]
+                calls.append("small")
+                return script["small"]
+
+            svc_v._transcribe_conf = _fake_transcribe  # type: ignore[method-assign]
+            svc_v._parakeet = types.SimpleNamespace(ready=True, recognize=lambda _a: script["para"])  # type: ignore[assignment]
+            svc_v._vocal = types.SimpleNamespace(ready=True, strip=lambda a: (kim_calls.append(1), a)[1])  # type: ignore[assignment]
+
+            def _read_rows() -> list[dict]:
+                if not log_path.is_file():
+                    return []
+                return [json.loads(ln) for ln in log_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+
+            def _wait_rows(min_n: int, timeout: float = 3.0) -> list[dict]:
+                end = time.monotonic() + timeout
+                while time.monotonic() < end:
+                    r = _read_rows()
+                    if len(r) >= min_n:
+                        return r
+                    time.sleep(0.03)
+                return _read_rows()
+
+            pcm = np.full(16000, 0.05, dtype=np.float32)
+            svc_v.start()
+            try:
+                # 5a. Quiet room local command stops at Stage 1 (zero small.en, zero Kim)
+                calls.clear()
+                kim_calls.clear()
+                script["base"] = ("Hey Jarvis, Jared and Mark are here.", -0.28)
+                script["para"] = "hey jarvis jared and mark are here"
+                svc_v._enqueue_utterance((pcm, True, False, 0.0, {"owwScore": 0.99, "aecActive": False, "lineInDb": -66.4}))
+                rows = _wait_rows(1)
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(rows[-1].get("asrStage"), "s1_local_agree")
+                self.assertEqual(calls, ["base"])
+                self.assertEqual(kim_calls, [])
+                self.assertTrue(any(c.startswith("show:fire:jared_mark:|") for c in handled_cmds))
+
+                # 5b. Lone wake ("Hey Jarvis") stops at Stage 1 without burning small.en + Kim
+                calls.clear()
+                kim_calls.clear()
+                script["base"] = ("Hey Jarvis.", -0.25)
+                script["para"] = "hey jarvis"
+                svc_v._enqueue_utterance((pcm, True, False, 0.0, {"owwScore": 0.96, "aecActive": False, "lineInDb": -66.0}))
+                deadline = time.monotonic() + 2.5
+                while time.monotonic() < deadline and not svc_v._oww_followup_after_lone_wake:
+                    time.sleep(0.03)
+                self.assertTrue(svc_v._oww_followup_after_lone_wake)
+                self.assertEqual(calls, ["base"])
+                self.assertEqual(kim_calls, [])
+                svc_v._oww_followup_after_lone_wake = False
+                svc_v._oww_awaiting_cmd = False
+                svc_v.armed_until_ms = 0
+
+                # 5c. Uncertain quiet room (lineInDb=-66, aecActive=False) SKIPS Kim_Vocal_2 completely
+                calls.clear()
+                kim_calls.clear()
+                script["base"] = ("Hey Jarvis, blah blah.", -0.85)
+                script["para"] = "hey johnny blah"
+                script["small"] = ("Hey Jarvis, blah.", -0.82)
+                svc_v._enqueue_utterance((pcm, True, False, 0.0, {"owwScore": 0.72, "aecActive": False, "lineInDb": -66.5}))
+                rows = _wait_rows(2)
+                self.assertEqual(len(rows), 2)
+                self.assertTrue(rows[-1].get("asrDropped"))
+                self.assertEqual(calls, ["base", "small"])
+                self.assertEqual(kim_calls, [])
+
+                # 5d. Uncertain LOUD room (aecActive=True, lineInDb=-32) DOES run Kim_Vocal_2 and rescues local cmd
+                calls.clear()
+                kim_calls.clear()
+                script["base"] = ("Hey Jarvis, mumble.", -0.88)
+                script["para"] = "noise"
+                script["small"] = ("Hey Jarvis, mumble.", -0.84)
+                script["kim"] = ("Hey Jarvis, close gym.", -0.40)
+                svc_v._enqueue_utterance((pcm, True, False, 0.0, {"owwScore": 0.91, "aecActive": True, "lineInDb": -32.0}))
+                rows = _wait_rows(3)
+                self.assertEqual(len(rows), 3)
+                self.assertEqual(rows[-1].get("asrStage"), "s3_kim_local")
+                self.assertEqual(calls, ["base", "small", "kim_whisper"])
+                self.assertEqual(len(kim_calls), 1)
+                self.assertTrue(any(c.startswith("display:gym:close|") for c in handled_cmds))
+
+                # 5e. Fast tier2_rescue screens non-wake chatter on base.en ONLY (never touches small.en)
+                calls.clear()
+                script["base"] = ("Just chatting with guests in the gym.", -0.35)
+                svc_v._enqueue_utterance((pcm, False, True, 0.98, {"queuedMono": time.monotonic()}))
+                deadline = time.monotonic() + 2.0
+                while time.monotonic() < deadline and not calls:
+                    time.sleep(0.03)
+                time.sleep(0.08)
+                self.assertEqual(calls, ["base"])
+
+                # 5f. Real across-the-room "Hey Jarvis, open the gym" rescues via base.en directly!
+                calls.clear()
+                script["base"] = ("Hey Jarvis, open the gym.", -0.30)
+                svc_v._enqueue_utterance((pcm, False, True, 0.98, {"queuedMono": time.monotonic()}))
+                rows = _wait_rows(4)
+                self.assertEqual(len(rows), 4)
+                self.assertEqual(rows[-1].get("tier"), "tier2_rescue")
+                self.assertEqual(rows[-1].get("asrStage"), "rescue_base")
+                self.assertEqual(calls, ["base"])
+                self.assertTrue(any(c.startswith("display:gym:open|") for c in handled_cmds))
+
+                # 5g. Stale (>2.5s) and show-active tier2_rescue items drop with ZERO Whisper calls
+                calls.clear()
+                svc_v._enqueue_utterance((pcm, False, True, 0.98, {"queuedMono": time.monotonic() - 4.0}))
+                show_flag["active"] = True
+                svc_v._enqueue_utterance((pcm, False, True, 0.98, {"queuedMono": time.monotonic()}))
+                time.sleep(0.15)
+                self.assertEqual(calls, [])
+                show_flag["active"] = False
+            finally:
+                svc_v.stop()
+
+            # 6. Pure read-only ArmoryCamService._match_local_voice_command_key check (zero side effects)
+            cam_svc = ac.ArmoryCamService(root_dir=tmp / "cam", voice_autostart=False)
+            self.assertEqual(cam_svc._match_local_voice_command_key("Hey Jarvis, close gym"), "display:close_gym:run")
+            self.assertEqual(cam_svc._match_local_voice_command_key("Hey Jarvis, open the gym"), "display:open_gym:run")
+            self.assertEqual(cam_svc._match_local_voice_command_key("Hey Jarvis, music mode"), "display:avr:music_mode")
+            self.assertEqual(cam_svc._match_local_voice_command_key("Hey Jarvis, Jared and Mark are here"), "show:fire:jared_mark_walkin:")
+            self.assertEqual(cam_svc._match_local_voice_command_key("Hey Jarvis, I just did a PR"), "show:fire:pr:")
+            self.assertIsNone(cam_svc._match_local_voice_command_key("Hey Jarvis, 225 for 8"))
+            self.assertIsNone(cam_svc._match_local_voice_command_key("Hey Jarvis, close video"))
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

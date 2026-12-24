@@ -895,8 +895,8 @@ def parse_display_voice_command(
 
     # 1. Open / Close Gym macros
     if re.search(
-        r"\b(?:open(?:\s+up)?|start|wake(?:\s+up)?|turn\s+on|power\s+on)\s+(?:(?:the|this)\s+)?(?:gym|armory|armoury)\b"
-        r"|\bgym\s+on$"
+        r"\b(?:open(?:\s+up)?|start|wake(?:\s+up)?|turn\s+on|power\s+on)\s+(?:(?:the|this)\s+)?(?:gym|jim|gem|armory|armoury)\b"
+        r"|\b(?:gym|jim)\s+on$"
         r"|^(?:please\s+)?open(?:\s+(?:it\s+)?up)?(?:\s+(?:now|please))?$",
         cmd,
     ):
@@ -908,8 +908,8 @@ def parse_display_voice_command(
             "silent": True,
         }
     if re.search(
-        r"\b(?:close[ds]?|clothes?|cloze|flows|first|shut\s*(?:down|off)|power\s*(?:down|off)|turn\s+off)\s+(?:(?:the|this)\s+)?gym\b"
-        r"|\bgym\s+off$"
+        r"\b(?:close[ds]?|clothes?|cloze|flows|first|shut\s*(?:down|off)|power\s*(?:down|off)|turn\s+off)\s+(?:(?:the|this)\s+)?(?:gym|jim|gem)\b"
+        r"|\b(?:gym|jim)\s+off$"
         r"|^(?:please\s+)?(?:shut\s*down|shutdown|power\s+down|close\s+up|close\s+(?:it\s+)?down)(?:\s+(?:now|please))?$",
         cmd,
     ):

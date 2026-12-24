@@ -372,6 +372,51 @@ class DecideTests(unittest.TestCase):
         self.assertTrue(is_repetition("Yeah. Yeah. Yeah."))
         self.assertTrue(is_repetition("Check. Check. Check."))
 
+    def test_stage1_room_shows_acronyms_and_articles_stop_at_stage1(self) -> None:
+        # 1. Plural walk-in trigger ("Jared and Mark are here") must be recognized & stop at Stage 1
+        self.assertTrue(looks_like_command("Hey Jarvis, Jared and Mark are here."))
+        d_jm = decide(
+            [
+                Cand("base", "Hey Jarvis, Jared and Mark are here.", -0.28),
+                Cand("parakeet", "hey jarvis jared and mark are here"),
+            ],
+            is_halluc=_h,
+        )
+        self.assertTrue(d_jm.confident)
+        self.assertEqual(d_jm.reason, "independent_agree")
+
+        # 2. Spaced acronyms from Parakeet ("p r", "t v") must agree with Whisper ("PR", "TV") at Stage 1
+        self.assertEqual(
+            command_sig("Hey Jarvis, I just did a PR"),
+            command_sig("hey jarvis i just did a p r"),
+        )
+        self.assertEqual(
+            command_sig("Hey Jarvis, TV mode"),
+            command_sig("hey jarvis t v mode"),
+        )
+        d_pr = decide(
+            [
+                Cand("base", "Hey Jarvis, I just did a PR.", -0.31),
+                Cand("parakeet", "hey jarvis i just did a p r"),
+            ],
+            is_halluc=_h,
+        )
+        self.assertTrue(d_pr.confident)
+        self.assertEqual(d_pr.reason, "independent_agree")
+
+        # 3. Harmless article differences ("open the gym" vs "open gym", "close the gym" vs "close gym") agree at Stage 1
+        self.assertEqual(command_sig("Hey Jarvis, open the gym"), command_sig("hey jarvis open gym"))
+        self.assertEqual(command_sig("Hey Jarvis, close the gym"), command_sig("hey jarvis close gym"))
+        d_close = decide(
+            [
+                Cand("base", "Hey Jarvis, close the gym.", -0.25),
+                Cand("parakeet", "hey jarvis close gym"),
+            ],
+            is_halluc=_h,
+        )
+        self.assertTrue(d_close.confident)
+        self.assertEqual(d_close.reason, "independent_agree")
+
 
 if __name__ == "__main__":
     unittest.main()
