@@ -298,6 +298,12 @@
 - ✅ **D010** (2026-12-12) **Raw re-cut A/B on Dec 11 Upper 1** — Re-cut bench+row masters from raw tapes with p7 CQ15; bench master bitrate barely changed (11.24->11.33 Mbps), row 13.2->16.2 Mbps => masters are camera-source-limited, raw re-cut gives small gain. Old-master/new-peek share removed; new-master peek upper-1-peek-newmaster-c04d vs old upper-1-2026-12-11-peek-js6r-9616.
   - Evidence: POST /api/clip with sessionId+startMs/endMs from index.jsonl; temp duplicate masters deleted via /api/clip/delete
 
+## hardware
+
+- ✅ **D141** (2026-12-24) **Armory 4-Mic Hub v1.0 hybrid solid-S3 + open-window RJ45 3DPCB** — Use hybrid Method 1/2 hub (80.4x82.4x21.8 mm body + joist ears): 1.20 mm solid floor + 4 piers under right-side-up headered ESP32-S3-DevKitC-1 (B0FPLSL9Z5, 8.5 mm headers intact, USB left / COM right), 4 top-exit Honbay vertical RJ45 jacks (B078SQPJHB, Z_seat=4.50 mm recessing 4.40 mm pins to Z=+0.10 mm, 17.60 mm pitch, flange-clearing Lid cutouts), Z=0 bare 24 AWG traces + ruler-straight right-side GND spine, and 12 topside 24 AWG silicone leads off S3 Left Header J1 only
+  - Evidence: 600 DPI flatbed scan + calipers 2026-12-24; Gate 4 BRep kernel 100% PASS (0.000000 mm^3 interference, 16/16 parity, 0 overhangs, 0 fragile stalks, min Z=0 wall 1.02 mm, min air gap 1.21 mm)
+  - Files: hardware/armory_4mic_hub/armory_4mic_hub_spec.md, hardware/armory_4mic_hub/scripts/build_armory_4mic_hub_cad.py
+
 ## infra
 
 - ✅ **D006** (2026-12-12) **Share hosting = Tailscale Funnel not GitHub** — Shares served from OptiPlex via Tailscale Funnel https://optiplex.tail985e99.ts.net:8443/shares/ (GitHub Pages retired). Future: consider Cloudflare R2 (no egress fees) if hosting moves off-box
