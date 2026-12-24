@@ -45,7 +45,7 @@ export function exerciseScreen(root: HTMLElement, args: string[]): () => void {
       for (const { e } of hist) for (const s of e.sets) {
         if (!isWorking(s)) continue;
         if (isTime) bestHold = Math.max(bestHold, s.r ?? 0);
-        else if ((s.w ?? 0) > heaviest || ((s.w ?? 0) === heaviest && (s.r ?? 0) > heaviestReps)) { heaviest = s.w ?? 0; heaviestReps = s.r ?? 0; }
+        else if ((s.r ?? 0) >= 1 && ((s.w ?? 0) > heaviest || ((s.w ?? 0) === heaviest && (s.r ?? 0) > heaviestReps))) { heaviest = s.w ?? 0; heaviestReps = s.r ?? 0; }
       }
       const bestE1 = trend.length ? Math.max(...trend.map((t) => t.e1rm)) : 0;
 
@@ -103,6 +103,13 @@ export function exerciseScreen(root: HTMLElement, args: string[]): () => void {
         </main>${resumeBar()}${tabBar('exercises')}`;
     };
     paint();
+    if (gymCam.online) {
+      void gymCam.syncClipAnalytics().then((r) => {
+        if (!dead && r.addedVault > 0) {
+          toast(`Synced ${r.addedVault} Lifting Vault clip${r.addedVault === 1 ? '' : 's'}`);
+        }
+      });
+    }
     const offClock = wireClock(root);
     const offStore = lifts.changed.on(paint);
 

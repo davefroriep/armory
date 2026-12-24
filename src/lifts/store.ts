@@ -442,6 +442,51 @@ class LiftStore {
     await idbDelete('lift_sessions', id);
   }
 
+  /** Removes a now-empty synthetic session (e.g. after Vault clip re-tagging) without blacklisting its ID. */
+  async pruneEmptySession(id: string): Promise<void> {
+    const t = this.timers.get(id);
+    if (t) clearTimeout(t);
+    this.timers.delete(id);
+    if (!this.sessions.delete(id)) return;
+    this.touch();
+    await idbDelete('lift_sessions', id);
+  }
+
+  /** Atomically commits a full analytics + Lifting Vault sync delta in batched IndexedDB writes with one UI repaint. */
+  async applyAnalyticsSyncBatch(delta: {
+    changedSessions: LiftSession[];
+    addedVideos: VideoMeta[];
+    updatedVideos: VideoMeta[];
+    deletedSessionIds: string[];
+  }): Promise<void> {
+    const sessionsToPut: LiftSession[] = [];
+    for (const s of delta.changedSessions) {
+      if (this.deletedSessionIds.has(s.id)) continue;
+      const t = this.timers.get(s.id);
+      if (t) clearTimeout(t);
+      this.timers.delete(s.id);
+      this.sessions.set(s.id, s);
+      sessionsToPut.push(s);
+    }
+    const videosToPut: VideoMeta[] = [...delta.addedVideos, ...delta.updatedVideos];
+    for (const vm of videosToPut) {
+      this.videos.set(vm.id, vm);
+    }
+    const deletedIds: string[] = [];
+    for (const sid of delta.deletedSessionIds) {
+      const t = this.timers.get(sid);
+      if (t) clearTimeout(t);
+      this.timers.delete(sid);
+      if (this.sessions.delete(sid)) deletedIds.push(sid);
+    }
+    if (sessionsToPut.length || videosToPut.length || deletedIds.length) {
+      this.touch();
+    }
+    if (sessionsToPut.length) await idbPutMany('lift_sessions', sessionsToPut);
+    if (videosToPut.length) await idbPutMany('lift_videos', videosToPut);
+    for (const sid of deletedIds) await idbDelete('lift_sessions', sid);
+  }
+
   get active(): LiftSession | undefined {
     for (const s of this.sessions.values()) if (s.status === 'active') return s;
     return undefined;

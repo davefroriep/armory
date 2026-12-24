@@ -12292,7 +12292,7 @@ class ArmoryCamService:
                 item["exName"] = self._clip_display_name(item)
         return rows
 
-    def get_clip_thumb_jpeg(self, lan_url: str = "", file_name: str = "", width: int = 360) -> bytes | None:
+    def get_clip_thumb_jpeg(self, lan_url: str = "", file_name: str = "", width: int = 360, cache_only: bool = False) -> bytes | None:
         """Extract and cache a JPEG thumbnail for a saved MP4 clip."""
         tw = max(120, min(960, int(width)))
         base_resolved = self.clips_root.resolve()
@@ -12328,6 +12328,8 @@ class ArmoryCamService:
                     return data
             except OSError:
                 pass
+        if cache_only:
+            return None
         frm = select_clip_thumbnail_frame(mp4_path)
         if frm is not None and frm.size > 0:
             fh, fw = frm.shape[:2]
@@ -12344,9 +12346,12 @@ class ArmoryCamService:
                 except OSError:
                     pass
                 return jpg_bytes
+        ffmpeg_bin = getattr(self, "ffmpeg", None)
+        if not ffmpeg_bin:
+            return None
         for ss_arg in ("1.5", "0"):
             cmd = [
-                self.ffmpeg,
+                ffmpeg_bin,
                 "-y",
                 "-hide_banner",
                 "-loglevel",
@@ -13642,6 +13647,7 @@ class ArmoryCamService:
         except (TypeError, ValueError):
             since_ms = 0
         include_legacy = bool(req.get("includeLegacyPromoted", True))
+        include_legacy_thumbs = bool(req.get("includeLegacyThumbs", True))
 
         analytics_map: dict[str, dict[str, Any]] = {}
         if self.clips_root.is_dir():
@@ -13681,7 +13687,55 @@ class ArmoryCamService:
                 if not lid:
                     continue
                 seen_legacy[lid] = obj
-            for obj in seen_legacy.values():
+            legacy_objs = list(seen_legacy.values())
+            thumbs_by_fn: dict[str, str] = {}
+            if include_legacy_thumbs and legacy_objs:
+                missing_thumbs: list[tuple[str, str]] = []
+                for item in legacy_objs:
+                    fn_i = str(item.get("fileName") or "").strip()
+                    lu_i = str(item.get("lanUrl") or "").strip()
+                    if not fn_i and not lu_i:
+                        continue
+                    try:
+                        jpg = self.get_clip_thumb_jpeg(lu_i, fn_i, width=200, cache_only=True)
+                    except Exception:
+                        jpg = None
+                    if jpg:
+                        thumbs_by_fn[fn_i] = "data:image/jpeg;base64," + base64.b64encode(jpg).decode("ascii")
+                    else:
+                        missing_thumbs.append((lu_i, fn_i))
+
+                if 0 < len(missing_thumbs) <= 4:
+                    def _warm_one(pair: tuple[str, str]) -> tuple[str, str]:
+                        lu_w, fn_w = pair
+                        try:
+                            jpg_w = self.get_clip_thumb_jpeg(lu_w, fn_w, width=200, cache_only=False)
+                        except Exception:
+                            return fn_w, ""
+                        if not jpg_w:
+                            return fn_w, ""
+                        return fn_w, "data:image/jpeg;base64," + base64.b64encode(jpg_w).decode("ascii")
+
+                    with ThreadPoolExecutor(max_workers=2) as pool:
+                        for fn_k, data_url in pool.map(_warm_one, missing_thumbs):
+                            if fn_k and data_url:
+                                thumbs_by_fn[fn_k] = data_url
+                elif len(missing_thumbs) > 4:
+                    def _warm_bg(pairs: list[tuple[str, str]]) -> None:
+                        for lu_w, fn_w in pairs:
+                            try:
+                                self.get_clip_thumb_jpeg(lu_w, fn_w, width=200, cache_only=False)
+                            except Exception:
+                                pass
+
+                    threading.Thread(
+                        target=_warm_bg,
+                        args=(missing_thumbs,),
+                        name="legacy-thumb-warm",
+                        daemon=True,
+                    ).start()
+
+            for obj in legacy_objs:
                 fn = str(obj.get("fileName") or "").strip()
                 lu = str(obj.get("lanUrl") or "").strip()
                 an = analytics_map.get(fn)
@@ -13691,6 +13745,7 @@ class ArmoryCamService:
                         loaded = ca.load_clip_analytics(mp4_p, verify_fresh=False)
                         if loaded:
                             an = ca.compact_for_phone(loaded)
+                thumb_url = thumbs_by_fn.get(fn, "")
                 legacy_clips.append({
                     "legacyClipId": str(obj.get("legacyClipId") or fn),
                     "exId": str(obj.get("exId") or ""),
@@ -13706,6 +13761,7 @@ class ArmoryCamService:
                     "startMs": obj.get("startMs"),
                     "endMs": obj.get("endMs"),
                     "bytes": obj.get("bytes"),
+                    **({"thumb": thumb_url} if thumb_url else {}),
                     **({"analytics": an} if an else {}),
                 })
 

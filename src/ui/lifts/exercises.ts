@@ -1,4 +1,5 @@
 import { countExerciseSessions } from '../../lifts/calc';
+import { gymCam } from '../../lifts/gymCam';
 import { EQUIP_LABEL, GROUPS, MUSCLE_LABEL } from '../../lifts/muscles';
 import { lifts } from '../../lifts/store';
 import { LIBRARY_BY_ID } from '../../lifts/library';
@@ -50,6 +51,13 @@ export function exercisesScreen(root: HTMLElement): () => void {
     };
     drawChips();
     draw();
+    if (gymCam.online) {
+      void gymCam.syncClipAnalytics().then((r) => {
+        if (!dead && r.addedVault > 0) {
+          toast(`Synced ${r.addedVault} Lifting Vault clip${r.addedVault === 1 ? '' : 's'}`);
+        }
+      });
+    }
 
     const offClock = wireClock(root);
     const offStore = lifts.changed.on(() => {

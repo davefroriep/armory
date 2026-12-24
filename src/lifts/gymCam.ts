@@ -1113,7 +1113,7 @@ class GymCamController {
     }
     this.analyticsSyncInFlight = true;
     const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timer = ctrl ? setTimeout(() => ctrl.abort(), 10_000) : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 20_000) : null;
     try {
       const includeLegacy = opts?.includeLegacyPromoted ?? (!fileNames || fileNames.length === 0);
       const res = await fetch(`${this.baseUrl()}/api/clips/analytics/sync`, {
@@ -1138,18 +1138,10 @@ class GymCamController {
         resolveLanUrl: (rel) => this.resolveLanUrl(rel) ?? rel,
       });
 
-      for (const s of plan.changedSessions) {
-        lifts.saveSession(s, true);
-      }
-      for (const vm of plan.addedVideos) {
-        await lifts.addVideo(vm);
-      }
-      for (const vm of plan.updatedVideos) {
-        await lifts.saveVideoMeta(vm);
-      }
+      await lifts.applyAnalyticsSyncBatch(plan);
 
       this.lastAnalyticsSyncMs = Date.now();
-      if (plan.updatedVideos.length || plan.addedVideos.length || plan.changedSessions.length) {
+      if (plan.updatedVideos.length || plan.addedVideos.length || plan.changedSessions.length || plan.deletedSessionIds.length) {
         this.changed.emit();
       }
       return {

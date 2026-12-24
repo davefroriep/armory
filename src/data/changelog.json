@@ -1,5 +1,16 @@
 [
   {
+    "tag": "v0.252",
+    "date": "2026-12-24",
+    "title": "All 28 Approved Lifting Vault Clips, Thumbnails & Exact PR Matching",
+    "changes": [
+      "Siphoned all 28 approved Lifting Vault clips (including your 420×1 Low Bar Squat, 475×1 Deadlift, 370×1 Bench, 365×1 Paused Bench, 225×30 Squat, and 225×23 Bench) cleanly into Armory Fit analytics with embedded offline thumbnails and rep-speed sidecars.",
+      "Relabeled your approved Paused Squat singles (375×1, 415×1, 420×1) to Low Bar Squat and added automatic live re-tag migration so future Vault edits move clips cleanly without leaving ghost workouts behind.",
+      "Upgraded Vault-to-Boostcamp session matching across midnight boundaries (±30 hours) and same-workout warm-up/ramp sets so historical clips attach straight onto their real workouts with zero duplicate days.",
+      "Guarded Heaviest and Top Set displays so missed 0-rep attempts (like 500×0 Deadlift) stay viewable with video without overriding completed PRs like 475×1."
+    ]
+  },
+  {
     "tag": "v0.251",
     "date": "2026-12-24",
     "title": "Strength Compare (By Lift & Full Workout), Rep-Speed Analytics & Lifting Vault Sync",

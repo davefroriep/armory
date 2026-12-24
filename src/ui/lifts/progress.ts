@@ -1,4 +1,5 @@
 import { addWeeks, e1rm, muscleSets, weekStart, totalLoadKg, sessionStats, isWorking, type ExSession } from '../../lifts/calc';
+import { gymCam } from '../../lifts/gymCam';
 import { GROUPS, MUSCLE_LABEL, WEEKLY_BAND } from '../../lifts/muscles';
 import { fmtKg, liftSettings, toDisplay } from '../../lifts/settings';
 import { lifts } from '../../lifts/store';
@@ -6,7 +7,7 @@ import { fmtVolume } from '../../lifts/summary';
 import { shortCamLabel } from '../../lifts/tape';
 import { esc } from '../dom';
 import { barChart } from './charts';
-import { LI, mount, relDay, resumeBar, tabBar, wireClock } from './kit';
+import { LI, mount, relDay, resumeBar, tabBar, toast, wireClock } from './kit';
 import { playVideo } from './video';
 
 /** Progress = a few honest numbers: weekly sets per muscle, consistency, your best lifts, PRs, clips. */
@@ -98,6 +99,13 @@ export function progressScreen(root: HTMLElement): () => void {
         </main>${resumeBar()}${tabBar('progress')}`;
     };
     paint();
+    if (gymCam.online) {
+      void gymCam.syncClipAnalytics().then((r) => {
+        if (!dead && r.addedVault > 0) {
+          toast(`Synced ${r.addedVault} Lifting Vault clip${r.addedVault === 1 ? '' : 's'}`);
+        }
+      });
+    }
     const offClock = wireClock(root);
     root.addEventListener('click', async (e) => {
       const t = e.target as HTMLElement;

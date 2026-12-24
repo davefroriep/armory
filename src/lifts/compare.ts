@@ -200,7 +200,7 @@ function summarizeExerciseInSession(
     totalReps += reps;
     volumeKg += vol;
     if (e1 != null && (bestE1rmKg == null || e1 > bestE1rmKg)) bestE1rmKg = e1;
-    if (loadKg > topLoadKg || (Math.abs(loadKg - topLoadKg) < 0.01 && reps > topReps)) {
+    if (reps >= 1 && (loadKg > topLoadKg || (Math.abs(loadKg - topLoadKg) < 0.01 && reps > topReps))) {
       topLoadKg = loadKg;
       topReps = reps;
     }

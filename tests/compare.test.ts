@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { planAnalyticsAndLegacySync } from '../src/lifts/analyticsSync';
+import { planAnalyticsAndLegacySync, type PromotedLegacyClipItem } from '../src/lifts/analyticsSync';
+import { buildBoostcampSessions } from '../src/lifts/boostcampSeed';
+import { computePRs, exerciseSessions, repBests } from '../src/lifts/calc';
 import {
   compareExerciseSessions,
   compareWorkouts,
@@ -7,7 +9,8 @@ import {
   findBaselineWorkoutSession,
 } from '../src/lifts/compare';
 import { LIBRARY_BY_ID } from '../src/lifts/library';
-import { KG_PER_LB } from '../src/lifts/settings';
+import { KG_PER_LB, toDisplay } from '../src/lifts/settings';
+import { topSet } from '../src/lifts/summary';
 import type { ClipAnalytics, Exercise, LiftSession, VideoMeta } from '../src/lifts/types';
 
 const exOrStub = (id: string): Exercise =>
@@ -266,5 +269,204 @@ describe('Analytics & Lifting Vault Sync Merge', () => {
     expect(plan2.addedVideos).toHaveLength(0);
     expect(plan2.updatedVideos).toHaveLength(0);
     expect(plan2.changedSessions).toHaveLength(0);
+    expect(plan2.deletedSessionIds).toHaveLength(0);
+  });
+
+  it('self-heals re-tagged paused-squat -> low-bar-squat, backfills thumbs, and avoids unknown-weight stealing', () => {
+    const sessions = new Map<string, LiftSession>();
+    for (const s of buildBoostcampSessions()) sessions.set(s.id, s);
+    const videos = new Map<string, VideoMeta>();
+
+    // Simulate an older v0.251 sync where 415x1 was paused-squat, None x 1 stole 365x1, and thumbs were empty
+    const staleVaultSess: LiftSession = {
+      id: 'vault-2025-04-06',
+      name: 'Vault · Apr 6, 2025',
+      routineId: null,
+      eventId: null,
+      startMs: 1743981417000,
+      endMs: 1743981432000,
+      status: 'done',
+      exs: [{ uid: 'vault-2025-04-06-paused-squat', exId: 'paused-squat', sets: [{ id: 'vault-set-leg_375', w: 170.097, r: 1, done: true, kind: 'n', vids: ['vault_vid_leg_375'] }] }],
+      rpe: null,
+      bwKg: 88.5,
+    };
+    sessions.set(staleVaultSess.id, staleVaultSess);
+    videos.set('vault_vid_leg_375', {
+      id: 'vault_vid_leg_375',
+      sessionId: 'vault-2025-04-06',
+      exId: 'paused-squat',
+      setId: 'vault-set-leg_375',
+      ms: 1743981417000,
+      mime: 'video/mp4',
+      bytes: 1000,
+      thumb: '',
+      linkOnly: true,
+      source: 'gymcam',
+      fileName: 'Paused_Squat_191657_leg_daaad0.mp4',
+      lanUrl: 'http://192.168.1.152:8766/clips/2025-04-06/Paused_Squat_191657_leg_daaad0.mp4',
+      legacyClipId: 'leg_375',
+    });
+
+    // Simulate None x 1 previously stealing Oct 29 [365, 1]
+    const oct29 = sessions.get('bc-KVh2NWKv6RFwhXRI')!;
+    const set365 = oct29.exs.find((e) => e.exId === 'low-bar-squat')!.sets[0];
+    set365.vids = ['vault_vid_leg_unk'];
+    videos.set('vault_vid_leg_unk', {
+      id: 'vault_vid_leg_unk',
+      sessionId: oct29.id,
+      exId: 'low-bar-squat',
+      setId: set365.id,
+      ms: 1761775077000,
+      mime: 'video/mp4',
+      bytes: 1000,
+      thumb: '',
+      linkOnly: true,
+      source: 'gymcam',
+      fileName: 'Low_Bar_Squat_175757_leg_cb457f.mp4',
+      lanUrl: 'http://192.168.1.152:8766/clips/2025-10-29/Low_Bar_Squat_175757_leg_cb457f.mp4',
+      legacyClipId: 'leg_unk',
+    });
+
+    const sampleThumb = 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
+    const legacyClips: PromotedLegacyClipItem[] = [
+      { legacyClipId: 'leg_375', exId: 'low-bar-squat', date: '2025-04-06', weightLb: 375, loggedReps: 1, lanUrl: '/clips/2025-04-06/Low_Bar_Squat_191657_leg_daaad0.mp4', fileName: 'Low_Bar_Squat_191657_leg_daaad0.mp4', startMs: 1743981417000, endMs: 1743981432000, thumb: sampleThumb },
+      { legacyClipId: 'leg_unk', exId: 'low-bar-squat', date: '2025-10-29', weightLb: null, weightUnknown: true, loggedReps: 1, lanUrl: '/clips/2025-10-29/Low_Bar_Squat_175757_leg_cb457f.mp4', fileName: 'Low_Bar_Squat_175757_leg_cb457f.mp4', startMs: 1761775077000, endMs: 1761775092000, thumb: sampleThumb },
+      { legacyClipId: 'leg_365', exId: 'low-bar-squat', date: '2025-10-29', weightLb: 365, loggedReps: 1, lanUrl: '/clips/2025-10-29/Low_Bar_Squat_180317_leg_72ac49.mp4', fileName: 'Low_Bar_Squat_180317_leg_72ac49.mp4', startMs: 1761775397000, endMs: 1761775412000, thumb: sampleThumb },
+      { legacyClipId: 'leg_415', exId: 'low-bar-squat', date: '2025-10-29', weightLb: 415, loggedReps: 1, lanUrl: '/clips/2025-10-29/Low_Bar_Squat_180927_leg_0a55a5.mp4', fileName: 'Low_Bar_Squat_180927_leg_0a55a5.mp4', startMs: 1761775767000, endMs: 1761775782000, thumb: sampleThumb },
+    ];
+
+    const plan = planAnalyticsAndLegacySync({
+      payload: { ok: true, legacyClips },
+      sessions,
+      videos,
+      resolveLanUrl: (rel) => `http://192.168.1.152:8766${rel}`,
+    });
+
+    // Stale vault-2025-04-06 pruned because 375x1 moved into Boostcamp bc-33fsrH1ZUufw9Zk8 (+7.7h)
+    expect(plan.deletedSessionIds).toContain('vault-2025-04-06');
+    const moved375 = plan.updatedVideos.find((v) => v.legacyClipId === 'leg_375')!;
+    expect(moved375.exId).toBe('low-bar-squat');
+    expect(moved375.sessionId).toBe('bc-33fsrH1ZUufw9Zk8');
+    expect(moved375.thumb).toBe(sampleThumb);
+
+    // 365x1 reclaimed Oct 29 [365, 1] and None x 1 moved to a warmup vault-set inside Oct 29
+    const v365 = plan.addedVideos.find((v) => v.legacyClipId === 'leg_365')!;
+    const v415 = plan.addedVideos.find((v) => v.legacyClipId === 'leg_415')!;
+    const vUnk = plan.updatedVideos.find((v) => v.legacyClipId === 'leg_unk')!;
+    expect(v365.sessionId).toBe('bc-KVh2NWKv6RFwhXRI');
+    expect(v365.setId).toBe(set365.id);
+    expect(v415.sessionId).toBe('bc-KVh2NWKv6RFwhXRI');
+    expect(vUnk.sessionId).toBe('bc-KVh2NWKv6RFwhXRI');
+    expect(vUnk.setId).toBe('vault-set-leg_unk');
+    expect(vUnk.thumb).toBe(sampleThumb);
+  });
+
+  it('siphons all 28 real promoted Vault clips cleanly onto 136 Boostcamp sessions with exact 1RMs, zero duplicates, and failed 500x0 safety', () => {
+    const sessions = new Map<string, LiftSession>();
+    for (const s of buildBoostcampSessions()) sessions.set(s.id, s);
+    const videos = new Map<string, VideoMeta>();
+    const thumb = 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
+
+    const real28: PromotedLegacyClipItem[] = [
+      { legacyClipId: 'c01', exId: 'low-bar-squat', date: '2025-04-06', weightLb: 375, loggedReps: 1, setKind: 'n', startMs: 1743981417000, lanUrl: '/clips/2025-04-06/Low_Bar_Squat_191657_leg_daaad0.mp4', fileName: 'Low_Bar_Squat_191657_leg_daaad0.mp4', thumb },
+      { legacyClipId: 'c02', exId: 'barbell-bench-press', date: '2025-04-07', weightLb: 315, loggedReps: 1, setKind: 'n', startMs: 1744066504000, lanUrl: '/clips/2025-04-07/Barbell_Bench_Press_185504_leg_991b4e.mp4', fileName: 'Barbell_Bench_Press_185504_leg_991b4e.mp4', thumb },
+      { legacyClipId: 'c03', exId: 'low-bar-squat', date: '2025-05-27', weightLb: 345, loggedReps: 5, setKind: 'n', startMs: 1748387961000, lanUrl: '/clips/2025-05-27/Low_Bar_Squat_191921_leg_a0f74b.mp4', fileName: 'Low_Bar_Squat_191921_leg_a0f74b.mp4', thumb },
+      { legacyClipId: 'c04', exId: 'low-bar-squat', date: '2025-05-27', weightLb: 345, loggedReps: 6, setKind: 'n', startMs: 1748388335000, lanUrl: '/clips/2025-05-27/Low_Bar_Squat_192535_leg_174876.mp4', fileName: 'Low_Bar_Squat_192535_leg_174876.mp4', thumb },
+      { legacyClipId: 'c05', exId: 'low-bar-squat', date: '2025-08-18', weightLb: 315, loggedReps: 8, setKind: 'n', startMs: 1755555715000, lanUrl: '/clips/2025-08-18/Low_Bar_Squat_182155_leg_f3eca6.mp4', fileName: 'Low_Bar_Squat_182155_leg_f3eca6.mp4', thumb },
+      { legacyClipId: 'c06', exId: 'low-bar-squat', date: '2025-08-21', weightLb: 325, loggedReps: 6, setKind: 'n', startMs: 1755813810000, lanUrl: '/clips/2025-08-21/Low_Bar_Squat_180330_leg_ec8cb4.mp4', fileName: 'Low_Bar_Squat_180330_leg_ec8cb4.mp4', thumb },
+      { legacyClipId: 'c07', exId: 'low-bar-squat', date: '2025-08-26', weightLb: 225, loggedReps: 2, setKind: 'n', startMs: 1756221935000, lanUrl: '/clips/2025-08-26/Low_Bar_Squat_112535_leg_c16c9a.mp4', fileName: 'Low_Bar_Squat_112535_leg_c16c9a.mp4', thumb },
+      { legacyClipId: 'c08', exId: 'low-bar-squat', date: '2025-08-26', weightLb: 275, loggedReps: 1, setKind: 'n', startMs: 1756222042000, lanUrl: '/clips/2025-08-26/Low_Bar_Squat_112722_leg_2c1618.mp4', fileName: 'Low_Bar_Squat_112722_leg_2c1618.mp4', thumb },
+      { legacyClipId: 'c09', exId: 'low-bar-squat', date: '2025-08-26', weightLb: 315, loggedReps: 1, setKind: 'n', startMs: 1756222149000, lanUrl: '/clips/2025-08-26/Low_Bar_Squat_112909_leg_4cb02d.mp4', fileName: 'Low_Bar_Squat_112909_leg_4cb02d.mp4', thumb },
+      { legacyClipId: 'c10', exId: 'low-bar-squat', date: '2025-08-26', weightLb: 320, loggedReps: 8, setKind: 'n', startMs: 1756222391000, lanUrl: '/clips/2025-08-26/Low_Bar_Squat_113311_leg_a3b7c3.mp4', fileName: 'Low_Bar_Squat_113311_leg_a3b7c3.mp4', thumb },
+      { legacyClipId: 'c11', exId: 'deadlift', date: '2025-10-27', weightLb: 405, loggedReps: 1, setKind: 'n', startMs: 1761609211000, lanUrl: '/clips/2025-10-27/Deadlift_195331_leg_32264d.mp4', fileName: 'Deadlift_195331_leg_32264d.mp4', thumb },
+      { legacyClipId: 'c12', exId: 'deadlift', date: '2025-10-27', weightLb: 455, loggedReps: 1, setKind: 'n', startMs: 1761609552000, lanUrl: '/clips/2025-10-27/Deadlift_195912_leg_2b7f6d.mp4', fileName: 'Deadlift_195912_leg_2b7f6d.mp4', thumb },
+      { legacyClipId: 'c13', exId: 'low-bar-squat', date: '2025-10-29', weightLb: null, weightUnknown: true, loggedReps: 1, setKind: 'n', startMs: 1761775077000, lanUrl: '/clips/2025-10-29/Low_Bar_Squat_175757_leg_cb457f.mp4', fileName: 'Low_Bar_Squat_175757_leg_cb457f.mp4', thumb },
+      { legacyClipId: 'c14', exId: 'low-bar-squat', date: '2025-10-29', weightLb: 365, loggedReps: 1, setKind: 'n', startMs: 1761775397000, lanUrl: '/clips/2025-10-29/Low_Bar_Squat_180317_leg_72ac49.mp4', fileName: 'Low_Bar_Squat_180317_leg_72ac49.mp4', thumb },
+      { legacyClipId: 'c15', exId: 'low-bar-squat', date: '2025-10-29', weightLb: 415, loggedReps: 1, setKind: 'n', startMs: 1761775767000, lanUrl: '/clips/2025-10-29/Low_Bar_Squat_180927_leg_0a55a5.mp4', fileName: 'Low_Bar_Squat_180927_leg_0a55a5.mp4', thumb },
+      { legacyClipId: 'c16', exId: 'low-bar-squat', date: '2025-11-08', weightLb: 320, loggedReps: 8, setKind: 'n', startMs: 1762644278000, lanUrl: '/clips/2025-11-08/Low_Bar_Squat_182438_leg_fcc7b5.mp4', fileName: 'Low_Bar_Squat_182438_leg_fcc7b5.mp4', thumb },
+      { legacyClipId: 'c17', exId: 'deadlift', date: '2025-11-15', weightLb: 460, loggedReps: 1, setKind: 'n', startMs: 1763254770000, lanUrl: '/clips/2025-11-15/Deadlift_195930_leg_996e48.mp4', fileName: 'Deadlift_195930_leg_996e48.mp4', thumb },
+      { legacyClipId: 'c18', exId: 'deadlift', date: '2025-11-15', weightLb: 500, loggedReps: 0, setKind: 'f', startMs: 1763255142000, lanUrl: '/clips/2025-11-15/Deadlift_200542_leg_5e2579.mp4', fileName: 'Deadlift_200542_leg_5e2579.mp4', thumb },
+      { legacyClipId: 'c19', exId: 'deadlift', date: '2025-11-15', weightLb: 475, loggedReps: 1, setKind: 'n', startMs: 1763255641000, lanUrl: '/clips/2025-11-15/Deadlift_201401_leg_c7bb7c.mp4', fileName: 'Deadlift_201401_leg_c7bb7c.mp4', thumb },
+      { legacyClipId: 'c20', exId: 'low-bar-squat', date: '2025-12-10', weightLb: 420, loggedReps: 1, setKind: 'n', startMs: 1765416346000, lanUrl: '/clips/2025-12-10/Low_Bar_Squat_202546_leg_b25370.mp4', fileName: 'Low_Bar_Squat_202546_leg_b25370.mp4', thumb },
+      { legacyClipId: 'c21', exId: 'low-bar-squat', date: '2025-12-10', weightLb: 315, loggedReps: 10, setKind: 'n', startMs: 1765416706000, lanUrl: '/clips/2025-12-10/Low_Bar_Squat_203146_leg_df00c6.mp4', fileName: 'Low_Bar_Squat_203146_leg_df00c6.mp4', thumb },
+      { legacyClipId: 'c22', exId: 'low-bar-squat', date: '2025-12-16', weightLb: 225, loggedReps: 30, setKind: 'n', startMs: 1765926848000, lanUrl: '/clips/2025-12-16/Low_Bar_Squat_181408_leg_359ae1.mp4', fileName: 'Low_Bar_Squat_181408_leg_359ae1.mp4', thumb },
+      { legacyClipId: 'c23', exId: 'barbell-bench-press', date: '2026-01-04', weightLb: 350, loggedReps: 1, setKind: 'n', startMs: 1767555096000, lanUrl: '/clips/2026-01-04/Barbell_Bench_Press_143136_leg_16a62e.mp4', fileName: 'Barbell_Bench_Press_143136_leg_16a62e.mp4', thumb },
+      { legacyClipId: 'c24', exId: 'paused-bench-press', date: '2026-01-04', weightLb: 365, loggedReps: 1, setKind: 'n', startMs: 1767555698000, lanUrl: '/clips/2026-01-04/Paused_Bench_Press_144138_leg_570fd5.mp4', fileName: 'Paused_Bench_Press_144138_leg_570fd5.mp4', thumb },
+      { legacyClipId: 'c25', exId: 'barbell-bench-press', date: '2026-01-04', weightLb: 225, loggedReps: 23, setKind: 'f', startMs: 1767556114000, lanUrl: '/clips/2026-01-04/Barbell_Bench_Press_144834_leg_55542c.mp4', fileName: 'Barbell_Bench_Press_144834_leg_55542c.mp4', thumb },
+      { legacyClipId: 'c26', exId: 'barbell-bench-press', date: '2026-05-23', weightLb: 370, loggedReps: 1, setKind: 'n', startMs: 1779549706000, lanUrl: '/clips/2026-05-23/Barbell_Bench_Press_112146_leg_79e6f3.mp4', fileName: 'Barbell_Bench_Press_112146_leg_79e6f3.mp4', thumb },
+      { legacyClipId: 'c27', exId: 'barbell-bench-press', date: '2026-05-23', weightLb: 315, loggedReps: 7, setKind: 'f', startMs: 1779550384000, lanUrl: '/clips/2026-05-23/Barbell_Bench_Press_113304_leg_44f7fb.mp4', fileName: 'Barbell_Bench_Press_113304_leg_44f7fb.mp4', thumb },
+      { legacyClipId: 'c28', exId: 'barbell-bench-press', date: '2026-05-23', weightLb: 225, loggedReps: 22, setKind: 'n', startMs: 1779551375000, lanUrl: '/clips/2026-05-23/Barbell_Bench_Press_114935_leg_2c5ca7.mp4', fileName: 'Barbell_Bench_Press_114935_leg_2c5ca7.mp4', thumb },
+    ];
+
+    const plan = planAnalyticsAndLegacySync({
+      payload: { ok: true, legacyClips: real28 },
+      sessions,
+      videos,
+      resolveLanUrl: (rel) => `http://192.168.1.152:8766${rel}`,
+    });
+
+    for (const s of plan.changedSessions) sessions.set(s.id, s);
+    for (const v of plan.addedVideos) videos.set(v.id, v);
+    for (const v of plan.updatedVideos) videos.set(v.id, v);
+    for (const sid of plan.deletedSessionIds) sessions.delete(sid);
+
+    expect(videos.size).toBe(28);
+    expect([...videos.values()].every((v) => v.thumb.startsWith('data:image/jpeg;base64,'))).toBe(true);
+    expect([...videos.values()].some((v) => v.exId === 'paused-squat')).toBe(false);
+
+    // Zero duplicate vault-* sessions on Boostcamp days
+    const vaultIds = [...sessions.keys()].filter((k) => k.startsWith('vault-')).sort();
+    expect(vaultIds).toEqual([
+      'vault-2025-11-15',
+      'vault-2025-12-10',
+      'vault-2025-12-16',
+      'vault-2026-01-04',
+      'vault-2026-05-23',
+    ]);
+
+    // Check exact 1RM records + clips across all 4 lifts
+    const allDone = [...sessions.values()].filter((s) => s.status === 'done');
+    const sq1 = repBests(exerciseSessions(allDone, 'low-bar-squat'))[1]!;
+    const dl1 = repBests(exerciseSessions(allDone, 'deadlift'))[1]!;
+    const bp1 = repBests(exerciseSessions(allDone, 'barbell-bench-press'))[1]!;
+    const pbp1 = repBests(exerciseSessions(allDone, 'paused-bench-press'))[1]!;
+
+    expect(Math.round(toDisplay(sq1.kg, 'lb'))).toBe(420);
+    expect(sq1.vidId).toBe('vault_vid_c20');
+    expect(Math.round(toDisplay(dl1.kg, 'lb'))).toBe(475);
+    expect(dl1.vidId).toBe('vault_vid_c19');
+    expect(Math.round(toDisplay(bp1.kg, 'lb'))).toBe(370);
+    expect(bp1.vidId).toBe('vault_vid_c26');
+    expect(Math.round(toDisplay(pbp1.kg, 'lb'))).toBe(365);
+    expect(pbp1.vidId).toBe('vault_vid_c24');
+
+    // Failed 500x0 must NOT win PRs or topSet or compare topLoadKg
+    const nov15 = sessions.get('vault-2025-11-15')!;
+    const dlEx = nov15.exs[0];
+    const prs = computePRs(allDone, exOrStub);
+    const failed500 = dlEx.sets.find((st) => st.id === 'vault-set-c18')!;
+    expect(prs.has(failed500.id)).toBe(false);
+    expect(topSet(dlEx, exOrStub('deadlift'))?.id).toBe('vault-set-c19');
+    const cmp = compareExerciseSessions({
+      exId: 'deadlift',
+      ex: exOrStub('deadlift'),
+      sessionA: { s: nov15, e: dlEx },
+      sessionB: null,
+      videos,
+    });
+    expect(Math.round(toDisplay(cmp.a.topLoadKg, 'lb'))).toBe(475);
+    expect(cmp.a.topReps).toBe(1);
+
+    // 100% idempotent on repeat sync
+    const repeat = planAnalyticsAndLegacySync({
+      payload: { ok: true, legacyClips: real28 },
+      sessions,
+      videos,
+      resolveLanUrl: (rel) => `http://192.168.1.152:8766${rel}`,
+    });
+    expect(repeat.addedVideos).toHaveLength(0);
+    expect(repeat.updatedVideos).toHaveLength(0);
+    expect(repeat.changedSessions).toHaveLength(0);
+    expect(repeat.deletedSessionIds).toHaveLength(0);
   });
 });

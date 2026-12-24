@@ -42,7 +42,9 @@ export function topSet(e: SessionEx, ex: Exercise | undefined): LiftSet | null {
   const w = working(e);
   if (!w.length) return null;
   if (ex?.type === 'time') return w.reduce((a, b) => ((b.r ?? 0) > (a.r ?? 0) ? b : a));
-  return w.reduce((a, b) => ((b.w ?? 0) > (a.w ?? 0) || ((b.w ?? 0) === (a.w ?? 0) && (b.r ?? 0) > (a.r ?? 0)) ? b : a));
+  const completed = w.filter((s) => (s.r ?? 0) >= 1);
+  const pool = completed.length ? completed : w;
+  return pool.reduce((a, b) => ((b.w ?? 0) > (a.w ?? 0) || ((b.w ?? 0) === (a.w ?? 0) && (b.r ?? 0) > (a.r ?? 0)) ? b : a));
 }
 
 export function fmtVolume(kg: number, unit: Unit): string {
