@@ -388,6 +388,9 @@
 - ✅ **D081** (2026-12-19) **Fix live ARM->FIRE screenRouting handoff** — Stopped stage_play from overwriting armed screen roles (moved curWbRole/curEffComp/curCubeCompAudio out of compMeta), set Wallboard main opacity=1, launched Cube with mode=companion and companion_audio.mp4 when spin=companion, checked am start errors for Hisense native stage + added it to arm expected_roles, and added stageClientVer auto-reload on SSE hello.
   - Evidence: 17/17 stage/routing tests incl. Node VM WB Main + Cube Companion->Main handoff, live SSE hello check, Playwright 0 errors
   - Files: server/armory_cam/armory_cam_server.py, server/armory_cam/show_director.py, server/armory_cam/test_armory_cam.py
+- ✅ **D133** (2026-12-24) **ryder_nightmare_active_storm_center_american_nightmare** — Active 'Jarvis, Ryder is here' show is ryder_nightmare (52s): 5s lights-out thunder/lightning pre-intro on all 3 screens + house light flicker (thunderIntroSec=5.0), middle Spin Bike plays full-bleed 1080p American Nightmare companion video + music (companionFullVideo=true) while Wallboard & Hisense play WrestleMania pyro (main), Brian mid-riff voice drop at 21.84-26.39s, old ryder_walkin dev drop disabled.
+  - Evidence: Installed armory-wallboard-tv.apk on Hisense (.230) with auto-restore to HDMI2; verified live at Denon 42 on all 4 gym cameras (storm flash, tunnel intro, 3-screen drop split, post-show lights/HDMI2/Disney+ restore), then restored Denon 70.
+  - Files: server/armory_cam/show_director.py, server/armory_cam/web/stage.html, server/armory_cam/web/wallboard_stage_overlay.html, server/armory_cam/show_studio_ui.py, server/armory_cam/web/dashboard.html, server/armory_cam/armory_cam_server.py
 
 ## strength_ui
 

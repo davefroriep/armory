@@ -8834,6 +8834,12 @@ function seekRoomSim(tSec) {
       const el = $(id);
       if (el && el.style.display !== 'none' && el.getAttribute('src')) { try { el.currentTime = clamped; } catch {} }
     });
+    if (_rsState.spec && _rsState.spec.companionFullVideo) {
+      ['rsCompVid', 'rsCompVidWallboard', 'rsCompVidHisense'].forEach(id => {
+        const cv = $(id);
+        if (cv && cv.style.display !== 'none' && cv.getAttribute('src')) { try { cv.currentTime = clamped; } catch {} }
+      });
+    }
   } else {
     const ao = $('rsAudioOnly');
     if (ao) try { ao.currentTime = clamped; } catch {}
@@ -8856,7 +8862,12 @@ function playRoomSim() {
   }
   ['rsCompVid', 'rsCompVidWallboard', 'rsCompVidHisense'].forEach(id => {
     const cv = $(id);
-    if (cv && cv.style.display !== 'none' && cv.getAttribute('src')) { try { cv.play().catch(() => {}); } catch {} }
+    if (cv && cv.style.display !== 'none' && cv.getAttribute('src')) {
+      try {
+        if (_rsState.spec && _rsState.spec.companionFullVideo) cv.currentTime = m.currentTime || 0;
+        cv.play().catch(() => {});
+      } catch {}
+    }
   });
   m.play().then(() => {
     if (!_rsState.raf) _rsState.raf = requestAnimationFrame(_rsTick);

@@ -854,6 +854,8 @@ class ShowSpec:
     companion_footer: str = ""
     companion_palette: str = "sphere_gold"
     companion_video_file: str = ""
+    companion_full_video: bool = False
+    thunder_intro_sec: float = 0.0
     overlay_footer_size: int = 32
     overlay_backdrop: bool = False
     screen_routing: dict[str, str] = field(default_factory=dict)
@@ -934,6 +936,8 @@ class ShowSpec:
             "companionFooter": self.companion_footer,
             "companionPalette": self.companion_palette or "sphere_gold",
             "companionVideoFile": self.companion_video_file,
+            "companionFullVideo": bool(self.companion_full_video),
+            "thunderIntroSec": round(float(self.thunder_intro_sec), 2),
             "overlayFooterSize": max(24, min(64, int(self.overlay_footer_size or 32))),
             "overlayBackdrop": bool(self.overlay_backdrop),
             "screenRouting": normalize_screen_routing(self.screen_routing, show_id=self.id),
@@ -1073,13 +1077,15 @@ class ShowSpec:
             exclude_main_tv=bool(raw.get("excludeMainTv", False)),
             theater_scene=t_scene,
             dj_seamless_intro=bool(raw.get("djSeamlessIntro", False)),
-            dj_drop_sec=_clamp(_f("djDropSec", 0.0), 0.0, 25.0),
+            dj_drop_sec=_clamp(_f("djDropSec", 0.0), 0.0, 35.0),
             keep_lights_off=bool(raw.get("keepLightsOff", False)),
             companion_eyebrow=str(raw.get("companionEyebrow", "") or "").strip(),
             companion_headline=str(raw.get("companionHeadline", "") or "").strip(),
             companion_footer=str(raw.get("companionFooter", "") or "").strip(),
             companion_palette=re.sub(r"[^a-z0-9_]+", "_", str(raw.get("companionPalette") or "sphere_gold").lower()).strip("_") or "sphere_gold",
             companion_video_file=validate_video_filename(str(raw.get("companionVideoFile", "") or "")) or "",
+            companion_full_video=bool(raw.get("companionFullVideo", False)),
+            thunder_intro_sec=_clamp(_f("thunderIntroSec", 0.0), 0.0, 15.0),
             overlay_footer_size=max(24, min(64, int(round(_clamp(_f("overlayFooterSize", 32.0), 24.0, 64.0))))),
             overlay_backdrop=bool(raw.get("overlayBackdrop", False)),
             screen_routing=normalize_screen_routing(raw.get("screenRouting"), show_id=sid),
@@ -3549,6 +3555,7 @@ class ShowDirector:
             "overlayBackdrop": bool(spec.overlay_backdrop),
             "dropAtSec": round(float(intro_dur), 2),
             "companionUrl": comp_url,
+            "fullVideo": bool(spec.companion_full_video),
             "scene": spec.theater_scene or "",
         }
 
@@ -3998,11 +4005,15 @@ class ShowDirector:
             if fname:
                 extra.append(_file_fingerprint(self.sources_dir / fname))
         media_spec = {k: v for k, v in spec.to_dict().items() if k not in NON_MEDIA_SPEC_KEYS}
-        # Omit default overlay styling so existing baked shows keep identical inputSig.
+        # Omit default overlay/storm styling so existing baked shows keep identical inputSig.
         if int(media_spec.get("overlayFooterSize") or 32) == 32:
             media_spec.pop("overlayFooterSize", None)
         if not media_spec.get("overlayBackdrop"):
             media_spec.pop("overlayBackdrop", None)
+        if not media_spec.get("companionFullVideo"):
+            media_spec.pop("companionFullVideo", None)
+        if float(media_spec.get("thunderIntroSec") or 0.0) <= 0.0:
+            media_spec.pop("thunderIntroSec", None)
         head = [
             "inbox-v2",
             f"preset={preset}",
@@ -4455,8 +4466,9 @@ class ShowDirector:
         return self.rendered_dir / f"{_safe_show_id(show_id)}_companion_audio.mp4"
 
     def ensure_companion_audio_mp4(self, show_id: str, *, force: bool = False) -> Path | None:
-        """Mux show.mp4 audio onto looped companion.mp4 matching exact show.mp4 duration (for Spin=Companion)."""
+        """Mux show.mp4 audio onto companion.mp4 matching exact show.mp4 duration (for Spin=Companion)."""
         sid = _safe_show_id(show_id)
+        spec = self.get_show(sid)
         show_mp4 = self.show_mp4_path(sid)
         if not self.ffmpeg_bin or not show_mp4.is_file() or show_mp4.stat().st_size < 1000:
             return None
@@ -4474,23 +4486,38 @@ class ShowDirector:
             return None
         tmp_p = out_p.with_name(f".comp_aud_{sid}_{int(time.time() * 1000)}.mp4")
         try:
-            if src_comp is not None:
-                v_in = ["-stream_loop", "-1", "-i", str(src_comp)]
+            full_vid = bool(spec and spec.companion_full_video and src_comp is not None)
+            if full_vid and src_comp is not None:
+                cmd = [
+                    self.ffmpeg_bin, "-y",
+                    "-i", str(src_comp),
+                    "-i", str(show_mp4),
+                    "-map", "0:v:0", "-map", "1:a:0",
+                    "-t", f"{dur:.3f}",
+                    "-c:v", "copy",
+                    "-c:a", "copy",
+                    "-movflags", "+faststart",
+                    "-shortest",
+                    str(tmp_p),
+                ]
             else:
-                v_in = ["-f", "lavfi", "-i", f"color=c=0x07050c:s=1280x720:r=30:d={dur:.2f}"]
-            cmd = [
-                self.ffmpeg_bin, "-y",
-                *v_in,
-                "-i", str(show_mp4),
-                "-map", "0:v:0", "-map", "1:a:0",
-                "-t", f"{dur:.3f}",
-                "-vf", "scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,setsar=1,fps=30,format=yuv420p",
-                *self._encode_video_args(bitrate_k=2200, maxrate_k=3200),
-                "-c:a", "copy",
-                "-movflags", "+faststart",
-                "-shortest",
-                str(tmp_p),
-            ]
+                if src_comp is not None:
+                    v_in = ["-stream_loop", "-1", "-i", str(src_comp)]
+                else:
+                    v_in = ["-f", "lavfi", "-i", f"color=c=0x07050c:s=1280x720:r=30:d={dur:.2f}"]
+                cmd = [
+                    self.ffmpeg_bin, "-y",
+                    *v_in,
+                    "-i", str(show_mp4),
+                    "-map", "0:v:0", "-map", "1:a:0",
+                    "-t", f"{dur:.3f}",
+                    "-vf", "scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,setsar=1,fps=30,format=yuv420p",
+                    *self._encode_video_args(bitrate_k=2200, maxrate_k=3200),
+                    "-c:a", "copy",
+                    "-movflags", "+faststart",
+                    "-shortest",
+                    str(tmp_p),
+                ]
             proc = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=120, **_no_window_kwargs())
             if proc.returncode == 0 and tmp_p.is_file() and tmp_p.stat().st_size > 1000:
                 replace_file_robust(tmp_p, out_p)
@@ -6284,10 +6311,71 @@ class ShowDirector:
     def _bake_effective_timing(spec: ShowSpec, drop_sec: float | None, total_sec: float | None) -> tuple[float, float]:
         """Drop/total seconds an inbox bake will use (rounded to the precision shows.json persists)."""
         eff_drop = float(drop_sec if drop_sec is not None else (round(float(spec.dj_drop_sec or 0.0), 2) or 13.67))
-        eff_drop = _clamp(eff_drop, 1.5, 25.0)
+        eff_drop = _clamp(eff_drop, 1.5, 35.0)
         eff_total = float(total_sec if total_sec is not None else (round(float(spec.video_hold_sec or 0.0), 1) or 37.0))
         eff_total = max(eff_drop + 3.0, _clamp(eff_total, 6.0, 120.0))
         return eff_drop, eff_total
+
+    def _generate_storm_preintro_video(
+        self,
+        out_mp4: Path,
+        *,
+        duration_sec: float,
+        flash_times: Sequence[float] = (0.75, 1.45, 3.60),
+        width: int = 1920,
+        height: int = 1080,
+        fps: int = 30,
+    ) -> float:
+        """Render a pitch-black thunder-and-lightning pre-intro video with crisp multi-flicker strikes."""
+        dur = max(0.5, float(duration_sec))
+        n_frames = max(15, int(round(dur * fps)))
+        gw, gh = 320, 180
+        yy, xx = np.mgrid[0:gh, 0:gw].astype(np.float32)
+        nx = (xx - (gw - 1) * 0.5) / ((gw - 1) * 0.5)
+        ny = (yy - (gh - 1) * 0.5) / ((gh - 1) * 0.5)
+        radial = np.clip(1.0 - 0.42 * (nx * nx + ny * ny), 0.35, 1.0).astype(np.float32)
+        sky_tint = np.array([218.0, 236.0, 255.0], dtype=np.float32)
+        bolt_tint = np.array([248.0, 252.0, 255.0], dtype=np.float32)
+        strikes = sorted(float(t) for t in flash_times if 0.0 <= float(t) < dur)
+
+        frames = bytearray()
+        for i in range(n_frames):
+            t = float(i) / float(fps)
+            full_w = 0.0
+            glow_w = 0.0
+            for idx_s, st in enumerate(strikes):
+                dt = t - st
+                if dt < 0.0 or dt > 0.65:
+                    continue
+                if dt < 0.07:
+                    full_w = max(full_w, 0.96)
+                elif dt < 0.14:
+                    full_w = max(full_w, 0.14)
+                elif dt < 0.22:
+                    full_w = max(full_w, 0.88 if (idx_s % 2 == 0) else 0.78)
+                else:
+                    glow_w = max(glow_w, 0.72 * math.exp(-(dt - 0.22) * 8.5))
+            if full_w >= glow_w and full_w > 0.005:
+                u8 = np.clip(np.round((radial * 0.25 + 0.75)[:, :, None] * (full_w * bolt_tint[None, None, :])), 0, 255).astype(np.uint8)
+            elif glow_w > 0.005:
+                u8 = np.clip(np.round(radial[:, :, None] * (glow_w * sky_tint[None, None, :])), 0, 255).astype(np.uint8)
+            else:
+                u8 = np.zeros((gh, gw, 3), dtype=np.uint8)
+            frames.extend(u8.tobytes())
+
+        cmd = [
+            self.ffmpeg_bin, "-y",
+            "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{gw}x{gh}", "-r", str(fps), "-i", "pipe:0",
+            "-vf", f"scale={width}:{height}:flags=bicubic,setsar=1,format=yuv420p",
+            "-an",
+            *self._encode_video_args(bitrate_k=4000, maxrate_k=6000),
+            str(out_mp4),
+        ]
+        proc = subprocess.run(cmd, input=bytes(frames), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=60, **_no_window_kwargs())
+        if proc.returncode != 0 or not out_mp4.is_file() or out_mp4.stat().st_size < 1000:
+            err = (proc.stderr or b"").decode("utf-8", errors="ignore")[-240:]
+            raise RuntimeError(f"Storm pre-intro encode failed: {err}")
+        return float(n_frames) / float(fps)
 
     def bake_show_from_inbox(
         self,
@@ -6348,12 +6436,17 @@ class ShowDirector:
         act3_p = _pick_role("act3") or (ordered[2] if len(ordered) >= 3 else ordered[-1])
 
         eff_drop, eff_total = pre_drop, pre_total
-        act1_dur = min(8.0, eff_drop * 0.58)
-        act2_dur = max(1.0, eff_drop - act1_dur)
+        pre_sec = _clamp(float(spec.thunder_intro_sec or 0.0), 0.0, 15.0)
+        if pre_sec > 0.0 and eff_drop <= pre_sec + 2.0:
+            pre_sec = 0.0
+        post_drop = max(2.0, eff_drop - pre_sec)
+        act1_dur = min(8.0, post_drop * 0.58)
+        act2_dur = max(1.0, post_drop - act1_dur)
         act3_dur = max(2.0, eff_total - eff_drop)
         xf = 0.40
 
         stamp = f"{threading.get_ident()}_{int(time.time() * 1000)}"
+        tmp_storm = self.rendered_dir / f".bake_storm_{sid}_{stamp}.mp4"
         tmp_vid_only = self.rendered_dir / f".bake_vid_{sid}_{stamp}.mp4"
         tmp_wav = self.rendered_dir / f".bake_aud_{sid}_{stamp}.wav"
         tmp_pre_png = self.rendered_dir / f".bake_pre_{sid}_{stamp}.png"
@@ -6366,21 +6459,54 @@ class ShowDirector:
 
         with self._multimedia_build_lock:
             try:
+                storm_flashes: list[float] = []
+                if pre_sec > 0.0:
+                    storm_flashes = sorted(
+                        float(fc.get("atSec") or 0.0)
+                        for fc in spec.fx_cues
+                        if fc.get("target") == "intro"
+                        and fc.get("type") == "flash"
+                        and 0.05 <= float(fc.get("atSec") or 0.0) < (pre_sec - 0.15)
+                    )
+                    if not storm_flashes:
+                        storm_flashes = [t for t in (0.75, 1.45, 3.60) if t < pre_sec - 0.2]
+                    self._generate_storm_preintro_video(
+                        tmp_storm,
+                        duration_sec=pre_sec + xf,
+                        flash_times=storm_flashes,
+                    )
+
                 # 1. Build visual track (continuous single-video Flow mode OR 3-act crossfade stitch)
                 if single_mode and full_p is not None:
                     full_dur = _probe_media_duration_sec(full_p, self.ffmpeg_bin)
-                    loop_args = ["-stream_loop", "-1"] if (0.1 < full_dur < eff_total - 0.1) else []
-                    inputs = [*loop_args, "-i", str(full_p)]
-                    f_parts = [
-                        (
-                            f"[0:v]trim=0:{eff_total:.3f},setpts=PTS-STARTPTS,"
-                            "scale=1920:1080:force_original_aspect_ratio=increase,"
-                            "crop=1920:1080,setsar=1,fps=30,settb=1/30,setpts=PTS-STARTPTS,"
-                            "eq=brightness=-0.04:contrast=1.05:saturation=1.06,format=yuv420p[basev]"
-                        )
-                    ]
-                    v_cur = "basev"
-                    next_idx = 1
+                    main_dur = max(2.0, eff_total - pre_sec)
+                    loop_args = ["-stream_loop", "-1"] if (0.1 < full_dur < main_dur - 0.1) else []
+                    if pre_sec > 0.0:
+                        inputs = ["-i", str(tmp_storm), *loop_args, "-i", str(full_p)]
+                        f_parts = [
+                            f"[0:v]trim=0:{pre_sec + xf:.3f},setpts=PTS-STARTPTS,fps=30,settb=1/30,format=yuv420p[st0]",
+                            (
+                                f"[1:v]trim=0:{main_dur:.3f},setpts=PTS-STARTPTS,"
+                                "scale=1920:1080:force_original_aspect_ratio=increase,"
+                                "crop=1920:1080,setsar=1,fps=30,settb=1/30,setpts=PTS-STARTPTS,"
+                                "eq=brightness=-0.04:contrast=1.05:saturation=1.06,format=yuv420p[mainv]"
+                            ),
+                            f"[st0][mainv]xfade=transition=fade:duration={xf:.2f}:offset={pre_sec:.3f}[basev]",
+                        ]
+                        v_cur = "basev"
+                        next_idx = 2
+                    else:
+                        inputs = [*loop_args, "-i", str(full_p)]
+                        f_parts = [
+                            (
+                                f"[0:v]trim=0:{eff_total:.3f},setpts=PTS-STARTPTS,"
+                                "scale=1920:1080:force_original_aspect_ratio=increase,"
+                                "crop=1920:1080,setsar=1,fps=30,settb=1/30,setpts=PTS-STARTPTS,"
+                                "eq=brightness=-0.04:contrast=1.05:saturation=1.06,format=yuv420p[basev]"
+                            )
+                        ]
+                        v_cur = "basev"
+                        next_idx = 1
                 else:
                     def _seg_filter(idx: int, dur_s: float, label: str, bright: float = -0.04) -> str:
                         return (
@@ -6390,20 +6516,39 @@ class ShowDirector:
                             f"eq=brightness={bright:.2f}:contrast=1.06:saturation=1.08,format=yuv420p[{label}]"
                         )
 
-                    inputs = [
-                        "-stream_loop", "-1", "-i", str(act1_p),
-                        "-stream_loop", "-1", "-i", str(act2_p),
-                        "-stream_loop", "-1", "-i", str(act3_p),
-                    ]
-                    f_parts = [
-                        _seg_filter(0, act1_dur + xf, "a1", -0.06),
-                        _seg_filter(1, act2_dur + xf, "a2", -0.04),
-                        _seg_filter(2, act3_dur, "a3", -0.03),
-                        f"[a1][a2]xfade=transition=fade:duration={xf:.2f}:offset={act1_dur:.3f}[a12]",
-                        f"[a12][a3]xfade=transition=fadeblack:duration={xf:.2f}:offset={eff_drop:.3f}[basev]",
-                    ]
-                    v_cur = "basev"
-                    next_idx = 3
+                    if pre_sec > 0.0:
+                        inputs = [
+                            "-i", str(tmp_storm),
+                            "-stream_loop", "-1", "-i", str(act1_p),
+                            "-stream_loop", "-1", "-i", str(act2_p),
+                            "-stream_loop", "-1", "-i", str(act3_p),
+                        ]
+                        f_parts = [
+                            f"[0:v]trim=0:{pre_sec + xf:.3f},setpts=PTS-STARTPTS,fps=30,settb=1/30,format=yuv420p[st0]",
+                            _seg_filter(1, act1_dur + xf, "a1", -0.06),
+                            _seg_filter(2, act2_dur + xf, "a2", -0.04),
+                            _seg_filter(3, act3_dur, "a3", -0.03),
+                            f"[st0][a1]xfade=transition=fade:duration={xf:.2f}:offset={pre_sec:.3f}[sa1]",
+                            f"[sa1][a2]xfade=transition=fade:duration={xf:.2f}:offset={pre_sec + act1_dur:.3f}[sa12]",
+                            f"[sa12][a3]xfade=transition=fadeblack:duration={xf:.2f}:offset={eff_drop:.3f}[basev]",
+                        ]
+                        v_cur = "basev"
+                        next_idx = 4
+                    else:
+                        inputs = [
+                            "-stream_loop", "-1", "-i", str(act1_p),
+                            "-stream_loop", "-1", "-i", str(act2_p),
+                            "-stream_loop", "-1", "-i", str(act3_p),
+                        ]
+                        f_parts = [
+                            _seg_filter(0, act1_dur + xf, "a1", -0.06),
+                            _seg_filter(1, act2_dur + xf, "a2", -0.04),
+                            _seg_filter(2, act3_dur, "a3", -0.03),
+                            f"[a1][a2]xfade=transition=fade:duration={xf:.2f}:offset={act1_dur:.3f}[a12]",
+                            f"[a12][a3]xfade=transition=fadeblack:duration={xf:.2f}:offset={eff_drop:.3f}[basev]",
+                        ]
+                        v_cur = "basev"
+                        next_idx = 3
                 if overlay_title:
                     # Title art must use the palette chosen for THIS bake (it is persisted below),
                     # not the show's previous palette.
@@ -6416,8 +6561,9 @@ class ShowDirector:
                     if ok_pre and ok_hero:
                         inputs += ["-loop", "1", "-t", f"{eff_total:.2f}", "-i", str(tmp_pre_png)]
                         inputs += ["-loop", "1", "-t", f"{eff_total:.2f}", "-i", str(tmp_hero_png)]
+                        pre_ov_start = pre_sec + 0.35
                         f_parts.append(
-                            f"[{v_cur}][{next_idx}:v]overlay=0:0:enable='between(t,0.35,{eff_drop:.2f})'[vp1]"
+                            f"[{v_cur}][{next_idx}:v]overlay=0:0:enable='between(t,{pre_ov_start:.2f},{eff_drop:.2f})'[vp1]"
                         )
                         f_parts.append(
                             f"[vp1][{next_idx + 1}:v]overlay=0:0:enable='gte(t,{eff_drop:.2f})'[vp2]"
@@ -6455,25 +6601,81 @@ class ShowDirector:
                 elif spec.source_file and (self.sources_dir / spec.source_file).is_file():
                     src_audio_path = self.sources_dir / spec.source_file
 
+                main_audio_sec = max(2.0, eff_total - pre_sec)
                 if src_audio_path is not None:
-                    ent_pcm, _ = self._extract_source_video_audio(src_audio_path, tmp_wav, target_sr=STAGE_VIDEO_SR, max_sec=eff_total)
+                    ent_pcm, _ = self._extract_source_video_audio(src_audio_path, tmp_wav, target_sr=STAGE_VIDEO_SR, max_sec=main_audio_sec)
                 else:
-                    ent_pcm = np.zeros((int(round(eff_total * STAGE_VIDEO_SR)), 2), dtype=np.float32)
+                    ent_pcm = np.zeros((int(round(main_audio_sec * STAGE_VIDEO_SR)), 2), dtype=np.float32)
 
-                target_n = int(round(eff_total * STAGE_VIDEO_SR))
-                if ent_pcm.shape[0] < target_n:
-                    ent_pcm = np.concatenate([ent_pcm, np.zeros((target_n - ent_pcm.shape[0], 2), dtype=np.float32)], axis=0)
+                main_target_n = int(round(main_audio_sec * STAGE_VIDEO_SR))
+                if ent_pcm.shape[0] < main_target_n:
+                    ent_pcm = np.concatenate([ent_pcm, np.zeros((main_target_n - ent_pcm.shape[0], 2), dtype=np.float32)], axis=0)
                 else:
-                    ent_pcm = ent_pcm[:target_n]
+                    ent_pcm = ent_pcm[:main_target_n]
 
                 spec_for_mix = ShowSpec.from_dict({
+                    **spec.to_dict(),
+                    "djDropSec": post_drop if pre_sec > 0.0 else eff_drop,
+                    "djSeamlessIntro": True,
+                    "addThunder": False if pre_sec > 0.0 else spec.add_thunder,
+                })
+                arena_pcm, _ = self._mix_dj_seamless_audio(spec_for_mix, ent_pcm, sr=STAGE_VIDEO_SR)
+
+                if pre_sec > 0.0:
+                    pre_n = int(round(pre_sec * STAGE_VIDEO_SR))
+                    total_n = int(round(eff_total * STAGE_VIDEO_SR))
+                    mixed_pcm = np.zeros((total_n, 2), dtype=np.float32)
+                    # Smooth 0.25s entry on arena track so thunder tail flows seamlessly into Act 1
+                    fade_in_n = min(arena_pcm.shape[0], int(round(0.25 * STAGE_VIDEO_SR)))
+                    if fade_in_n > 4:
+                        ramp_in = np.linspace(0.0, 1.0, fade_in_n, dtype=np.float32)[:, None]
+                        arena_pcm = arena_pcm.copy()
+                        arena_pcm[:fade_in_n] *= ramp_in
+                    mix_into(mixed_pcm, arena_pcm, pre_n, gain=1.0)
+
+                    # Real studio thunder rumble + lightning cracks overlapping 1.4s cleanly into Act 1
+                    storm_tail = 1.4
+                    storm_dur = min(eff_total, pre_sec + storm_tail)
+                    rumble = load_studio_fx_stereo(
+                        self.fx_dir, "thunder_rumble.wav", storm_dur,
+                        allow_default_fallback=self.allow_network,
+                        swell_sec=0.14, fade_out_sec=1.35, sr=STAGE_VIDEO_SR,
+                    )
+                    if rumble is None:
+                        rumble = synth_thunder_rumble_stereo(storm_dur, sr=STAGE_VIDEO_SR, crack_at_sec=storm_flashes[0] if storm_flashes else 0.75)
+                    storm_bus = (rumble * 0.78).astype(np.float32)
+                    crack_times = [storm_flashes[0]] if storm_flashes else [0.75]
+                    if len(storm_flashes) >= 3 and (storm_flashes[-1] - storm_flashes[0]) >= 1.8:
+                        crack_times.append(storm_flashes[-1])
+                    for c_idx, c_at in enumerate(crack_times):
+                        c_len = max(1.2, min(3.4, storm_dur - c_at))
+                        crack = load_studio_fx_stereo(
+                            self.fx_dir, "thunder_crack.wav", c_len,
+                            allow_default_fallback=self.allow_network,
+                            swell_sec=0.015, fade_out_sec=min(1.1, c_len * 0.45), sr=STAGE_VIDEO_SR,
+                        )
+                        if crack is not None:
+                            mix_into(storm_bus, crack, int(round(c_at * STAGE_VIDEO_SR)), gain=(0.76 if c_idx == 0 else 0.62))
+                    # Duck storm tail slightly once announcer starts in Act 1
+                    ann_start_abs = pre_sec + max(0.25, float(spec.intro_start_sec or 0.25))
+                    tail_duck_start = int(round(ann_start_abs * STAGE_VIDEO_SR))
+                    if tail_duck_start < storm_bus.shape[0]:
+                        rem_s = storm_bus.shape[0] - tail_duck_start
+                        storm_bus[tail_duck_start:] *= np.linspace(0.65, 0.0, rem_s, dtype=np.float32)[:, None]
+                    mix_into(mixed_pcm, storm_bus, 0, gain=1.0)
+                    pk_st = float(np.max(np.abs(mixed_pcm)))
+                    if pk_st > 0.88:
+                        mixed_pcm = mixed_pcm * (0.86 / pk_st)
+                else:
+                    mixed_pcm = arena_pcm
+
+                spec_for_drops = ShowSpec.from_dict({
                     **spec.to_dict(),
                     "djDropSec": eff_drop,
                     "djSeamlessIntro": True,
                 })
-                mixed_pcm, _ = self._mix_dj_seamless_audio(spec_for_mix, ent_pcm, sr=STAGE_VIDEO_SR)
                 mixed_pcm, drop_timings = self._mix_timed_drops_into_pcm(
-                    spec_for_mix, mixed_pcm, sr=STAGE_VIDEO_SR, drop_sec=eff_drop,
+                    spec_for_drops, mixed_pcm, sr=STAGE_VIDEO_SR, drop_sec=eff_drop,
                 )
                 tmp_wav.write_bytes(encode_stereo_pcm16_wav(mixed_pcm, sr=STAGE_VIDEO_SR))
 
@@ -6496,26 +6698,39 @@ class ShowDirector:
                     return {"ok": False, "error": f"Show MP4 mux failed: {err}"}
                 replace_file_robust(tmp_out, out_mp4)
 
-                # 4. Optional tight looping companion MP4
+                # 4. Companion MP4 (full-duration 1080p synced video OR tight 16s ambient loop)
                 comp_item = scan.get("companion")
                 comp_ready = False
                 if comp_item:
                     c_src = idir / comp_item["name"]
-                    c_cmd = [
-                        self.ffmpeg_bin, "-y",
-                        "-i", str(c_src),
-                        "-t", "16",
-                        "-an",
-                        "-vf", "scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,setsar=1,fps=30,eq=brightness=-0.08,format=yuv420p",
-                        *self._encode_video_args(bitrate_k=2600, maxrate_k=3600),
-                        "-movflags", "+faststart",
-                        str(tmp_comp),
-                    ]
-                    cp = subprocess.run(c_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=120, **_no_window_kwargs())
+                    if spec.companion_full_video:
+                        c_cmd = [
+                            self.ffmpeg_bin, "-y",
+                            "-i", str(c_src),
+                            "-t", f"{eff_total:.2f}",
+                            "-an",
+                            "-vf", "scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,setsar=1,fps=30,format=yuv420p",
+                            *self._encode_video_args(bitrate_k=4400, maxrate_k=6200),
+                            "-movflags", "+faststart",
+                            str(tmp_comp),
+                        ]
+                    else:
+                        c_cmd = [
+                            self.ffmpeg_bin, "-y",
+                            "-i", str(c_src),
+                            "-t", "16",
+                            "-an",
+                            "-vf", "scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,setsar=1,fps=30,eq=brightness=-0.08,format=yuv420p",
+                            *self._encode_video_args(bitrate_k=2600, maxrate_k=3600),
+                            "-movflags", "+faststart",
+                            str(tmp_comp),
+                        ]
+                    cp = subprocess.run(c_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=180, **_no_window_kwargs())
                     if cp.returncode == 0 and tmp_comp.is_file() and tmp_comp.stat().st_size > 1000:
                         replace_file_robust(tmp_comp, comp_out)
                         comp_ready = True
-                        self.archive_companion_clip(comp_out, label=f"{sid}_companion")
+                        if not spec.companion_full_video:
+                            self.archive_companion_clip(comp_out, label=f"{sid}_companion")
 
                 size_bytes = int(out_mp4.stat().st_size)
                 true_peak = self._measure_true_peak_dbfs(out_mp4)
@@ -6573,7 +6788,7 @@ class ShowDirector:
                     self.ensure_companion_audio_mp4(sid, force=True)
                 return {**meta, "status": self.status_dict()}
             finally:
-                for p in (tmp_vid_only, tmp_wav, tmp_pre_png, tmp_hero_png, tmp_out, tmp_comp):
+                for p in (tmp_storm, tmp_vid_only, tmp_wav, tmp_pre_png, tmp_hero_png, tmp_out, tmp_comp):
                     try:
                         p.unlink(missing_ok=True)
                     except Exception:
@@ -7833,12 +8048,28 @@ class ShowDirector:
                         h_host = str(self.displays.get_config().primary.host or "").strip()
                         h_port = int(self.displays.get_config().primary.adb_port or 5555)
                         h_ser = f"{h_host}:{h_port}" if (h_host and ":" not in h_host) else h_host
+                        if h_ser and not self._tcp_port_open(h_host, h_port, timeout=0.65):
+                            try:
+                                self.displays.execute("primary", "on")
+                            except Exception:
+                                pass
+                            if self.allow_network:
+                                deadline_h = time.monotonic() + 2.0
+                                while time.monotonic() < deadline_h and not cancel_ev.is_set():
+                                    if self._tcp_port_open(h_host, h_port, timeout=0.45):
+                                        break
+                                    time.sleep(0.25)
                         if h_ser and self._tcp_port_open(h_host, h_port, timeout=0.65):
                             st_h, _ = self.adb._connect_and_status(h_ser)
                             if st_h == "device":
                                 try:
-                                    h_url = f"{base_url}/stage?role=hisense&muted=1&mode={h_role}&runId={run_id}"
+                                    scene_q = f"&scene={urllib.parse.quote(spec.theater_scene, safe='')}" if spec.theater_scene else ""
+                                    h_url = (
+                                        f"{base_url}/stage?role=hisense&muted=1&mode={h_role}"
+                                        f"&runId={run_id}&videoUrl={urllib.parse.quote(video_url, safe='')}{scene_q}"
+                                    )
                                     cmd_h = (
+                                        "input keyevent 224; media volume --stream 3 --set 0; "
                                         f"am start -a android.intent.action.VIEW -d {shlex.quote(h_url)} "
                                         "-n com.froriep.armorywallboard/.WallboardActivity"
                                     )
@@ -7883,6 +8114,10 @@ class ShowDirector:
                         cube_is_comp = (routing.get("spin") == "companion" and bool(comp_audio_url))
                         cube_init_url = comp_audio_url if cube_is_comp else video_url
                         cube_mode_q = "&mode=companion" if cube_is_comp else ""
+                        if cube_is_comp and spec.companion_full_video:
+                            cube_mode_q += "&fullVideo=1"
+                        if spec.theater_scene:
+                            cube_mode_q += f"&scene={urllib.parse.quote(spec.theater_scene, safe='')}"
                         stage_url = (
                             f"{base_url}/stage?role=cube&audio=1{cube_mode_q}"
                             f"&runId={run_id}&videoUrl={urllib.parse.quote(cube_init_url, safe='')}"
@@ -8019,14 +8254,19 @@ class ShowDirector:
                             except Exception as exc:
                                 prestage[key] = {"ok": False, "error": str(exc)}
                     else:
-                        # Live mode: block only on Cube (3.5s) and Denon (1.2s); let secondary TVs wake asynchronously
-                        for key, limit in (("cube", 3.5), ("denon", 1.2)):
+                        # Live mode: block on Cube (3.5s), Denon (1.2s), and native Hisense (within the same 3.2s window)
+                        live_wait_targets: list[tuple[str, float]] = [("cube", 3.5), ("denon", 1.2)]
+                        if (routing.get("hisense") == "companion") or (routing.get("hisense") == "main" and routing.get("spin") == "companion"):
+                            live_wait_targets.append(("tv", 3.2))
+                        for key, limit in live_wait_targets:
                             rem_t = max(0.15, limit - (time.monotonic() - t_pre0))
                             try:
                                 prestage[key] = futs[key].result(timeout=rem_t)
                             except Exception as exc:
                                 prestage[key] = {"ok": False, "timeout": True, "error": str(exc)}
                         for key in ("tv", "spin", "wallboard"):
+                            if key in prestage:
+                                continue
                             fut = futs[key]
                             if fut.done():
                                 try:
@@ -8456,6 +8696,24 @@ class ShowDirector:
                     self._restore_wallboard_tv(force_stop_youtube=False)
                 except Exception:
                     pass
+                if (
+                    (bool(out_res.get("prestage", {}).get("tv", {}).get("nativeStage")) or self.has_stage_client("hisense"))
+                    and self.displays is not None
+                    and self.adb is not None
+                ):
+                    try:
+                        h_host = str(self.displays.get_config().primary.host or "").strip()
+                        h_port = int(self.displays.get_config().primary.adb_port or 5555)
+                        h_ser = f"{h_host}:{h_port}" if (h_host and ":" not in h_host) else h_host
+                        if h_ser:
+                            st_h, _ = self.adb._connect_and_status(h_ser)
+                            if st_h == "device":
+                                self.adb._run(["-s", h_ser, "shell", "am force-stop com.froriep.armorywallboard"], timeout=4.0)
+                                if hasattr(self.adb, "disconnect_serial"):
+                                    self.adb.disconnect_serial(h_ser)
+                        self.displays._control_primary("hdmi2")
+                    except Exception:
+                        pass
                 if cube_stage_launched and cube_ser and self.adb is not None:
                     try:
                         st, _ = self.adb._connect_and_status(cube_ser)
@@ -9303,6 +9561,24 @@ class ShowDirector:
                     self._restore_wallboard_tv(force_stop_youtube=False)
                 except Exception:
                     pass
+                if (
+                    (bool(out_res.get("prestage", {}).get("tv", {}).get("nativeStage")) or self.has_stage_client("hisense"))
+                    and self.displays is not None
+                    and self.adb is not None
+                ):
+                    try:
+                        h_host = str(self.displays.get_config().primary.host or "").strip()
+                        h_port = int(self.displays.get_config().primary.adb_port or 5555)
+                        h_ser = f"{h_host}:{h_port}" if (h_host and ":" not in h_host) else h_host
+                        if h_ser:
+                            st_h, _ = self.adb._connect_and_status(h_ser)
+                            if st_h == "device":
+                                self.adb._run(["-s", h_ser, "shell", "am force-stop com.froriep.armorywallboard"], timeout=4.0)
+                                if hasattr(self.adb, "disconnect_serial"):
+                                    self.adb.disconnect_serial(h_ser)
+                        self.displays._control_primary("hdmi2")
+                    except Exception:
+                        pass
             if cube_launched and cube_ser and self.adb is not None:
                 try:
                     st, _ = self.adb._connect_and_status(cube_ser)

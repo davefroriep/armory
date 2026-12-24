@@ -48,6 +48,11 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
   var isArmedInit = (q.get('armed') === '1');
   var useAudio = (!isComp) && (q.get('audio') === '1' || (q.get('muted') !== '1' && role === 'cube'));
   var vid = document.getElementById('stVid');
+  var isFullVidInit = (q.get('fullVideo') === '1');
+  var initScene = (q.get('scene') || '').toLowerCase();
+  var beamL = document.getElementById('stBeamL');
+  var beamR = document.getElementById('stBeamR');
+  var textEl = document.getElementById('stText');
   var compBox = document.getElementById('stComp');
   var compVid = document.getElementById('stCompVid');
   var crest = document.getElementById('stCrest');
@@ -76,7 +81,27 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
   var compMeta = null;
   var curEffComp = isComp;
   var curCubeCompAudio = (role === 'cube' && isComp);
-  var STAGE_CLIENT_VER = '2026-12-19-routing-v2';
+  var curFullVid = isFullVidInit;
+  var curScene = initScene;
+  var STAGE_CLIENT_VER = '2026-12-24-fullcomp-v3';
+
+  function applyStageTheme(){
+    var isThunder = (curScene === 'thunder');
+    if (flashEl){
+      flashEl.style.background = isThunder
+        ? 'radial-gradient(circle,#ffffff 0%,#e0f2fe 45%,rgba(96,165,250,0.88) 100%)'
+        : 'radial-gradient(circle,#fff9e6 0%,#f2c668 48%,rgba(195,58,215,0.8) 100%)';
+    }
+    if (compBox) compBox.style.background = curFullVid ? '#000' : '';
+    if (compVid){
+      compVid.style.opacity = curFullVid ? '1' : '0.62';
+      compVid.style.objectFit = curFullVid ? 'contain' : 'cover';
+    }
+    [beamL, beamR, ringEl, textEl].forEach(function(el){
+      if (el) el.style.display = curFullVid ? 'none' : '';
+    });
+  }
+  applyStageTheme();
 
   function buildFlashWindows(list){
     var out = [];
@@ -124,7 +149,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
     }
     if (flashEl){
       flashEl.style.display = lit ? 'block' : 'none';
-      flashEl.style.opacity = lit ? '0.45' : '0';
+      flashEl.style.opacity = lit ? (curScene === 'thunder' ? '0.82' : '0.45') : '0';
     }
     flashRaf = requestAnimationFrame(tickFlash);
   }
@@ -189,6 +214,9 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
     footEl.style.opacity = '0';
     curEffComp = isComp;
     curCubeCompAudio = (role === 'cube' && isComp);
+    curFullVid = isFullVidInit;
+    curScene = initScene;
+    applyStageTheme();
   }
 
   function applyCompMeta(ev){
@@ -197,14 +225,22 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
       headline: String((ev && ev.showId) || 'THE ARMORY').replace(/_walkin/gi, '').toUpperCase(),
       footer: 'LIVE AT THE ARMORY',
       dropAtSec: Number((ev && ev.introDurationSec) || 8.0),
-      companionUrl: ''
+      companionUrl: '',
+      fullVideo: isFullVidInit,
+      scene: initScene
     };
+    if (ev && ev.companion){
+      if (typeof ev.companion.fullVideo === 'boolean') curFullVid = ev.companion.fullVideo;
+      if (ev.companion.scene) curScene = String(ev.companion.scene).toLowerCase();
+    }
+    applyStageTheme();
     eyeEl.textContent = compMeta.eyebrow || '';
     headEl.textContent = compMeta.headline || '';
     footEl.textContent = compMeta.footer || '';
   }
 
   function revealCompDrop(){
+    if (curFullVid) return;
     pulseFlash(260, 0.72);
     ringEl.style.borderColor = 'rgba(242,198,104,0.88)';
     ringEl.style.boxShadow = '0 0 140px rgba(242,198,104,0.44),inset 0 0 80px rgba(195,58,215,0.36)';
@@ -267,7 +303,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
         compVid.style.display = 'none';
         compVid.muted = !curCubeCompAudio;
         compVid.volume = curCubeCompAudio ? 1.0 : 0.0;
-        compVid.loop = !curCubeCompAudio;
+        compVid.loop = !(curCubeCompAudio || curFullVid);
         compVid.oncanplay = sendReady;
         compVid.onloadeddata = sendReady;
         compVid.onerror = sendReady;
@@ -335,7 +371,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
       }
       flashWindows.forEach(function(w){
         var dm = Math.round((w.t0 - elapsed) * 1000);
-        if (dm >= 0) flashTimers.push(setTimeout(function(){ pulseFlash(Math.round((w.t1 - w.t0) * 1000), 0.35); }, dm));
+        if (dm >= 0) flashTimers.push(setTimeout(function(){ pulseFlash(Math.round((w.t1 - w.t0) * 1000), curScene === 'thunder' ? 0.82 : 0.35); }, dm));
       });
       postAck('playing', curRunId);
       return;

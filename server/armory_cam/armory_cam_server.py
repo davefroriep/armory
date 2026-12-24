@@ -314,7 +314,7 @@ def _render_dashboard_html() -> str:
 
 
 FALLBACK_WALLBOARD_HTML = _load_web_html("fallback_wallboard.html")
-STAGE_CLIENT_VER = "2026-12-19-routing-v2"
+STAGE_CLIENT_VER = "2026-12-24-fullcomp-v3"
 WALLBOARD_STAGE_OVERLAY_SNIPPET = _load_web_html("wallboard_stage_overlay.html")
 STAGE_PAGE_HTML = _load_web_html("stage.html")
 

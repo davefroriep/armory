@@ -493,8 +493,16 @@ function _rsApplyScreenRoutingMedia(spec) {
     if (sl.role === 'companion') {
       if (v) { v.style.display = 'none'; try { v.pause(); } catch {} }
       if (ap) ap.style.display = 'none';
-      if (cb) cb.style.display = 'flex';
+      const fullComp = Boolean(spec.companionFullVideo);
+      if (cb) {
+        cb.style.display = 'flex';
+        cb.style.background = fullComp ? '#000' : '';
+        cb.querySelectorAll('.rs-comp-txt,.rs-comp-ring').forEach(el => { el.style.display = fullComp ? 'none' : ''; });
+      }
       if (cv) {
+        cv.loop = !fullComp;
+        cv.style.opacity = fullComp ? '1' : '';
+        cv.style.objectFit = fullComp ? 'contain' : '';
         if (compSrc) {
           if (cv.getAttribute('src') !== compSrc) { cv.src = compSrc; cv.load(); }
           cv.style.display = 'block';

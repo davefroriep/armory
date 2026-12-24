@@ -49,7 +49,7 @@
   var compMeta = null;
   var curWbRole = 'companion';
   var curVideoUrl = '';
-  var STAGE_CLIENT_VER = '2026-12-19-routing-v2';
+  var STAGE_CLIENT_VER = '2026-12-24-fullcomp-v3';
 
   function buildFlashWindows(list){
     var out = [];
@@ -154,6 +154,11 @@
     if (eyeEl) eyeEl.textContent = compMeta.eyebrow || '';
     if (headEl) headEl.textContent = compMeta.headline || '';
     if (footEl) footEl.textContent = compMeta.footer || '';
+    if (flashEl){
+      flashEl.style.background = (String(compMeta.scene || '').toLowerCase() === 'thunder')
+        ? 'radial-gradient(circle,#ffffff 0%,#e0f2fe 45%,rgba(96,165,250,0.88) 100%)'
+        : 'radial-gradient(circle,#fff9e6 0%,#f2c668 48%,rgba(195,58,215,0.8) 100%)';
+    }
   }
 
   function prepareStage(ev, isArm){
@@ -230,10 +235,11 @@
         } catch(e){}
         vid.play().catch(function(){});
       }
+      var flAlpha = (compMeta && String(compMeta.scene || '').toLowerCase() === 'thunder') ? 0.82 : 0.38;
       flashWindows.forEach(function(w){
         var delayMs = Math.round((w.t0 - elapsed) * 1000);
         if (delayMs >= 0){
-          flashTimers.push(setTimeout(function(){ pulseFlash(Math.round((w.t1 - w.t0) * 1000), 0.38); }, delayMs));
+          flashTimers.push(setTimeout(function(){ pulseFlash(Math.round((w.t1 - w.t0) * 1000), flAlpha); }, delayMs));
         }
       });
       postAck('playing', curRunId);
