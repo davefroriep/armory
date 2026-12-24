@@ -1,5 +1,16 @@
 [
   {
+    "tag": "v0.248",
+    "date": "2026-12-23",
+    "title": "Transition light bar, full-screen flash & treadmill Intervals sync",
+    "changes": [
+      "Added a height-locked 5+5 top transition light bar and full-screen peripheral color wash across all timed cardio workouts (Treadmill, AirBike, and Spin) so you never miss Run/Rest changes while watching a movie.",
+      "Counts down 5→1 symmetrically inward (amber-to-red before Run/Work, cyan before Rest/Walk) with a 4-second full-screen flash burst on transition, then settles to a calm dim cruise bar.",
+      "Indoor treadmill and ruck TCX uploads now include cumulative virtual elevation from speed and incline so Intervals.icu tracks vertical gain and Grade Adjusted Pace.",
+      "Treadmill workout rep notes now log actual running speed (e.g. 5.5mph@156) instead of 0W."
+    ]
+  },
+  {
     "tag": "v0.247",
     "date": "2026-12-22",
     "title": "Cleaner full-width toast & What's New banner layout",

@@ -130,6 +130,96 @@ a.cal-empty { color: var(--blue); }
 
 /* ---------- HUD ---------- */
 .hud { display: flex; flex-direction: column; min-height: calc(100dvh - var(--sat)); padding-bottom: calc(14px + var(--sab)); }
+.hud-beacon {
+  flex: none;
+  height: 14px;
+  min-height: 14px;
+  max-height: 14px;
+  margin: 0 16px 6px;
+  padding: 2px 4px;
+  border-radius: 7px;
+  background: rgba(15, 19, 26, .88);
+  border: 1px solid rgba(255, 255, 255, .06);
+  display: grid;
+  grid-template-columns: 1fr 10px 1fr;
+  align-items: center;
+  --bc-r: 56;
+  --bc-g: 189;
+  --bc-b: 248;
+}
+.hud-beacon[data-tone='run'] { --bc-r: 239; --bc-g: 68; --bc-b: 68; }
+.hud-beacon[data-tone='rest'] { --bc-r: 34; --bc-g: 211; --bc-b: 238; }
+.hud-beacon[data-tone='up'] { --bc-r: 255; --bc-g: 112; --bc-b: 34; }
+.hud-beacon[data-tone='up'][data-urgent='1'] { --bc-r: 255; --bc-g: 68; --bc-b: 42; }
+.hud-beacon[data-tone='down'] { --bc-r: 34; --bc-g: 211; --bc-b: 238; }
+.hud-beacon .hb-wing { display: grid; grid-template-columns: repeat(5, 1fr); gap: 3px; height: 100%; align-items: center; }
+.hud-beacon .hb-gap { height: 4px; border-radius: 2px; background: rgba(255, 255, 255, .08); margin: 0 2px; }
+.hud-beacon i {
+  display: block;
+  height: 8px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, .06);
+  transition: background-color 80ms linear, box-shadow 80ms linear, opacity 80ms linear;
+}
+.hud-beacon[data-stage='idle'] i.lit {
+  background: rgba(var(--bc-r), var(--bc-g), var(--bc-b), .18);
+}
+.hud-beacon[data-stage='cruise'] i.lit {
+  background: rgba(var(--bc-r), var(--bc-g), var(--bc-b), .24);
+}
+.hud-beacon[data-stage='countdown'] i.lit {
+  background: rgb(var(--bc-r), var(--bc-g), var(--bc-b));
+  box-shadow: 0 0 12px 2px rgba(var(--bc-r), var(--bc-g), var(--bc-b), .85);
+  animation: beaconPulse .55s ease-in-out infinite alternate;
+}
+.hud-beacon[data-stage='countdown'][data-urgent='1'] i.lit {
+  animation: beaconPulse .24s ease-in-out infinite alternate;
+}
+.hud-beacon[data-stage='flash'] i.lit {
+  background: rgb(var(--bc-r), var(--bc-g), var(--bc-b));
+  box-shadow: 0 0 16px 3px rgba(var(--bc-r), var(--bc-g), var(--bc-b), .95);
+  animation: beaconFlash .32s ease-in-out infinite alternate;
+}
+
+.hud-wash {
+  position: fixed;
+  inset: 0;
+  z-index: 35;
+  pointer-events: none;
+  opacity: 0;
+  --wc-r: 56;
+  --wc-g: 189;
+  --wc-b: 248;
+  background:
+    radial-gradient(ellipse at 50% 0%, rgba(var(--wc-r), var(--wc-g), var(--wc-b), .56) 0%, rgba(var(--wc-r), var(--wc-g), var(--wc-b), .24) 48%, rgba(var(--wc-r), var(--wc-g), var(--wc-b), .16) 100%);
+  box-shadow:
+    inset 0 10px 28px 0 rgba(var(--wc-r), var(--wc-g), var(--wc-b), .92),
+    inset 0 0 38px 6px rgba(var(--wc-r), var(--wc-g), var(--wc-b), .62);
+  transition: opacity 140ms ease-out;
+}
+.hud-wash[data-tone='up'] { --wc-r: 255; --wc-g: 120; --wc-b: 28; }
+.hud-wash[data-tone='up'][data-urgent='1'] { --wc-r: 255; --wc-g: 62; --wc-b: 38; }
+.hud-wash[data-tone='down'] { --wc-r: 20; --wc-g: 215; --wc-b: 245; }
+.hud-wash[data-tone='run'] { --wc-r: 239; --wc-g: 68; --wc-b: 68; }
+.hud-wash[data-tone='rest'] { --wc-r: 34; --wc-g: 211; --wc-b: 238; }
+.hud-wash[data-stage='countdown'] {
+  opacity: .72;
+  animation: washPulse .55s ease-in-out infinite alternate;
+}
+.hud-wash[data-stage='countdown'][data-urgent='1'] {
+  opacity: .92;
+  animation: washPulseUrgent .24s ease-in-out infinite alternate;
+}
+.hud-wash[data-stage='flash'] {
+  opacity: 1;
+  animation: washFlash .32s ease-in-out infinite alternate;
+}
+@keyframes beaconPulse { from { opacity: 1; } to { opacity: .38; } }
+@keyframes beaconFlash { from { opacity: 1; } to { opacity: .48; } }
+@keyframes washPulse { from { opacity: .78; } to { opacity: .26; } }
+@keyframes washPulseUrgent { from { opacity: .96; } to { opacity: .34; } }
+@keyframes washFlash { from { opacity: 1; } to { opacity: .36; } }
+
 .hud-top { padding: 0 16px; }
 .overview { display: flex; justify-content: space-between; align-items: center; gap: 8px; height: 18px; color: var(--mut); font-size: .76rem; font-weight: 700; letter-spacing: .04em; margin-bottom: 6px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .overview > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }

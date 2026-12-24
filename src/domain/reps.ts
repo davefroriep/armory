@@ -7,6 +7,7 @@ export interface RepStat {
   n: number;
   sec: number;
   avgW: number;
+  avgMph?: number;
   hrStart: number;
   hrEnd: number;
   hrPeak: number;
@@ -32,9 +33,11 @@ export function repStats(segments: readonly Segment[], samples: readonly Sample[
         const hr = win.filter((s) => s.hr > 0).map((s) => s.hr);
         const tailHr = win.slice(-4).filter((s) => s.hr > 0).map((s) => s.hr);
         const headHr = win.slice(0, 3).filter((s) => s.hr > 0).map((s) => s.hr);
+        const spds = win.filter((s) => s.spd != null && s.spd > 0).map((s) => s.spd! / 1.609344);
         out.push({
           kind: g.kind, n: ++count[g.kind], sec: Math.round(g.seconds),
           avgW: mean(win.map((s) => s.w)),
+          ...(spds.length ? { avgMph: mean(spds) } : {}),
           hrStart: Math.round(mean(headHr)), hrEnd: Math.round(mean(tailHr)), hrPeak: hr.length ? Math.max(...hr) : 0,
         });
       }
@@ -51,7 +54,15 @@ export function repNote(stats: readonly RepStat[]): string {
   const work = stats.filter((r) => r.kind === 'work');
   const rest = stats.filter((r) => r.kind === 'rest');
   if (!work.length) return '';
-  const parts = [`Reps ${work.map((r) => `${Math.round(r.avgW)}W${r.hrPeak ? `@${r.hrPeak}` : ''}`).join(' · ')}`];
+  const fmtWork = (r: RepStat): string => {
+    const val = r.avgW > 0
+      ? `${Math.round(r.avgW)}W`
+      : r.avgMph != null && r.avgMph > 0.2
+        ? `${r.avgMph.toFixed(1)}mph`
+        : `${Math.round(r.avgW)}W`;
+    return `${val}${r.hrPeak ? `@${r.hrPeak}` : ''}`;
+  };
+  const parts = [`Reps ${work.map(fmtWork).join(' · ')}`];
   if (rest.length) parts.push(`Recoveries ${rest.map((r) => `${mmss(r.sec)}${r.hrEnd ? `→${r.hrEnd}` : ''}`).join(' · ')}`);
   return parts.join(' | ');
 }

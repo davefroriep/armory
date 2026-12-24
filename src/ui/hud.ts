@@ -3,6 +3,7 @@ import { spinLink } from '../ble/devices';
 import { bikeStatusNote, ensureSensors, setRunGpsStatus } from '../ble/sources';
 import { createTreadmillLanFailover, type TreadmillLanFailover } from '../ble/treadmillLan';
 import { audio, buzz } from '../audio/audio';
+import { computeTransitionBeacon } from '../domain/beacon';
 import { buildNativeCardioSchedule, shouldSuppressLateJsChime } from '../domain/cardioSchedule';
 import { WorkoutEngine } from '../domain/engine';
 import {
@@ -109,6 +110,8 @@ class Hud {
   private closeTargetsSheet: (() => void) | null = null;
   private lastBgDriveAt = 0;
   private lastIndex = -2;
+  private lastBeaconTransitionAt: number | null = null;
+  private beaconCells: HTMLElement[] = [];
   private nativeHandledIndex = -1;
   private nativeHandledComplete = false;
   private nativeScheduleActive = false;
@@ -517,7 +520,13 @@ class Hud {
     const incSubInit = isTread ? (src === 'gps' ? 'GPS' : 'grade') : 'rpm';
 
     this.root.innerHTML = `<div class="hud${this.guest ? ' guest' : ''}${isTread ? ' tread' : ''}${isTreadCockpit ? ' tread-plan' : ''}${isTreadFree ? ' tread-free' : ''}">
+      <div class="hud-wash" id="hudWash" data-stage="idle" data-tone="neutral" aria-hidden="true"></div>
       ${topbar({ back: this.guest ? `#/${this.eq}` : '#/', title: this.guest ? `Guest · ${p.name}` : p.name, bike: true, more: segs.length > 0 })}
+      <div class="hud-beacon" id="hudBeacon" data-stage="idle" data-tone="neutral" aria-hidden="true">
+        <div class="hb-wing hb-l"><i data-idx="4"></i><i data-idx="3"></i><i data-idx="2"></i><i data-idx="1"></i><i data-idx="0"></i></div>
+        <div class="hb-gap"></div>
+        <div class="hb-wing hb-r"><i data-idx="0"></i><i data-idx="1"></i><i data-idx="2"></i><i data-idx="3"></i><i data-idx="4"></i></div>
+      </div>
       ${this.guest ? '<div class="guest-strip">GUEST MODE · FIXED TIMERS · NO UPLOAD</div>' : ''}
       <div class="hud-top">
         <div class="overview"><span id="ovText">${overview}</span><span id="ovRight"></span></div>
@@ -553,8 +562,9 @@ class Hud {
     this.el = {} as Record<string, HTMLElement>;
     const baseIds = ['banner', 'ph', 'tag', 'cdLabel', 'cd', 'mHr', 'mW', 'mCad',
       'hr', 'hrSub', 'w', 'wSub', 'cad', 'cadSub', 'sEl', 'sLeft', 'sAvg', 'sCal', 'sX', 'metro', 'metroTxt', 'go', 'pauseModal',
-      'pauseSub', 'doneModal', 'ovText', 'ovRight', 'tl', 'sigNote', 'skip'];
+      'pauseSub', 'doneModal', 'ovText', 'ovRight', 'tl', 'sigNote', 'skip', 'hudWash', 'hudBeacon'];
     for (const id of baseIds) this.el[id] = q(id);
+    this.beaconCells = [...this.el.hudBeacon.querySelectorAll<HTMLElement>('i[data-idx]')];
     if (isTreadCockpit) {
       for (const id of ['tnStatus', 'tnMph', 'tnPace', 'tnGrade', 'tnGradeWrap', 'tnClockCtl', 'tnTimeDec', 'tnTimeInc', 'tnProgFill', 'treadNext', 'txKicker', 'txPhase', 'txMeta', 'txRight', 'txArrow', 'txMph']) {
         this.el[id] = q(id);
@@ -818,6 +828,7 @@ class Hud {
     this.freeWarnedBlockStart = -1;
     this.nativeHandledIndex = -1;
     this.lockSince = null;
+    if (active && this.engine.state === 'running') this.lastBeaconTransitionAt = now;
     if (this.rec && !this.guest) {
       this.rec.meta.freestyleState = this.freestyle;
       void putMeta(this.rec.meta);
@@ -1282,6 +1293,7 @@ class Hud {
     this.engine.start(now);
     this.guard.arm();
     this.lastIndex = -2;
+    this.lastBeaconTransitionAt = null;
     this.nativeHandledIndex = -1;
     this.nativeHandledComplete = false;
     workoutKeepAlive.startWorkout('cardio', {
@@ -1298,6 +1310,7 @@ class Hud {
   private pause(): void {
     if (this.engine.state !== 'running') return;
     this.engine.pause(Date.now());
+    this.lastBeaconTransitionAt = null;
     audio.setMetronome(false, null);
     this.releaseErg();
     this.treadLan?.stop();
@@ -1306,6 +1319,7 @@ class Hud {
     void workoutService.clearCardio();
     this.el.pauseSub.textContent = `${hms(this.engine.elapsed(Date.now()))} elapsed`;
     this.el.pauseModal.hidden = false;
+    this.loop();
     workoutKeepAlive.updateWorkout('cardio', {
       title: `Armory Fit · ${this.p.name}`,
       text: `PAUSED · ${hms(this.engine.elapsed(Date.now()))}`,
@@ -1415,6 +1429,7 @@ class Hud {
         this.freestyle = toggleFreestyleMode(this.freestyle, elapsed, true);
         this.freeWarnedBlockStart = -1;
         this.lockSince = null;
+        this.lastBeaconTransitionAt = now;
         if (this.rec && !this.guest) {
           this.rec.meta.freestyleState = this.freestyle;
           void putMeta(this.rec.meta);
@@ -1462,6 +1477,7 @@ class Hud {
     // transitions
     if (!this.isFreeTread && running && loc.index !== this.lastIndex) {
       if (this.lastIndex >= 0 && this.p.segments.length) {
+        this.lastBeaconTransitionAt = now;
         const suppress = shouldSuppressLateJsChime({
           isNative: isNative(),
           hidden: typeof document !== 'undefined' && document.hidden,
@@ -1771,6 +1787,40 @@ class Hud {
       e.cd.textContent = mmss(elapsed);
       e.next.innerHTML = '&nbsp;';
       e.next.classList.remove('soon');
+    }
+
+    // transition light bar (5+5 symmetric top bar + full-screen peripheral wash)
+    const beaconRem = isTreadFree
+      ? (this.freestyle.mode === 'rest' && this.freestyle.restCountdownSec != null
+          ? (ready ? this.freestyle.restCountdownSec : (checkFreestyleTick(this.freestyle, elapsed).remainingSec ?? Infinity))
+          : Infinity)
+      : (p.segments.length ? shownLeft : Infinity);
+    const beaconNext = isTreadFree
+      ? (this.freestyle.mode === 'rest' && this.freestyle.restCountdownSec != null ? next : null)
+      : (ready ? (p.segments[1] ?? null) : next);
+    const transitionAgeSec = this.lastBeaconTransitionAt != null
+      ? Math.max(0, (Date.now() - this.lastBeaconTransitionAt) / 1000)
+      : null;
+    const beacon = computeTransitionBeacon({
+      running,
+      ready,
+      paused: this.engine.state === 'paused',
+      shown,
+      next: beaconNext,
+      remainingSec: beaconRem,
+      waitingOnHr,
+      transitionAgeSec,
+    });
+    const urgentAttr = beacon.urgent ? '1' : '0';
+    if (e.hudBeacon.dataset.stage !== beacon.stage) e.hudBeacon.dataset.stage = beacon.stage;
+    if (e.hudBeacon.dataset.tone !== beacon.tone) e.hudBeacon.dataset.tone = beacon.tone;
+    if (e.hudBeacon.dataset.urgent !== urgentAttr) e.hudBeacon.dataset.urgent = urgentAttr;
+    if (e.hudWash.dataset.stage !== beacon.stage) e.hudWash.dataset.stage = beacon.stage;
+    if (e.hudWash.dataset.tone !== beacon.tone) e.hudWash.dataset.tone = beacon.tone;
+    if (e.hudWash.dataset.urgent !== urgentAttr) e.hudWash.dataset.urgent = urgentAttr;
+    for (const cell of this.beaconCells) {
+      const idx = Number(cell.dataset.idx);
+      cell.classList.toggle('lit', idx < beacon.litPerSide);
     }
 
     // timeline

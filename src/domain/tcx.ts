@@ -29,6 +29,10 @@ const esc = (s: string) => s.replace(/[<>&]/g, (c) => (c === '<' ? '&lt;' : c ==
 
 export function buildTcx(input: TcxInput, name: string): string {
   const start = new Date(input.startEpochMs).toISOString();
+  const hasGpsRun = input.kind === 'run' && input.samples.some((p) => p.lat !== undefined && p.lon !== undefined);
+  const hasIndoorIncline = input.kind === 'run' && !hasGpsRun && input.samples.some((p) => (p.inc ?? 0) > 0);
+  let virtAltM = 0;
+  let prevDistM: number | null = null;
   const pts = input.samples
     .map((p) => {
       const time = new Date(input.startEpochMs + p.t * 1000).toISOString();
@@ -45,9 +49,18 @@ export function buildTcx(input: TcxInput, name: string): string {
         const pos = p.lat !== undefined && p.lon !== undefined
           ? `<Position><LatitudeDegrees>${p.lat.toFixed(6)}</LatitudeDegrees><LongitudeDegrees>${p.lon.toFixed(6)}</LongitudeDegrees></Position>`
           : '';
-        const alt = p.lat !== undefined && p.lon !== undefined && p.alt !== undefined
-          ? `<AltitudeMeters>${p.alt.toFixed(1)}</AltitudeMeters>`
-          : '';
+        let alt = '';
+        if (p.lat !== undefined && p.lon !== undefined && p.alt !== undefined) {
+          alt = `<AltitudeMeters>${p.alt.toFixed(1)}</AltitudeMeters>`;
+        } else if (hasIndoorIncline) {
+          if (prevDistM !== null) {
+            const dDist = Math.max(0, p.dist - prevDistM);
+            const incPct = Math.max(0, p.inc ?? 0);
+            if (dDist > 0 && incPct > 0) virtAltM += dDist * (incPct / 100);
+          }
+          prevDistM = p.dist;
+          alt = `<AltitudeMeters>${virtAltM.toFixed(1)}</AltitudeMeters>`;
+        }
         return (
           `<Trackpoint><Time>${time}</Time>${pos}${alt}<DistanceMeters>${p.dist.toFixed(1)}</DistanceMeters>${hr}` +
           `<Extensions><ns3:TPX><ns3:Speed>${spdMs}</ns3:Speed>${runCad}</ns3:TPX></Extensions></Trackpoint>`

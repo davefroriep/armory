@@ -11,6 +11,7 @@ import { Emitter } from '../src/emitter';
 import { WorkoutEngine } from '../src/domain/engine';
 import { gateOpen } from '../src/domain/gate';
 import { arrange, moveProgram, restoreOrder, toggleHidden } from '../src/domain/library';
+import { computeTransitionBeacon } from '../src/domain/beacon';
 import { repNote, repStats } from '../src/domain/reps';
 import {
   computeGaugeModel, cueFor, hrCue, isRampUpTransition, pacerDecision,
@@ -814,5 +815,116 @@ describe('Horizon T101 Treadmill programs, cues & Running TCX', () => {
     expect(gpsTcx).toContain('<AltitudeMeters>14.2</AltitudeMeters>');
     expect(gpsTcx).toContain('<DistanceMeters>3.0</DistanceMeters>');
     expect(gpsTcx).toContain('<ns3:Speed>2.458</ns3:Speed>');
+
+    // Indoor inclined run synthesizes cumulative virtual AltitudeMeters for Intervals.icu elevation & GAP
+    const inclineTcx = buildTcx({
+      startEpochMs: Date.UTC(2026, 11, 22, 20, 0, 0),
+      seconds: 3,
+      kj: 0,
+      kcal: 5,
+      kind: 'run',
+      samples: [
+        { t: 0, w: 0, cad: 166, hr: 130, dist: 0, spd: 8.85, inc: 1.0 },
+        { t: 1, w: 0, cad: 166, hr: 132, dist: 100, spd: 8.85, inc: 1.0 },
+        { t: 2, w: 0, cad: 166, hr: 135, dist: 200, spd: 8.85, inc: 2.0 },
+      ],
+    }, 'Run Galloway 2:1 Long (40m)');
+    expect(inclineTcx).toContain('<AltitudeMeters>0.0</AltitudeMeters>');
+    expect(inclineTcx).toContain('<AltitudeMeters>1.0</AltitudeMeters>');
+    expect(inclineTcx).toContain('<AltitudeMeters>3.0</AltitudeMeters>');
+    expect(inclineTcx).not.toContain('<Position>');
+
+    // Flat 0% indoor run omits AltitudeMeters
+    const flatTcx = buildTcx({
+      startEpochMs: Date.UTC(2026, 11, 22, 20, 0, 0),
+      seconds: 2,
+      kj: 0,
+      kcal: 2,
+      kind: 'run',
+      samples: [
+        { t: 0, w: 0, cad: 160, hr: 120, dist: 0, spd: 8.0, inc: 0 },
+        { t: 1, w: 0, cad: 160, hr: 122, dist: 2.2, spd: 8.0, inc: 0 },
+      ],
+    }, 'Flat Treadmill Run');
+    expect(flatTcx).not.toContain('<AltitudeMeters>');
+  });
+
+  it('formats treadmill rep notes with mph instead of 0W', () => {
+    const segs = [
+      { kind: 'work' as const, label: 'RUN', seconds: 3, rpm: null, mph: 5.5, incline: 1.0 },
+      { kind: 'rest' as const, label: 'WALK', seconds: 2, rpm: null, mph: 3.3, incline: 1.0 },
+      { kind: 'work' as const, label: 'RUN', seconds: 3, rpm: null, mph: 5.5, incline: 1.0 },
+    ];
+    const samples = [
+      { t: 0, w: 0, cad: 166, hr: 130, dist: 0, kcal: 0, tr: 0, spd: 8.85, inc: 1.0 },
+      { t: 1, w: 0, cad: 166, hr: 138, dist: 2.5, kcal: 0, tr: 0, spd: 8.85, inc: 1.0 },
+      { t: 2, w: 0, cad: 166, hr: 145, dist: 5.0, kcal: 0, tr: 0, spd: 8.85, inc: 1.0 },
+      { t: 3, w: 0, cad: 100, hr: 130, dist: 6.5, kcal: 0, tr: 0, spd: 5.31, inc: 1.0 },
+      { t: 4, w: 0, cad: 100, hr: 118, dist: 8.0, kcal: 0, tr: 0, spd: 5.31, inc: 1.0 },
+      { t: 5, w: 0, cad: 168, hr: 142, dist: 10.5, kcal: 0, tr: 0, spd: 8.85, inc: 1.0 },
+      { t: 6, w: 0, cad: 168, hr: 150, dist: 13.0, kcal: 0, tr: 0, spd: 8.85, inc: 1.0 },
+      { t: 7, w: 0, cad: 168, hr: 156, dist: 15.5, kcal: 0, tr: 0, spd: 8.85, inc: 1.0 },
+    ];
+    const stats = repStats(segs, samples);
+    const note = repNote(stats);
+    expect(note).toBe('Reps 5.5mph@145 · 5.5mph@156 | Recoveries 0:02→124');
+    expect(note).not.toContain('0W@');
+  });
+
+  it('computeTransitionBeacon drives 5->1 collapsing countdown, 4s transition flash, and calm cruise/idle states', () => {
+    const run = { kind: 'work' as const, label: 'RUN', seconds: 120, rpm: null, mph: 5.5, incline: 1.0 };
+    const rest = { kind: 'rest' as const, label: 'WALK', seconds: 60, rpm: null, mph: 3.3, incline: 1.0 };
+
+    // Ready & paused stay strictly idle (no screen flash)
+    expect(computeTransitionBeacon({
+      running: false, ready: true, paused: false, shown: run, next: rest,
+      remainingSec: 3, waitingOnHr: false, transitionAgeSec: 0.5,
+    })).toMatchObject({ stage: 'idle', tone: 'run', litPerSide: 5, urgent: false });
+    expect(computeTransitionBeacon({
+      running: false, ready: false, paused: true, shown: run, next: rest,
+      remainingSec: 2, waitingOnHr: false, transitionAgeSec: 1.0,
+    })).toMatchObject({ stage: 'idle', tone: 'run' });
+
+    // Calm dark-room cruise while > 5s left and not recently transitioned
+    expect(computeTransitionBeacon({
+      running: true, ready: false, paused: false, shown: run, next: rest,
+      remainingSec: 45, waitingOnHr: false, transitionAgeSec: 12,
+    })).toMatchObject({ stage: 'cruise', tone: 'run', litPerSide: 5, urgent: false, secLeft: null });
+
+    // 5..1 countdown into REST -> cyan ('down'), collapsing 5 -> 1, urgent at <= 2s
+    expect(computeTransitionBeacon({
+      running: true, ready: false, paused: false, shown: run, next: rest,
+      remainingSec: 4.8, waitingOnHr: false, transitionAgeSec: null,
+    })).toMatchObject({ stage: 'countdown', tone: 'down', litPerSide: 5, urgent: false, secLeft: 5 });
+    expect(computeTransitionBeacon({
+      running: true, ready: false, paused: false, shown: run, next: rest,
+      remainingSec: 1.4, waitingOnHr: false, transitionAgeSec: null,
+    })).toMatchObject({ stage: 'countdown', tone: 'down', litPerSide: 2, urgent: true, secLeft: 2 });
+
+    // 5..1 countdown into RUN -> amber/red ('up'), collapsing inward
+    expect(computeTransitionBeacon({
+      running: true, ready: false, paused: false, shown: rest, next: run,
+      remainingSec: 3.0, waitingOnHr: false, transitionAgeSec: null,
+    })).toMatchObject({ stage: 'countdown', tone: 'up', litPerSide: 3, urgent: false, secLeft: 3 });
+
+    // HR gate suppresses false 5s countdown
+    expect(computeTransitionBeacon({
+      running: true, ready: false, paused: false, shown: rest, next: run,
+      remainingSec: 2.0, waitingOnHr: true, transitionAgeSec: null,
+    })).toMatchObject({ stage: 'cruise', tone: 'rest' });
+
+    // Post-transition 4s full-screen flash matches landed phase, expires at 4.0s
+    expect(computeTransitionBeacon({
+      running: true, ready: false, paused: false, shown: run, next: rest,
+      remainingSec: 118, waitingOnHr: false, transitionAgeSec: 1.5,
+    })).toMatchObject({ stage: 'flash', tone: 'up', litPerSide: 5, urgent: true });
+    expect(computeTransitionBeacon({
+      running: true, ready: false, paused: false, shown: rest, next: run,
+      remainingSec: 58, waitingOnHr: false, transitionAgeSec: 2.0,
+    })).toMatchObject({ stage: 'flash', tone: 'down', litPerSide: 5, urgent: true });
+    expect(computeTransitionBeacon({
+      running: true, ready: false, paused: false, shown: run, next: rest,
+      remainingSec: 115, waitingOnHr: false, transitionAgeSec: 4.1,
+    })).toMatchObject({ stage: 'cruise', tone: 'run', urgent: false });
   });
 });
