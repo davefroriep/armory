@@ -2989,16 +2989,25 @@ class FireTvAdbController:
         active_no_progress_sec: int | None = None,
         manual_standby_sleep_sec: int = 3600,
         replay_active: bool = False,
+        show_armed: bool = False,
     ) -> dict[str, Any] | None:
         cur_ms = now_ms if now_ms is not None else int(time.time() * 1000)
         reason_to_sleep: str | None = None
         with self.state_lock:
             if self.pending_sleep_at_ms is not None and cur_ms >= self.pending_sleep_at_ms:
-                if cfg.sleep_on_stop:
+                if show_armed:
+                    # Never sleep Wallboard while a show is armed or actively playing
+                    self.pending_sleep_at_ms = None
+                    self.pending_sleep_reason = ""
+                    self.standby_since_ms = cur_ms
+                elif cfg.sleep_on_stop:
                     reason_to_sleep = self.pending_sleep_reason or "workout_end"
                 else:
                     self.pending_sleep_at_ms = None
                     self.pending_sleep_reason = ""
+            elif show_armed:
+                # Hold Wallboard awake throughout armed show standby; restart standby countdown cleanly after disarm
+                self.standby_since_ms = cur_ms
             elif self.tv_awake_requested and workout_active:
                 self.standby_since_ms = None
                 if (
@@ -4240,6 +4249,7 @@ class ArmoryCamService:
         self._session_last_activity_mono: float = 0.0
         self._last_denon_workout_key: str | None = None
         self._inflight_denon_workout_key: str | None = None
+        self._active_denon_workout_preset: str | None = None
         self.server_armed_clip: dict[str, Any] | None = None
 
         self.ring_segments: dict[str, list[SegmentInfo]] = {}
@@ -5035,11 +5045,19 @@ class ArmoryCamService:
             if last_idle_check_mono <= 0.0 or (now_m - last_idle_check_mono) >= 60.0:
                 last_idle_check_mono = now_m
                 try:
+                    self.shows.check_arm_expiry()
+                    if self.shows.is_armed() and not self.shows.is_active():
+                        self.shows.maintain_armed_screens()
+                except Exception as exc:
+                    self.log.debug("Show arm keep-alive check error: %s", exc)
+                try:
                     workout_active = bool(self.wallboard.workout_active or self.recording)
                     show_active = bool(self.shows.is_active())
+                    show_armed = bool(self.shows.is_armed())
                     res = self.displays.check_idle_sleep(
                         workout_active=workout_active,
                         show_active=show_active,
+                        show_armed=show_armed,
                     )
                     if res.get("slept"):
                         self.log.info(
@@ -5622,6 +5640,7 @@ class ArmoryCamService:
                     last_activity_ms = self.wallboard.last_meaningful_activity_ms
                     workout_active = self.wallboard.workout_active
                 replay_active = self.wallboard.has_active_replay()
+                show_armed = bool(self.shows.is_armed() or self.shows.is_active())
                 res = self.adb.check_timers(
                     wb_cfg,
                     last_active_ms,
@@ -5630,12 +5649,14 @@ class ArmoryCamService:
                     active_no_progress_sec=max(wb_cfg.idle_sleep_sec, 1200),
                     manual_standby_sleep_sec=disp_idle,
                     replay_active=replay_active,
+                    show_armed=show_armed,
                 )
                 if isinstance(res, dict) and res.get("ok") and not res.get("skipped"):
                     self.log.info("Wallboard ADB auto-sleep: %s (%s)", res.get("message", res), self.adb.last_action)
                     force_clear = "workout_no_progress_timeout" in str(self.adb.last_action or "")
                     if self.wallboard.clear_stale_active(wb_cfg.idle_sleep_sec, force=force_clear):
                         self.voice.set_wallboard_active(False)
+                        self._clear_denon_workout_audio_key(revert_cardio=True)
             except Exception as exc:
                 self.log.debug("ADB timer loop error: %s", exc)
             self._stop_event.wait(2.0)
@@ -6425,9 +6446,57 @@ class ArmoryCamService:
             return None
         return None
 
-    def _clear_denon_workout_audio_key(self) -> None:
+    def _clear_denon_workout_audio_key(self, *, revert_cardio: bool = False) -> None:
         with self.lock:
+            prev_preset = self._active_denon_workout_preset
             self._last_denon_workout_key = None
+            self._active_denon_workout_preset = None
+        if revert_cardio and self._voice_autostart and prev_preset in ("treadmill", "tv_movie"):
+            self._revert_denon_post_workout_async(prev_preset)
+
+    def _revert_denon_post_workout_sync(self, expected_preset: str) -> dict[str, Any]:
+        """Return Denon to Music 5ch after Spin/Treadmill ends, unless standby, Night, or manually overridden."""
+        exp = normalize_denon_preset_id(expected_preset)
+        if exp not in ("treadmill", "tv_movie"):
+            return {"ok": True, "skipped": True, "reason": "not_cardio_dialogue_preset"}
+        with self.lock:
+            if self._last_denon_workout_key is not None or self._inflight_denon_workout_key is not None:
+                return {"ok": True, "skipped": True, "reason": "new_workout_active"}
+        try:
+            st = self.house_audio.denon.get_live_remote_state(force=True)
+        except Exception as exc:
+            self.log.debug("Workout end Denon revert skipped (%s): %s", exp, exc)
+            return {"ok": False, "skipped": True, "reason": "probe_error", "error": str(exc)}
+        if not isinstance(st, dict) or not st.get("ok"):
+            return {"ok": False, "skipped": True, "reason": "denon_unavailable"}
+        if str(st.get("power") or "").strip().upper() != "ON":
+            return {"ok": True, "skipped": True, "reason": "denon_standby"}
+        nm = st.get("nightMode")
+        if isinstance(nm, dict) and nm.get("enabled"):
+            return {"ok": True, "skipped": True, "reason": "night_mode_active"}
+        active_preset = str(st.get("activePreset") or detect_denon_active_preset(st)).strip().lower()
+        if active_preset == "music_5ch":
+            return {"ok": True, "skipped": True, "reason": "already_music_5ch"}
+        if active_preset != exp:
+            return {"ok": True, "skipped": True, "reason": f"manual_override_{active_preset or 'unknown'}"}
+        res = self.house_audio.denon.apply_audio_preset("music_5ch", blast_guard=True)
+        if res.get("ok"):
+            self.log.info(
+                "Workout end (%s) -> Denon reverted to music_5ch%s",
+                exp,
+                " [blast-guarded]" if res.get("blastGuarded") else "",
+            )
+        else:
+            self.log.warning("Workout end (%s) -> Denon revert to music_5ch failed: %s", exp, res.get("error"))
+        return res
+
+    def _revert_denon_post_workout_async(self, expected_preset: str) -> None:
+        threading.Thread(
+            target=self._revert_denon_post_workout_sync,
+            args=(expected_preset,),
+            name="armory-denon-revert",
+            daemon=True,
+        ).start()
 
     def _ensure_denon_workout_preset_sync(
         self,
@@ -6475,12 +6544,14 @@ class ArmoryCamService:
                 with self.lock:
                     if clean_key:
                         self._last_denon_workout_key = clean_key
+                    self._active_denon_workout_preset = target
                 return {"ok": True, "skipped": True, "reason": f"already_{target}"}
             res = self.house_audio.denon.apply_audio_preset(target, blast_guard=True)
             if res.get("ok"):
                 with self.lock:
                     if clean_key:
                         self._last_denon_workout_key = clean_key
+                    self._active_denon_workout_preset = target
                 self.log.info(
                     "Workout start (%s) -> Denon preset %s (was %s%s)%s",
                     clean_key or "?",
@@ -6581,6 +6652,7 @@ class ArmoryCamService:
                 shutil.rmtree(self.tapes_root / target, ignore_errors=True)
             self._persist_active_session_locked()
             self._last_denon_workout_key = None
+            self._active_denon_workout_preset = None
 
     @staticmethod
     def _normalize_source_filter(raw: str | None) -> str:
@@ -15795,6 +15867,8 @@ class ArmoryCamService:
         )
         if parsed:
             targets = parsed.get("targets") or [parsed["target"]]
+            if parsed["target"] == "close_gym" or (parsed["target"] == "gym" and parsed["action"] == "off"):
+                self.shows.disarm_show(restore_wallboard=False)
             if parsed["target"] == "multi" and isinstance(targets, list) and len(targets) > 1:
                 res = self.displays.execute_many(targets, parsed["action"])
             else:
@@ -17889,7 +17963,7 @@ def create_app(service: ArmoryCamService) -> Flask:
         else:
             mode_str = str(state_obj.get("mode") or "standby") if isinstance(state_obj, dict) else "standby"
             if mode_str == "standby":
-                service._clear_denon_workout_audio_key()
+                service._clear_denon_workout_audio_key(revert_cardio=True)
                 with service.adb.lock:
                     service.adb.manual_sleep_active = False
         return jsonify({"ok": True, "armedClip": service.active_server_armed_clip()})
@@ -17996,12 +18070,20 @@ def create_app(service: ArmoryCamService) -> Flask:
         service.wallboard.update_state(state_obj, workout_active=False)
         service.voice.set_wallboard_active(False)
         if reason in ("workout_finished", "workout_end"):
-            service._clear_denon_workout_audio_key()
+            service._clear_denon_workout_audio_key(revert_cardio=True)
             service.trigger_clicker_sleep_async(reason=reason)
             with service.adb.lock:
                 service.adb.manual_sleep_active = False
         with service.lock:
             cfg = WallboardConfig.from_dict(service.wallboard_cfg.to_dict())
+        if reason != "manual" and (service.shows.is_armed() or service.shows.is_active()):
+            return jsonify(
+                {
+                    "ok": True,
+                    "scheduledDelaySec": 0,
+                    "adb": {"ok": True, "skipped": True, "message": "Wallboard kept awake for armed/active show"},
+                }
+            )
         if reason != "manual" and not cfg.sleep_on_stop:
             return jsonify(
                 {
@@ -19570,6 +19652,8 @@ def create_app(service: ArmoryCamService) -> Flask:
             return jsonify(res), (200 if res.get("ok") else 400)
         if not target or not action:
             return jsonify({"ok": False, "error": "Provide target and action"}), 400
+        if target == "close_gym" or (target == "gym" and action == "off"):
+            service.shows.disarm_show(restore_wallboard=False)
         res = service.displays.execute(target, action)
         if target in ("avr", "cube", "gym", "open_gym", "close_gym", "spin", "music"):
             service.house_audio.invalidate_probe_cache()

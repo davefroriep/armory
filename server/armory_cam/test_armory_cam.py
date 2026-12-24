@@ -14263,11 +14263,12 @@ class ArmoryCamTests(unittest.TestCase):
         self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, running mode", wake_word="hey jarvis")["action"], "treadmill_mode")
         self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, music mode", wake_word="hey jarvis")["action"], "music_mode")
         self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, 5 channel stereo", wake_word="hey jarvis")["action"], "music_mode")
-        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, dolby music", wake_word="hey jarvis")["action"], "dolby_music")
-        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, multi channel stereo", wake_word="hey jarvis")["action"], "mch_stereo")
-        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, stereo mode", wake_word="hey jarvis")["action"], "stereo")
-        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, direct mode", wake_word="hey jarvis")["action"], "direct")
-        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, pure direct", wake_word="hey jarvis")["action"], "pure_direct")
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, multi channel stereo", wake_word="hey jarvis")["action"], "music_mode")
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, all speakers", wake_word="hey jarvis")["action"], "music_mode")
+        self.assertIsNone(dc.parse_display_voice_command("Hey Jarvis, dolby music", wake_word="hey jarvis"))
+        self.assertIsNone(dc.parse_display_voice_command("Hey Jarvis, stereo mode", wake_word="hey jarvis"))
+        self.assertIsNone(dc.parse_display_voice_command("Hey Jarvis, direct mode", wake_word="hey jarvis"))
+        self.assertIsNone(dc.parse_display_voice_command("Hey Jarvis, pure direct", wake_word="hey jarvis"))
         self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, denon monitor 1", wake_word="hey jarvis")["action"], "monitor1")
         self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, denon monitor 2", wake_word="hey jarvis")["action"], "monitor2")
         self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, denon dual monitor", wake_word="hey jarvis")["action"], "monitor_auto")
@@ -21375,6 +21376,251 @@ console.log('CUBE_OK');
             self.assertEqual(len(applied), 1)
             self.assertEqual(applied[0], ("treadmill", True))
             self.assertEqual(svc._last_denon_workout_key, "cardio:treadmill:Galloway 2:1 (30m)")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_enduring_show_arm_music_5ch_confirmation_and_cardio_end_revert(self) -> None:
+        from server.armory_cam import display_control as dc
+        from server.armory_cam import house_audio as ha
+        from server.armory_cam import show_director as sd
+
+        tmp = Path(tempfile.mkdtemp(prefix="armory_enduring_arm_"))
+        try:
+            # 1. Idle sleepers stay paused while a show is armed (Hisense, Spin, and Wallboard)
+            disp_ctrl = dc.GymDisplayController(
+                config=dc.GymDisplaysConfig(idle_sleep_sec=3600),
+                sleep_fn=lambda _s: None,
+                allow_network=False,
+            )
+            t0 = 1_798_000_000_000
+            r_armed = disp_ctrl.check_idle_sleep(now_ms=t0, show_armed=True)
+            self.assertEqual(r_armed["slept"], [])
+            self.assertEqual(r_armed["primary"]["reason"], "show_armed")
+            self.assertEqual(r_armed["spin"]["reason"], "show_armed")
+            self.assertEqual(disp_ctrl._primary_last_cmd_ms, t0)
+            self.assertEqual(disp_ctrl._spin_last_cmd_ms, t0)
+
+            adb_calls: list[list[str]] = []
+            def fake_adb_runner(cmd: list[str], _timeout: float) -> tuple[int, str, str]:
+                adb_calls.append(cmd)
+                if "devices" in cmd:
+                    return 0, "List of devices attached\n192.168.1.204:5555\tdevice\n192.168.1.230:5555\tdevice\n", ""
+                return 0, "ok", ""
+
+            adb = ac.FireTvAdbController(adb_bin="adb", runner=fake_adb_runner, settle_sec=0.0)
+            wb_cfg = ac.WallboardConfig(
+                enabled=True, fire_tv_host="192.168.1.204", idle_sleep_sec=600, sleep_on_stop=True
+            )
+            adb.tv_awake_requested = True
+            adb.last_wake_ms = t0
+            adb.standby_since_ms = t0
+            adb.pending_sleep_at_ms = t0 + 1000
+            adb.pending_sleep_reason = "workout_finished"
+            # While show_armed=True, neither pending sleep nor 2h standby triggers Wallboard sleep
+            self.assertIsNone(
+                adb.check_timers(wb_cfg, t0, workout_active=False, now_ms=t0 + 7_200_000, show_armed=True)
+            )
+            self.assertIsNone(adb.pending_sleep_at_ms)
+            self.assertTrue(adb.tv_awake_requested)
+            self.assertEqual(adb.standby_since_ms, t0 + 7_200_000)
+
+            # 2. Show arm & fire ALWAYS confirm full Music 5ch preset, disarm cleans Hisense native stage without NameError, and expiry auto-disarms
+            denon_state = {
+                "power": "ON",
+                "input": "MPLAY",
+                "volumeDb": -20.0,
+                "surround": "DOLBY PL2 C",
+                "activePreset": "treadmill",
+                "night": False,
+            }
+            preset_calls: list[tuple[str, bool]] = []
+            raw_cmds: list[str] = []
+
+            class _FakeDenon:
+                def __init__(self) -> None:
+                    self._live_state_cache = {"ok": True, "activePreset": "treadmill"}
+
+                def get_status(self) -> dict:
+                    return {
+                        "ok": True,
+                        "power": denon_state["power"],
+                        "input": denon_state["input"],
+                        "volumeDb": denon_state["volumeDb"],
+                        "volumeAbs": 80.0 + denon_state["volumeDb"],
+                        "surround": denon_state["surround"],
+                    }
+
+                def get_night_mode_state(self) -> dict:
+                    return {"enabled": denon_state["night"]}
+
+                def apply_audio_preset(self, pid: str, *, blast_guard: bool = True) -> dict:
+                    preset_calls.append((pid, bool(blast_guard)))
+                    denon_state["surround"] = "MCH STEREO" if pid == "music_5ch" else "DOLBY PL2 C"
+                    denon_state["activePreset"] = pid
+                    denon_state["night"] = (pid == "night")
+                    self._live_state_cache = {"ok": True, "activePreset": pid}
+                    return {"ok": True, "preset": pid, "blastGuarded": False}
+
+                def send_command(self, cmd: str) -> dict:
+                    raw_cmds.append(cmd)
+                    return {"ok": True, "command": cmd}
+
+                def _ramp_volume(self, start_db: float, end_db: float, steps: int = 3, step_ms: int = 20) -> bool:
+                    denon_state["volumeDb"] = end_db
+                    return True
+
+                def save_volume_guard(self, _db: float) -> None:
+                    pass
+
+            class _FakeCube:
+                def play_wav_bytes(self, *args, **kwargs) -> dict:
+                    return {"ok": True}
+
+                def stop(self, *args, **kwargs) -> dict:
+                    return {"ok": True}
+
+            class _FakeHouseAudio:
+                def __init__(self) -> None:
+                    self.denon = _FakeDenon()
+                    self.cube = _FakeCube()
+
+                def get_config(self) -> ha.HouseAudioConfig:
+                    return ha.HouseAudioConfig(denon_enabled=True, cube_host="")
+
+            ha_fake = _FakeHouseAudio()
+            disp_ctrl.denon = ha_fake.denon
+            disp_ctrl.adb = adb
+            disp_ctrl.update_config({"primary": {"enabled": True, "host": "192.168.1.230", "adbPort": 5555}})
+            disp_ctrl.set_denon_monitor_out = lambda _m: {"ok": True, "monitorOut": "AUTO"}
+            disp_ctrl._control_primary = lambda act: {"ok": True, "action": act}
+
+            d = sd.ShowDirector(
+                root_dir=tmp,
+                house_audio=ha_fake,
+                displays=disp_ctrl,
+                adb_controller=adb,
+                sleep_fn=lambda _s: None,
+                http_get=lambda _u, _t=2.0: (200, b"ok"),
+                allow_network=False,
+            )
+            d._tcp_port_open = lambda _h, _p, timeout=0.65: True
+
+            # Seed jenna_walkin MP4 + meta (has spin=companion, hisense=main -> native Hisense stage)
+            d.show_mp4_path("jenna_walkin").write_bytes(b"\x00" * 4096)
+            d.show_meta_path("jenna_walkin").write_text(json.dumps({
+                "ok": True,
+                "showId": "jenna_walkin",
+                "introDurationSec": 5.0,
+                "totalDurationSec": 12.0,
+                "hasSourceVideo": True,
+            }), encoding="utf-8")
+
+            arm_res = d.arm_show("jenna_walkin", max_age_sec=120)
+            self.assertTrue(arm_res.get("ok"), msg=str(arm_res))
+            self.assertTrue(d.is_armed())
+            self.assertTrue(arm_res.get("hisenseNativeStage"))
+            self.assertTrue(bool(arm_res.get("expiresAt")))
+            # Arm confirmed full music_5ch with blast_guard=True
+            self.assertEqual(preset_calls, [("music_5ch", True)])
+
+            # Simulate Denon drifting to Treadmill mode while armed, then firing armed show
+            denon_state["surround"] = "DOLBY PL2 C"
+            denon_state["activePreset"] = "treadmill"
+            ha_fake.denon._live_state_cache = {"ok": True, "activePreset": "treadmill"}
+            fire_res = d.fire_show("jenna_walkin", async_run=False)
+            self.assertTrue(fire_res.get("ok"), msg=str(fire_res))
+            self.assertTrue(fire_res.get("armedHandoff"))
+            # Armed fire re-confirmed music_5ch (blast_guard=False since show ramps volume)
+            self.assertEqual(preset_calls[-1], ("music_5ch", False))
+
+            # Re-arm, test disarm_show (must NOT throw NameError on Hisense nativeStage) + expiry
+            arm2 = d.arm_show("jenna_walkin", max_age_sec=60)
+            self.assertTrue(arm2.get("hisenseNativeStage"))
+            dis = d.disarm_show(restore_wallboard=True)
+            self.assertTrue(dis.get("ok"))
+            self.assertTrue(dis.get("disarmed"))
+            self.assertFalse(d.is_armed())
+            self.assertTrue(any("force-stop com.froriep.armorywallboard" in " ".join(c) for c in adb_calls))
+
+            arm3 = d.arm_show("jenna_walkin", max_age_sec=60)
+            self.assertTrue(arm3.get("ok"))
+            self.assertIsNone(d.check_arm_expiry(now_mono=d._armed_state["armedAtMono"] + 30.0))
+            self.assertTrue(d.is_armed())
+            exp = d.check_arm_expiry(now_mono=d._armed_state["armedAtMono"] + 65.0)
+            self.assertIsNotNone(exp)
+            self.assertTrue(exp.get("expired"))
+            self.assertFalse(d.is_armed())
+
+            # Audio-only PR drop also confirms music_5ch even when Denon is already ON in Treadmill mode
+            denon_state["surround"] = "DOLBY PL2 C"
+            denon_state["activePreset"] = "treadmill"
+            ha_fake.denon._live_state_cache = {"ok": True, "activePreset": "treadmill"}
+            prev_n = len(preset_calls)
+            pr_show = next((s for s in d.shows.values() if not s.three_screen_video and s.enabled), None)
+            if pr_show is not None:
+                import wave as _wave
+                p_wav = d.preview_wav_path(pr_show.id)
+                p_wav.parent.mkdir(parents=True, exist_ok=True)
+                with _wave.open(str(p_wav), "wb") as wf:
+                    wf.setnchannels(2)
+                    wf.setsampwidth(2)
+                    wf.setframerate(44100)
+                    wf.writeframes(b"\x00\x00" * 44100)
+                pr_res = d.fire_show(pr_show.id, async_run=False)
+                self.assertTrue(pr_res.get("ok"), msg=str(pr_res))
+                self.assertEqual(len(preset_calls), prev_n + 1)
+                self.assertEqual(preset_calls[-1], ("music_5ch", False))
+
+            # 3. Post-Spin & Post-Treadmill auto-revert to Music 5ch with safety guards
+            svc = ac.ArmoryCamService(root_dir=tmp / "svc", voice_autostart=False)
+            live_st: dict = {
+                "ok": True,
+                "power": "ON",
+                "surround": "MSDOLBY PL2 C",
+                "dco": "LOW",
+                "cvDb": {"CVC": 3.5, "CVSL": 0.0, "CVSR": 0.0},
+                "activePreset": "treadmill",
+                "nightMode": {"enabled": False},
+            }
+            rev_applied: list[tuple[str, bool]] = []
+            svc.house_audio.denon.get_live_remote_state = lambda force=False: dict(live_st)
+            svc.house_audio.denon.apply_audio_preset = lambda pid, blast_guard=True: (
+                rev_applied.append((pid, bool(blast_guard))),
+                {"ok": True, "preset": pid, "blastGuarded": False},
+            )[1]
+
+            # Treadmill ends while still in treadmill -> reverts to music_5ch (blast-guarded)
+            r_tr = svc._revert_denon_post_workout_sync("treadmill")
+            self.assertTrue(r_tr.get("ok"))
+            self.assertEqual(rev_applied, [("music_5ch", True)])
+
+            # Spin ends while still in tv_movie -> reverts to music_5ch (blast-guarded)
+            live_st["activePreset"] = "tv_movie"
+            live_st["dco"] = "OFF"
+            live_st["cvDb"]["CVC"] = 2.5
+            r_sp = svc._revert_denon_post_workout_sync("tv_movie")
+            self.assertTrue(r_sp.get("ok"))
+            self.assertEqual(len(rev_applied), 2)
+
+            # Safety guard 1: Night Mode active -> skipped
+            live_st["nightMode"] = {"enabled": True}
+            r_nm = svc._revert_denon_post_workout_sync("tv_movie")
+            self.assertEqual(r_nm.get("reason"), "night_mode_active")
+            self.assertEqual(len(rev_applied), 2)
+
+            # Safety guard 2: Denon STANDBY -> skipped (never turns AVR on)
+            live_st["nightMode"] = {"enabled": False}
+            live_st["power"] = "STANDBY"
+            r_sb = svc._revert_denon_post_workout_sync("treadmill")
+            self.assertEqual(r_sb.get("reason"), "denon_standby")
+            self.assertEqual(len(rev_applied), 2)
+
+            # Safety guard 3: User manually switched to tv_movie during treadmill -> skipped
+            live_st["power"] = "ON"
+            live_st["activePreset"] = "tv_movie"
+            r_ov = svc._revert_denon_post_workout_sync("treadmill")
+            self.assertEqual(r_ov.get("reason"), "manual_override_tv_movie")
+            self.assertEqual(len(rev_applied), 2)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

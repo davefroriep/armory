@@ -756,7 +756,7 @@ class DenonAvrClient:
             return {"ok": False, "error": "Denon host empty", "responses": {}}
         if self._telnet_exec is not None:
             return self._telnet_exec(host, list(cmds), bool(is_query))
-        if not self._allow_network:
+        if not self._allow_network or self._http_get is not None:
             return {"ok": False, "error": "Network disabled", "responses": {}}
         sock: socket.socket | None = None
         responses: dict[str, str] = {}

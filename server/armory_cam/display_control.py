@@ -1062,18 +1062,20 @@ def parse_display_voice_command(
         return {"target": "avr", "targets": ["avr"], "action": "treadmill_mode", "speech": "Treadmill mode"}
     if re.search(r"\b(?:(?:denon|avr|receiver)\s+)?(?:movie\s+mode|tv\s+mode|dolby\s+movie|dolby\s+5\.?1|dolby\s+digital|cinema\s+mode)\b", cmd):
         return {"target": "avr", "targets": ["avr"], "action": "movie_mode", "speech": "Movie mode"}
-    if re.search(r"\b(?:(?:denon|avr|receiver)\s+)?(?:music\s+(?:5\s*ch(?:annel)?\s+)?mode|5\s*ch(?:annel)?\s+(?:music|stereo)|5ch\s+(?:music|stereo))\b", cmd):
+    if re.search(
+        r"\b(?:(?:denon|avr|receiver)\s+)?(?:"
+        r"music\s+(?:5\s*ch(?:annel)?\s+)?mode"
+        r"|normal\s+mode"
+        r"|5\s*ch(?:annel)?\s+(?:music|stereo)"
+        r"|5ch\s+(?:music|stereo)"
+        r"|multi\s*channel(?:\s+stereo)?"
+        r"|multi\s*ch(?:\s+stereo)?"
+        r"|all\s*channel(?:\s+stereo)?"
+        r"|all\s*speakers(?:\s+stereo)?"
+        r")\b",
+        cmd,
+    ):
         return {"target": "avr", "targets": ["avr"], "action": "music_mode", "speech": "Music mode"}
-    if re.search(r"\b(?:(?:denon|avr|receiver)\s+)?dolby\s+music\b", cmd):
-        return {"target": "avr", "targets": ["avr"], "action": "dolby_music", "speech": "Dolby music"}
-    if re.search(r"\b(?:multi\s*channel(?:\s+stereo)?|multi\s*ch(?:\s+stereo)?|all\s*channel(?:\s+stereo)?|all\s*speakers(?:\s+stereo)?)\b", cmd):
-        return {"target": "avr", "targets": ["avr"], "action": "mch_stereo", "speech": "Denon multi channel stereo"}
-    if re.search(r"\b(?:(?:denon|avr|receiver)\s+)?pure\s+direct(?:\s+mode)?\b", cmd):
-        return {"target": "avr", "targets": ["avr"], "action": "pure_direct", "speech": "Pure direct"}
-    if re.search(r"\b(?:(?:denon|avr|receiver)\s+direct(?:\s+mode)?|direct\s+mode)\b", cmd):
-        return {"target": "avr", "targets": ["avr"], "action": "direct", "speech": "Direct mode"}
-    if re.search(r"\b(?:(?:denon|avr|receiver)\s+stereo(?:\s+mode)?|(?:2|two)\s*channel\s+stereo|stereo\s+mode)\b", cmd):
-        return {"target": "avr", "targets": ["avr"], "action": "stereo", "speech": "Stereo mode"}
 
     # 1d. Fire TV Cube App Launchers (runs before display-noun gate)
     cube_app_patterns: tuple[tuple[str, str, str], ...] = (
@@ -2715,6 +2717,17 @@ class GymDisplayController:
         except Exception as exc:
             return {"ok": False, "target": "spin", "error": str(exc)}
 
+    def _apply_music_5ch(self, *, blast_guard: bool = True) -> dict[str, Any]:
+        """Apply canonical Music 5ch preset, falling back to raw MSMCH STEREO only if Telnet unavailable."""
+        if self.denon is None:
+            return {"ok": False, "error": "Denon client unavailable"}
+        apply_fn = getattr(self.denon, "apply_audio_preset", None)
+        if callable(apply_fn):
+            r1 = apply_fn("music_5ch", blast_guard=blast_guard)
+            if r1.get("ok"):
+                return r1
+        return self.denon.send_command("MSMCH STEREO")
+
     def _control_avr(self, action: str) -> dict[str, Any]:
         if self.denon is None:
             return {"ok": False, "target": "avr", "action": action, "error": "Denon client unavailable"}
@@ -2737,14 +2750,14 @@ class GymDisplayController:
                 else f"Denon AVR off failed: {r1.get('error', 'unreachable')}"
             )
             return {**r1, "target": "avr", "action": "off", "message": msg}
-        if action == "mch_stereo":
-            r1 = self.denon.send_command("MSMCH STEREO")
-            msg = (
-                "Denon Multi Ch Stereo"
-                if r1.get("ok")
-                else f"Denon AVR mch_stereo failed: {r1.get('error', 'unreachable')}"
-            )
-            return {**r1, "target": "avr", "action": "mch_stereo", "message": msg}
+        if action in ("mch_stereo", "music_mode"):
+            r1 = self._apply_music_5ch(blast_guard=True)
+            return {
+                **r1,
+                "target": "avr",
+                "action": action,
+                "message": r1.get("message") or ("Denon Music 5ch" if r1.get("ok") else f"Denon {action} failed: {r1.get('error', 'unreachable')}"),
+            }
         if action == "treadmill_mode":
             r1 = self.denon.apply_audio_preset("treadmill")
             return {
@@ -2753,14 +2766,6 @@ class GymDisplayController:
                 "action": "treadmill_mode",
                 "message": r1.get("message") or ("Denon Treadmill mode" if r1.get("ok") else f"Denon treadmill_mode failed: {r1.get('error', 'unreachable')}"),
             }
-        if action == "music_mode":
-            r1 = self.denon.apply_audio_preset("music_5ch")
-            return {
-                **r1,
-                "target": "avr",
-                "action": "music_mode",
-                "message": r1.get("message") or ("Denon Music 5ch" if r1.get("ok") else f"Denon music_mode failed: {r1.get('error', 'unreachable')}"),
-            }
         if action == "movie_mode":
             r1 = self.denon.apply_audio_preset("tv_movie")
             return {
@@ -2768,41 +2773,6 @@ class GymDisplayController:
                 "target": "avr",
                 "action": "movie_mode",
                 "message": r1.get("message") or ("Denon TV / Movie mode" if r1.get("ok") else f"Denon movie_mode failed: {r1.get('error', 'unreachable')}"),
-            }
-        if action == "dolby_music":
-            r1 = self.denon.send_command("MSDOLBY DIGITAL")
-            if r1.get("ok"):
-                self._sleep(0.15)
-                self.denon.send_command("PSMODE:MUSIC")
-            return {
-                **r1,
-                "target": "avr",
-                "action": "dolby_music",
-                "message": "Denon Dolby Music mode" if r1.get("ok") else f"Denon dolby_music failed: {r1.get('error', 'unreachable')}",
-            }
-        if action == "stereo":
-            r1 = self.denon.send_command("MSSTEREO")
-            return {
-                **r1,
-                "target": "avr",
-                "action": "stereo",
-                "message": "Denon Stereo mode" if r1.get("ok") else f"Denon stereo failed: {r1.get('error', 'unreachable')}",
-            }
-        if action == "direct":
-            r1 = self.denon.send_command("MSDIRECT")
-            return {
-                **r1,
-                "target": "avr",
-                "action": "direct",
-                "message": "Denon Direct mode" if r1.get("ok") else f"Denon direct failed: {r1.get('error', 'unreachable')}",
-            }
-        if action == "pure_direct":
-            r1 = self.denon.send_command("MSPURE DIRECT")
-            return {
-                **r1,
-                "target": "avr",
-                "action": "pure_direct",
-                "message": "Denon Pure Direct mode" if r1.get("ok") else f"Denon pure_direct failed: {r1.get('error', 'unreachable')}",
             }
         if action.startswith("vol_set:"):
             try:
@@ -2944,7 +2914,7 @@ class GymDisplayController:
                 avr_res = self._control_avr("on")
                 out["avr"] = avr_res
                 if avr_res.get("ok"):
-                    out["avr_mode"] = self.denon.send_command("MSMCH STEREO")
+                    out["avr_mode"] = self._apply_music_5ch(blast_guard=False)
                     if cfg.spin.enabled and cfg.spin.host:
                         out["avr_monitor"] = self.set_denon_monitor_out("AUTO")
                     else:
@@ -3112,12 +3082,21 @@ class GymDisplayController:
         parsed = parse_adb_activity_dump(out)
         return {"ok": True, "serial": ser, **parsed}
 
+    def touch_primary_activity(self, now_ms: int | None = None) -> None:
+        """Reset Main TV (Hisense) inactivity counters (e.g., when native show stage wakes/keeps it alive)."""
+        cur_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
+        with self._lock:
+            self._primary_last_cmd_ms = cur_ms
+            self._primary_idle_since_ms = None
+            self._primary_idle_polls = 0
+
     def check_idle_sleep(
         self,
         *,
         now_ms: int | None = None,
         workout_active: bool = False,
         show_active: bool = False,
+        show_armed: bool = False,
         pc_idle_sec: float | None = None,
     ) -> dict[str, Any]:
         """Auto-sleep Main TV (Hisense) and SmartSpin TV (Roku) after configurable inactivity."""
@@ -3134,12 +3113,19 @@ class GymDisplayController:
                 self._spin_idle_state = {"state": "disabled"}
             return {"ok": True, "enabled": False, "idleSleepSec": 0, "slept": []}
 
-        if workout_active or show_active:
-            busy_reason = "workout_active" if workout_active else "show_active"
+        if workout_active or show_active or show_armed:
+            busy_reason = (
+                "workout_active"
+                if workout_active
+                else ("show_active" if show_active else "show_armed")
+            )
             with self._lock:
                 self._primary_idle_since_ms = None
                 self._primary_idle_polls = 0
                 self._spin_idle_since_ms = None
+                if show_armed or show_active:
+                    self._primary_last_cmd_ms = cur_ms
+                    self._spin_last_cmd_ms = cur_ms
                 self._primary_idle_state = {"state": "active", "reason": busy_reason, "checkedAtMs": cur_ms}
                 self._spin_idle_state = {"state": "active", "reason": busy_reason, "checkedAtMs": cur_ms}
             return {
