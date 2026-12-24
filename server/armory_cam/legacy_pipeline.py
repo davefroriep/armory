@@ -1255,6 +1255,30 @@ def run_stage2_for_clip(
                 video_kb=len(mp4_bytes) / 1024.0,
                 used_fps=used_fps,
             )
+            if patch.get("is_lift") and patch.get("start_sec") is not None and patch.get("end_sec") is not None:
+                try:
+                    try:
+                        from . import legacy_rep_verifier as _lrv
+                    except ImportError:
+                        import legacy_rep_verifier as _lrv  # type: ignore
+                    ref = _lrv.refine_legacy_deadlift_trim_bounds(
+                        raw_path,
+                        ex_id=str(patch.get("ex_id") or ""),
+                        start_sec=float(patch["start_sec"]),
+                        end_sec=float(patch["end_sec"]),
+                        duration_sec=dur,
+                    )
+                    if ref.get("method") not in ("not_deadlift", "no_raw"):
+                        patch["stage2_raw_start_sec"] = round(float(patch["start_sec"]), 2)
+                        patch["gpu_trim_refined"] = True
+                        patch["gpu_trim_method"] = ref.get("method")
+                        if ref.get("refined"):
+                            patch["start_sec"] = ref["start_sec"]
+                            patch["end_sec"] = ref["end_sec"]
+                        if "break_sec" in ref:
+                            patch["gpu_trim_break_sec"] = ref["break_sec"]
+                except Exception:
+                    pass
             record_legacy_usage(root, stage="stage2", model=STAGE2_MODEL, clip_id=str(clip.get("clip_id")), usage=usage, batch=False)
             return patch
         except Exception as exc:
@@ -2908,9 +2932,10 @@ def poll_batch_jobs(
                         patches[cid] = {st_key: "error", err_key: f"bad_json: {exc}"[:200]}
                         continue
                     if rec["stage"] == "stage2":
+                        c_dur = float(meta.get("dur") or doc["clips"].get(cid, {}).get("duration_sec") or 0.0)
                         patch = _parse_stage2_response_dict(
                             data,
-                            dur=float(meta.get("dur") or doc["clips"].get(cid, {}).get("duration_sec") or 0.0),
+                            dur=c_dur,
                             ex_id_set=ex_id_set,
                             usage=usage,
                             model_version=mver,
@@ -2918,6 +2943,31 @@ def poll_batch_jobs(
                             video_kb=float(meta.get("video_kb") or 0.0),
                             used_fps=float(meta.get("used_fps") or 4.0),
                         )
+                        raw_p_str = doc["clips"].get(cid, {}).get("raw_path")
+                        if raw_p_str and patch.get("is_lift") and patch.get("start_sec") is not None and patch.get("end_sec") is not None:
+                            try:
+                                try:
+                                    from . import legacy_rep_verifier as _lrv
+                                except ImportError:
+                                    import legacy_rep_verifier as _lrv  # type: ignore
+                                ref = _lrv.refine_legacy_deadlift_trim_bounds(
+                                    Path(str(raw_p_str)),
+                                    ex_id=str(patch.get("ex_id") or ""),
+                                    start_sec=float(patch["start_sec"]),
+                                    end_sec=float(patch["end_sec"]),
+                                    duration_sec=c_dur,
+                                )
+                                if ref.get("method") not in ("not_deadlift", "no_raw"):
+                                    patch["stage2_raw_start_sec"] = round(float(patch["start_sec"]), 2)
+                                    patch["gpu_trim_refined"] = True
+                                    patch["gpu_trim_method"] = ref.get("method")
+                                    if ref.get("refined"):
+                                        patch["start_sec"] = ref["start_sec"]
+                                        patch["end_sec"] = ref["end_sec"]
+                                    if "break_sec" in ref:
+                                        patch["gpu_trim_break_sec"] = ref["break_sec"]
+                            except Exception:
+                                pass
                     else:
                         patch = _parse_stage3_response_dict(
                             data,

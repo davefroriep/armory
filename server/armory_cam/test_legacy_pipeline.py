@@ -1464,6 +1464,13 @@ class TestLegacyPipeline(unittest.TestCase):
             self.assertIn('data-st-trim="minus4"', html)
             self.assertIn('data-st-trim="start-here"', html)
 
+            # Verify GPU deadlift trim refiner cleanly ignores non-deadlifts & missing files
+            no_dl = lrv.refine_legacy_deadlift_trim_bounds(
+                raw_mp4, ex_id="low-bar-squat", start_sec=5.0, end_sec=10.0, duration_sec=12.0
+            )
+            self.assertEqual(no_dl["method"], "not_deadlift")
+            self.assertFalse(no_dl["refined"])
+
 
 if __name__ == "__main__":
     unittest.main()

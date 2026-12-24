@@ -1033,3 +1033,371 @@ def heal_cut_short_failed_rep_clips(
     prom = promote_approved_to_armory_clips(legacy_root=root)
     return {"candidates_checked": checked, "healed_count": len(healed), "healed": healed, "promoted_sync": prom}
 
+
+# ---------------------------------------------------------------------------
+# 5. $0 Local 8 Hz GPU Pose Start/End Trim Refiner (Deadlift Pull-Onset Snap)
+# ---------------------------------------------------------------------------
+
+_DEADLIFT_EX_SLUGS = frozenset({
+    "deadlift",
+    "sumo-deadlift",
+    "paused-deadlift",
+    "romanian-deadlift",
+    "smith-machine-romanian-deadlift",
+})
+
+
+def _decode_window_frames_8hz(raw_path: Path, win_s: float, win_e: float, target_fps: float = 8.0) -> tuple[list[float], list[np.ndarray]]:
+    """Fast 8 Hz 384x384 letterboxed BGR decode via FFmpeg (auto-rotated, GPU-ready) with OpenCV fallback."""
+    dur_win = max(0.5, float(win_e) - float(win_s))
+    ff = lp._resolve_ffmpeg() if hasattr(lp, "_resolve_ffmpeg") else shutil.which("ffmpeg")
+    if ff:
+        cmd = [
+            str(ff),
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-ss",
+            f"{max(0.0, win_s):.3f}",
+            "-i",
+            str(raw_path),
+            "-t",
+            f"{dur_win:.3f}",
+            "-vf",
+            f"fps={target_fps:.2f},scale=384:384:force_original_aspect_ratio=decrease,pad=384:384:(ow-iw)/2:(oh-ih)/2",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "bgr24",
+            "-",
+        ]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, timeout=30)
+            frame_bytes = 384 * 384 * 3
+            n_frames = len(proc.stdout) // frame_bytes
+            if proc.returncode == 0 and n_frames >= 4:
+                arr = np.frombuffer(proc.stdout[: n_frames * frame_bytes], dtype=np.uint8).reshape(n_frames, 384, 384, 3)
+                ts_list = [win_s + (i / target_fps) for i in range(n_frames)]
+                return ts_list, [arr[i] for i in range(n_frames)]
+        except Exception:
+            pass
+
+    # Fallback: OpenCV VideoCapture
+    cap = cv2.VideoCapture(str(raw_path))
+    if not cap.isOpened():
+        return [], []
+    try:
+        fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
+        if fps <= 1.0 or fps > 240.0:
+            fps = 30.0
+        stride = max(1, int(round(fps / target_fps)))
+        cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, win_s) * 1000.0)
+        ts_list: list[float] = []
+        frames: list[np.ndarray] = []
+        f_idx = 0
+        while True:
+            t = win_s + (f_idx / fps)
+            if t > win_e + 0.05:
+                break
+            ok, fr = cap.read()
+            if not ok or fr is None:
+                break
+            h, w = fr.shape[:2]
+            scale = min(384.0 / max(1, w), 384.0 / max(1, h))
+            nw, nh = max(2, int(round(w * scale))), max(2, int(round(h * scale)))
+            rz = cv2.resize(fr, (nw, nh))
+            canvas = np.zeros((384, 384, 3), dtype=np.uint8)
+            y0, x0 = (384 - nh) // 2, (384 - nw) // 2
+            canvas[y0 : y0 + nh, x0 : x0 + nw] = rz
+            ts_list.append(t)
+            frames.append(canvas)
+            eof = False
+            for _ in range(stride - 1):
+                if not cap.grab():
+                    eof = True
+                    break
+            if eof:
+                break
+            f_idx += stride
+        return ts_list, frames
+    finally:
+        cap.release()
+
+
+def refine_legacy_deadlift_trim_bounds(
+    raw_path: Path,
+    *,
+    ex_id: str,
+    start_sec: float,
+    end_sec: float,
+    duration_sec: float,
+    lead_in_sec: float = 1.2,
+    had_failed_rep: bool = False,
+) -> dict[str, Any]:
+    """Snap a rough Stage-2 deadlift trim start/end to exact Rep-1 floor break and floor settle using 8 Hz GPU pose."""
+    ex = str(ex_id or "").lower().strip()
+    dur = max(0.0, float(duration_sec or 0.0))
+    s2_s = max(0.0, float(start_sec or 0.0))
+    s2_e = min(dur, float(end_sec or dur)) if dur > 0 else float(end_sec or 0.0)
+
+    if ex not in _DEADLIFT_EX_SLUGS and "deadlift" not in ex:
+        return {"refined": False, "start_sec": round(s2_s, 2), "end_sec": round(s2_e, 2), "method": "not_deadlift"}
+    if not raw_path.is_file() or dur <= 2.0:
+        return {"refined": False, "start_sec": round(s2_s, 2), "end_sec": round(s2_e, 2), "method": "no_raw"}
+
+    win_s = max(0.0, s2_s - 6.0)
+    win_e = min(dur, max(s2_e + 3.0, s2_s + 5.5))
+    ts_raw, frames = _decode_window_frames_8hz(raw_path, win_s, win_e, target_fps=8.0)
+    if len(frames) < 8:
+        return {"refined": False, "start_sec": round(s2_s, 2), "end_sec": round(s2_e, 2), "method": "decode_short"}
+
+    model = ld.get_pose_model()
+    if model is None:
+        return {"refined": False, "start_sec": round(s2_s, 2), "end_sec": round(s2_e, 2), "method": "no_pose_model"}
+
+    try:
+        import torch as _torch
+        device = "cuda:0" if _torch.cuda.is_available() else "cpu"
+    except Exception:
+        device = "cpu"
+    ts_l: list[float] = []
+    sh_l: list[float] = []
+    hip_l: list[float] = []
+    wr_l: list[float] = []
+
+    batch_sz = 16
+    for off in range(0, len(frames), batch_sz):
+        chunk = frames[off : off + batch_sz]
+        preds = model.predict(chunk, imgsz=384, conf=0.25, verbose=False, device=device)
+        for j, res in enumerate(preds):
+            t_cur = ts_raw[off + j]
+            if res.keypoints is None or len(res.keypoints.data) == 0 or res.boxes is None or len(res.boxes.xyxy) == 0:
+                continue
+            boxes = res.boxes.xyxy.cpu().numpy()
+            areas = (boxes[:, 2] - boxes[:, 0]) * (boxes[:, 3] - boxes[:, 1])
+            pi = int(np.argmax(areas))
+            kp = res.keypoints.data[pi].cpu().numpy()
+            h_img = 384.0
+
+            def _my(idxs: tuple[int, int]) -> float:
+                ys = [float(kp[idx, 1]) / h_img for idx in idxs if float(kp[idx, 2]) > 0.25]
+                return float(np.mean(ys)) if ys else float("nan")
+
+            sh_y = _my((5, 6))
+            hip_y = _my((11, 12))
+            wr_y = _my((9, 10))
+            # Clamp post-set raised arms/celebrations: deadlift wrists never rise above shoulders
+            if np.isfinite(wr_y) and np.isfinite(sh_y) and wr_y < sh_y:
+                wr_y = sh_y + 0.05
+            ts_l.append(t_cur)
+            sh_l.append(sh_y)
+            hip_l.append(hip_y)
+            wr_l.append(wr_y)
+
+    if len(ts_l) < 8:
+        fb_s = max(0.0, round(s2_s - 2.0, 2)) if (s2_s > 0.5 and (s2_e - s2_s) < 7.0) else round(s2_s, 2)
+        return {"refined": fb_s < s2_s - 0.1, "start_sec": fb_s, "end_sec": round(s2_e, 2), "method": "fallback_pad"}
+
+    ts = np.array(ts_l, dtype=np.float64)
+    sh = np.array(sh_l, dtype=np.float64)
+    hip = np.array(hip_l, dtype=np.float64)
+    wr = np.array(wr_l, dtype=np.float64)
+    for arr in (sh, hip, wr):
+        g = np.isfinite(arr)
+        if g.sum() >= 3:
+            arr[~g] = np.interp(ts[~g], ts[g], arr[g])
+
+    if not (np.isfinite(sh).all() and np.isfinite(hip).all()):
+        fb_s = max(0.0, round(s2_s - 2.0, 2)) if (s2_s > 0.5 and (s2_e - s2_s) < 7.0) else round(s2_s, 2)
+        return {"refined": fb_s < s2_s - 0.1, "start_sec": fb_s, "end_sec": round(s2_e, 2), "method": "fallback_pad"}
+
+    kern = np.array([0.25, 0.5, 0.25], dtype=np.float64)
+    sh_s = np.convolve(np.pad(sh, 1, mode="edge"), kern, mode="valid")
+    hip_s = np.convolve(np.pad(hip, 1, mode="edge"), kern, mode="valid")
+    wr_s = np.convolve(np.pad(wr, 1, mode="edge"), kern, mode="valid") if np.isfinite(wr).all() else sh_s
+    sig = 0.45 * sh_s + 0.30 * wr_s + 0.25 * hip_s
+
+    # Anchor strictly on the FIRST qualifying Rep-1 lockout peak near Stage 2's start
+    search_start = max(win_s + 0.4, s2_s - 2.0)
+    search_end = min(max(s2_e - 0.15, s2_s + 1.5), s2_s + 5.0)
+    cand_peaks: list[tuple[int, int, float]] = []
+    for i in range(2, len(ts) - 2):
+        if ts[i] < search_start or ts[i] > search_end:
+            continue
+        lo_i = max(0, i - 4)
+        hi_i = min(len(ts), i + 5)
+        if sig[i] > float(np.min(sig[lo_i:hi_i])) + 1e-6:
+            continue
+        pre = np.where((ts >= max(win_s, ts[i] - 4.5)) & (ts <= ts[i]))[0]
+        if len(pre) < 3:
+            continue
+        bot_i = int(pre[int(np.argmax(sig[pre]))])
+        amp = float(sig[bot_i] - sig[i])
+        if amp >= 0.065:
+            cand_peaks.append((i, bot_i, amp))
+
+    if not cand_peaks:
+        mask = (ts >= search_start) & (ts <= search_end)
+        if mask.any():
+            idxs = np.where(mask)[0]
+            pi = int(idxs[int(np.argmin(sig[idxs]))])
+            pre = np.where((ts >= max(win_s, ts[pi] - 4.5)) & (ts <= ts[pi]))[0]
+            if len(pre) >= 3:
+                bi = int(pre[int(np.argmax(sig[pre]))])
+                amp = float(sig[bi] - sig[pi])
+                if amp >= 0.05:
+                    cand_peaks.append((pi, bi, amp))
+
+    if not cand_peaks:
+        fb_s = max(0.0, round(s2_s - 2.0, 2)) if (s2_s > 0.5 and (s2_e - s2_s) < 7.0) else round(s2_s, 2)
+        return {"refined": fb_s < s2_s - 0.1, "start_sec": fb_s, "end_sec": round(s2_e, 2), "method": "fallback_pad"}
+
+    peak_i, bot_i, amp = cand_peaks[0]
+    thresh = float(sig[bot_i] - 0.08 * amp)
+    onset_i = bot_i
+    for k in range(peak_i, bot_i - 1, -1):
+        if sig[k] >= thresh:
+            onset_i = k
+            break
+    t_break = float(ts[onset_i])
+    raw_new_s = max(0.0, t_break - float(lead_in_sec))
+    # Never clip later than Stage 2's start and cap backward shift to 5.5s so prior sets aren't pulled in
+    new_s = round(max(max(0.0, s2_s - 5.5), min(s2_s, raw_new_s)), 2)
+
+    # Check end boundary: if final rep is still mid-air above the floor trough at s2_e, extend until settled
+    new_e = round(s2_e, 2)
+    if not had_failed_rep and s2_e < dur - 0.35:
+        end_idx = int(np.argmin(np.abs(ts - s2_e)))
+        floor_y = float(sig[bot_i])
+        if sig[end_idx] < floor_y - 0.25 * amp:
+            for k in range(end_idx, len(ts)):
+                if sig[k] >= floor_y - 0.12 * amp:
+                    new_e = round(min(dur, float(ts[k]) + 0.6), 2)
+                    break
+
+    changed = abs(new_s - s2_s) >= 0.35 or abs(new_e - s2_e) >= 0.35
+    return {
+        "refined": changed,
+        "start_sec": new_s if abs(new_s - s2_s) >= 0.35 else round(s2_s, 2),
+        "end_sec": new_e if abs(new_e - s2_e) >= 0.35 else round(s2_e, 2),
+        "break_sec": round(t_break, 2),
+        "peak_sec": round(float(ts[peak_i]), 2),
+        "amp": round(amp, 3),
+        "method": "gpu_pose_8hz",
+    }
+
+
+def refine_existing_legacy_deadlift_trims(
+    root: Path = ltp.DEFAULT_LEGACY_ROOT,
+    *,
+    force: bool = False,
+    progress_cb: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    """Batch-refine all existing Legacy Deadlift clips with 8 Hz GPU pose start/end snapping & NVENC re-trim."""
+    doc = ltp.load_manifest(root)
+    targets: list[dict[str, Any]] = []
+    for c in doc.get("clips", {}).values():
+        if c.get("is_lift") is not True or c.get("review_status") in ("non_lift", "archived"):
+            continue
+        ex = str(c.get("final_ex_id") or c.get("ex_id") or "").lower()
+        if ex not in _DEADLIFT_EX_SLUGS and "deadlift" not in ex:
+            continue
+        if not force and c.get("gpu_trim_refined"):
+            continue
+        # Preserve any clip where the user manually edited final_start_sec differently from Stage 2 start_sec
+        if (
+            not force
+            and c.get("final_start_sec") is not None
+            and c.get("start_sec") is not None
+            and abs(float(c["final_start_sec"]) - float(c["start_sec"])) > 0.35
+        ):
+            continue
+        raw_p = Path(str(c.get("raw_path") or ""))
+        if not raw_p.is_file():
+            continue
+        targets.append(dict(c))
+
+    targets.sort(key=lambda c: (str(c.get("date") or ""), int(c.get("captured_ms") or 0)))
+    refined_count = 0
+    retrimmed_count = 0
+    fallback_count = 0
+    unchanged_count = 0
+    errors = 0
+    details: list[dict[str, Any]] = []
+
+    for i, c in enumerate(targets, 1):
+        cid = str(c["clip_id"])
+        ex = str(c.get("final_ex_id") or c.get("ex_id") or "deadlift")
+        dur = float(c.get("duration_sec") or 0.0)
+        cur_s = float(c.get("start_sec") if c.get("start_sec") is not None else (c.get("trim_start_sec") or 0.0))
+        cur_e = float(c.get("final_end_sec") if c.get("final_end_sec") is not None else (c.get("end_sec") or dur))
+        ref = refine_legacy_deadlift_trim_bounds(
+            Path(str(c["raw_path"])),
+            ex_id=ex,
+            start_sec=cur_s,
+            end_sec=cur_e,
+            duration_sec=dur,
+            had_failed_rep=bool(c.get("had_failed_rep")),
+        )
+        if ref.get("method") == "fallback_pad":
+            fallback_count += 1
+        new_s = float(ref["start_sec"])
+        new_e = float(ref["end_sec"])
+
+        if ref.get("refined"):
+            tres = lp.render_trimmed_clip(c, new_s, new_e, root)
+            if not tres.get("ok"):
+                errors += 1
+                continue
+            patch = {
+                **tres,
+                "start_sec": tres["trim_start_sec"],
+                "end_sec": tres["trim_end_sec"],
+                "final_start_sec": tres["trim_start_sec"],
+                "final_end_sec": tres["trim_end_sec"],
+                "stage2_raw_start_sec": round(cur_s, 2),
+                "gpu_trim_refined": True,
+                "gpu_trim_method": ref["method"],
+                **({"gpu_trim_break_sec": ref["break_sec"]} if "break_sec" in ref else {}),
+            }
+            refined_count += 1
+            retrimmed_count += 1
+            details.append({
+                "clip_id": cid,
+                "date": c.get("date"),
+                "ex": ex,
+                "old_s": round(cur_s, 2),
+                "new_s": round(tres["trim_start_sec"], 2),
+                "old_e": round(cur_e, 2),
+                "new_e": round(tres["trim_end_sec"], 2),
+                "method": ref["method"],
+            })
+        else:
+            patch = {
+                "gpu_trim_refined": True,
+                "gpu_trim_method": ref.get("method") or "unchanged",
+                **({"gpu_trim_break_sec": ref["break_sec"]} if "break_sec" in ref else {}),
+            }
+            unchanged_count += 1
+
+        def _mut(disk_doc: dict[str, Any], _cid: str = cid, _p: dict[str, Any] = patch) -> None:
+            if _cid in disk_doc.get("clips", {}):
+                disk_doc["clips"][_cid].update(_p)
+
+        ltp.update_manifest_atomic(_mut, root)
+        if progress_cb and (i % 10 == 0 or i == len(targets)):
+            progress_cb(f"[{i}/{len(targets)}] refined={refined_count} unchanged={unchanged_count} fallback={fallback_count} errors={errors}")
+
+    prom = promote_approved_to_armory_clips(legacy_root=root)
+    return {
+        "ok": True,
+        "targets": len(targets),
+        "refined": refined_count,
+        "retrimmed": retrimmed_count,
+        "unchanged": unchanged_count,
+        "fallback": fallback_count,
+        "errors": errors,
+        "details": details,
+        "promoted_sync": prom,
+    }
+

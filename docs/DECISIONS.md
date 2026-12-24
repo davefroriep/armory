@@ -115,6 +115,8 @@
   - Evidence: 195ms warm live sync (28/28 thumbs, 16/16 squat, 5/5 deadlift 475 not 500, 6/6 bench, 0 paused-squat, 415/415 vitest, 30/30 py, 2-pass Playwright pass)
 - ✅ **D140** (2026-12-24) **Legacy Audit Triage Upgrades & Hard rack-pull Ban** — Excluded rack-pull from legacy library/AI prompts and coerced rack-pull->deadlift in Stage 2 & review API; added Boostcamp +-30h weight/rep pre-fill & 1-tap confirm tab, non-destructive Archived state with Skip/Archive Day/Archive Accessories + Undo toast, 1-tap Paused Squat->Low Bar fix, and coalescing non-blocking background Auto-Promote with 200px thumb pre-warm and un-approved cleanup.
   - Evidence: 31/31 py tests, live 58 Boostcamp matches (29 exact 1-tap), 34 paused-squat, 129 accessories, rack-pull absent, 2-pass Playwright 360px/1280px pass
+- ✅ **D144** (2026-12-24) **Permanent 8 Hz GPU Pose Start/End Refiner for Legacy Deadlifts** — Wired batched 8 Hz FFmpeg+GTX 1650 yolo11n-pose start/end refinement (Rep-1 lockout anchored, celebration-clamped wrists, 1.2s pre-break lead-in, floor-settle end guard) permanently into legacy_pipeline.py Stage 2 single+batch paths and refined all 99 existing Legacy Deadlifts via NVENC + promoted Clips/Drive sync.
+  - Evidence: 99/99 deadlifts refined (94 gpu_pose_8hz, 4 fallback_pad, 1 manual kept, 0 errors); 8/8 visual proof frames clean on floor brace; 405x1 4.0->5.4s, 455x1 4.3->7.4s, 460x1 5.7->7.3s, 475x1 9.0s; 31/31 py tests
 
 ## cameras_sharing
 
