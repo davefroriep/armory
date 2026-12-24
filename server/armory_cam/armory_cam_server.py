@@ -94,9 +94,25 @@ except ImportError:
     import pose_calibration as pc
 
 try:
-    from .house_audio import HouseAudioConfig, HouseAudioManager, encode_mono_pcm_to_wav, validate_sfx_filename, vol_abs_to_denon_mv
+    from .house_audio import (
+        HouseAudioConfig,
+        HouseAudioManager,
+        detect_denon_active_preset,
+        encode_mono_pcm_to_wav,
+        normalize_denon_preset_id,
+        validate_sfx_filename,
+        vol_abs_to_denon_mv,
+    )
 except ImportError:
-    from house_audio import HouseAudioConfig, HouseAudioManager, encode_mono_pcm_to_wav, validate_sfx_filename, vol_abs_to_denon_mv
+    from house_audio import (
+        HouseAudioConfig,
+        HouseAudioManager,
+        detect_denon_active_preset,
+        encode_mono_pcm_to_wav,
+        normalize_denon_preset_id,
+        validate_sfx_filename,
+        vol_abs_to_denon_mv,
+    )
 
 try:
     from .yt_music import YtMusicManager
@@ -4222,7 +4238,7 @@ class ArmoryCamService:
         self.recording: bool = False
         self.paused: bool = False
         self._session_last_activity_mono: float = 0.0
-        self._last_denon_strength_sid: str | None = None
+        self._last_denon_workout_key: str | None = None
         self.server_armed_clip: dict[str, Any] | None = None
 
         self.ring_segments: dict[str, list[SegmentInfo]] = {}
@@ -6379,66 +6395,115 @@ class ArmoryCamService:
                 self._restart_capture_workers()
             self._persist_active_session_locked()
         if self._voice_autostart:
-            self._ensure_denon_strength_mode_async(clean_id)
+            self._ensure_denon_workout_preset_async(f"lift:{clean_id}", "music_5ch")
 
-    def _ensure_denon_strength_mode_sync(self, session_id: str) -> dict[str, Any]:
-        """Ensure Denon AVR is in Multi Ch Stereo (`music_5ch`) on Strength workout start (if powered ON)."""
-        clean_id = str(session_id or "").strip()
+    @staticmethod
+    def resolve_workout_denon_preset(state_obj: dict[str, Any] | None) -> tuple[str, str] | None:
+        """Map an active indoor WallboardState to `(dedupe_key, denon_preset_id)` or `None` to skip."""
+        if not isinstance(state_obj, dict):
+            return None
+        mode = str(state_obj.get("mode") or "").strip().lower()
+        if mode == "lift":
+            rem = state_obj.get("remote") if isinstance(state_obj.get("remote"), dict) else {}
+            lift = state_obj.get("lift") if isinstance(state_obj.get("lift"), dict) else {}
+            sid = str(rem.get("sessionId") or lift.get("title") or "lift").strip() or "lift"
+            return (f"lift:{sid}", "music_5ch")
+        if mode == "cardio":
+            cardio = state_obj.get("cardio") if isinstance(state_obj.get("cardio"), dict) else {}
+            ruck = cardio.get("ruck") if isinstance(cardio.get("ruck"), dict) else None
+            if ruck is not None and str(ruck.get("mode") or "").strip().lower() == "outdoor":
+                return None
+            eq = str(cardio.get("equipment") or "").strip().lower()
+            title = str(cardio.get("title") or eq or "cardio").strip() or "cardio"
+            if eq == "treadmill":
+                return (f"cardio:treadmill:{title}", "treadmill")
+            if eq == "spin":
+                return (f"cardio:spin:{title}", "tv_movie")
+            if eq in ("airbike", "assault", "assaultbike"):
+                return (f"cardio:airbike:{title}", "music_5ch")
+            return None
+        return None
+
+    def _clear_denon_workout_audio_key(self) -> None:
         with self.lock:
-            if clean_id and self._last_denon_strength_sid == clean_id:
+            self._last_denon_workout_key = None
+
+    def _ensure_denon_workout_preset_sync(self, workout_key: str, preset_id: str) -> dict[str, Any]:
+        """Ensure Denon AVR is in the target workout preset (if powered ON), deduplicated per workout."""
+        clean_key = str(workout_key or "").strip()
+        target = normalize_denon_preset_id(preset_id)
+        if not target:
+            return {"ok": False, "skipped": True, "reason": "unknown_preset"}
+        with self.lock:
+            if clean_key and self._last_denon_workout_key == clean_key:
                 return {"ok": True, "skipped": True, "reason": "already_applied_for_session"}
         try:
             st = self.house_audio.denon.get_live_remote_state(force=True)
         except Exception as exc:
-            self.log.debug("Strength start Denon check skipped: %s", exc)
+            self.log.debug("Workout start Denon check skipped (%s): %s", clean_key, exc)
             return {"ok": False, "skipped": True, "reason": "probe_error", "error": str(exc)}
         if not isinstance(st, dict) or not st.get("ok"):
             return {"ok": False, "skipped": True, "reason": "denon_unavailable"}
         power = str(st.get("power") or "").strip().upper()
         if power != "ON":
             with self.lock:
-                if clean_id:
-                    self._last_denon_strength_sid = clean_id
+                if clean_key:
+                    self._last_denon_workout_key = clean_key
             return {"ok": True, "skipped": True, "reason": "denon_standby"}
-        sur = str(st.get("surround") or "").strip().upper()
+        active_preset = str(st.get("activePreset") or detect_denon_active_preset(st)).strip().lower()
         nm = st.get("nightMode")
         night_on = bool(isinstance(nm, dict) and nm.get("enabled"))
-        if "MCH" in sur and not night_on:
+        if active_preset == target and not night_on:
             with self.lock:
-                if clean_id:
-                    self._last_denon_strength_sid = clean_id
-            return {"ok": True, "skipped": True, "reason": "already_mch_stereo"}
-        res = self.house_audio.denon.apply_audio_preset("music_5ch", blast_guard=True)
+                if clean_key:
+                    self._last_denon_workout_key = clean_key
+            return {"ok": True, "skipped": True, "reason": f"already_{target}"}
+        res = self.house_audio.denon.apply_audio_preset(target, blast_guard=True)
         if res.get("ok"):
             with self.lock:
-                if clean_id:
-                    self._last_denon_strength_sid = clean_id
+                if clean_key:
+                    self._last_denon_workout_key = clean_key
             self.log.info(
-                "Strength workout start (%s) -> Denon set to Multi Ch Stereo (was %s%s)%s",
-                clean_id or "?",
-                sur or "?",
+                "Workout start (%s) -> Denon preset %s (was %s%s)%s",
+                clean_key or "?",
+                target,
+                active_preset or "?",
                 " + Night" if night_on else "",
                 " [blast-guarded]" if res.get("blastGuarded") else "",
             )
         else:
             self.log.warning(
-                "Strength workout start (%s) -> Denon Multi Ch Stereo failed: %s",
-                clean_id or "?",
+                "Workout start (%s) -> Denon preset %s failed: %s",
+                clean_key or "?",
+                target,
                 res.get("error"),
             )
         return res
 
-    def _ensure_denon_strength_mode_async(self, session_id: str) -> None:
-        clean_id = str(session_id or "").strip()
+    def _ensure_denon_workout_preset_async(self, workout_key: str, preset_id: str) -> None:
+        clean_key = str(workout_key or "").strip()
         with self.lock:
-            if clean_id and self._last_denon_strength_sid == clean_id:
+            if clean_key and self._last_denon_workout_key == clean_key:
                 return
         threading.Thread(
-            target=self._ensure_denon_strength_mode_sync,
-            args=(clean_id,),
-            name="armory-denon-strength",
+            target=self._ensure_denon_workout_preset_sync,
+            args=(clean_key, preset_id),
+            name="armory-denon-workout",
             daemon=True,
         ).start()
+
+    def _maybe_apply_denon_for_wallboard_state(self, state_obj: dict[str, Any] | None) -> None:
+        if not self._voice_autostart:
+            return
+        resolved = self.resolve_workout_denon_preset(state_obj)
+        if resolved is None:
+            return
+        w_key, preset_id = resolved
+        self._ensure_denon_workout_preset_async(w_key, preset_id)
+
+    def _ensure_denon_strength_mode_sync(self, session_id: str) -> dict[str, Any]:
+        clean_id = str(session_id or "").strip()
+        return self._ensure_denon_workout_preset_sync(f"lift:{clean_id}" if clean_id else "lift", "music_5ch")
 
     def pause_session(self, session_id: str | None = None) -> None:
         now_m = time.monotonic()
@@ -6486,6 +6551,7 @@ class ArmoryCamService:
             if discard and target:
                 shutil.rmtree(self.tapes_root / target, ignore_errors=True)
             self._persist_active_session_locked()
+            self._last_denon_workout_key = None
 
     @staticmethod
     def _normalize_source_filter(raw: str | None) -> str:
@@ -17778,6 +17844,7 @@ def create_app(service: ArmoryCamService) -> Flask:
             cfg = WallboardConfig.from_dict(service.wallboard_cfg.to_dict())
         if workout_active:
             service.touch_active_session()
+            service._maybe_apply_denon_for_wallboard_state(state_obj)
             with service.adb.lock:
                 service.adb.pending_sleep_at_ms = None
                 service.adb.pending_sleep_reason = ""
@@ -17793,6 +17860,7 @@ def create_app(service: ArmoryCamService) -> Flask:
         else:
             mode_str = str(state_obj.get("mode") or "standby") if isinstance(state_obj, dict) else "standby"
             if mode_str == "standby":
+                service._clear_denon_workout_audio_key()
                 with service.adb.lock:
                     service.adb.manual_sleep_active = False
         return jsonify({"ok": True, "armedClip": service.active_server_armed_clip()})
@@ -17826,6 +17894,7 @@ def create_app(service: ArmoryCamService) -> Flask:
                 )
         service.wallboard.mark_active_wake(state_obj=state_obj, source_url=source_url)
         service.touch_active_session()
+        service._maybe_apply_denon_for_wallboard_state(state_obj)
         if isinstance(state_obj, dict):
             service.voice.set_wallboard_active(state_obj.get("mode") == "lift")
         with service.adb.lock:
@@ -17898,6 +17967,7 @@ def create_app(service: ArmoryCamService) -> Flask:
         service.wallboard.update_state(state_obj, workout_active=False)
         service.voice.set_wallboard_active(False)
         if reason in ("workout_finished", "workout_end"):
+            service._clear_denon_workout_audio_key()
             service.trigger_clicker_sleep_async(reason=reason)
             with service.adb.lock:
                 service.adb.manual_sleep_active = False

@@ -104,7 +104,7 @@ DENON_AUDIO_PRESETS: tuple[dict[str, Any], ...] = (
         "toneCtrl": "PSTONE CTRL ON",
         "bass": "PSBAS 50",
         "treble": "PSTRE 54",
-        "cv": {"CVFL": "50", "CVFR": "50", "CVC": "50", "CVSL": "50", "CVSR": "50"},
+        "cv": {"CVFL": "50", "CVFR": "50", "CVC": "525", "CVSL": "50", "CVSR": "50"},
     },
     {
         "id": "treadmill",
@@ -112,12 +112,12 @@ DENON_AUDIO_PRESETS: tuple[dict[str, Any], ...] = (
         "shortLabel": "Treadmill",
         "surround": "MSDOLBY DIGITAL",
         "mode": "PSMODE:CINEMA",
-        "dco": "PSDCO MID",
-        "drc": "PSDRC MID",
+        "dco": "PSDCO LOW",
+        "drc": "PSDRC LOW",
         "toneCtrl": "PSTONE CTRL ON",
-        "bass": "PSBAS 48",
+        "bass": "PSBAS 50",
         "treble": "PSTRE 54",
-        "cv": {"CVFL": "50", "CVFR": "50", "CVC": "54", "CVSL": "50", "CVSR": "50"},
+        "cv": {"CVFL": "50", "CVFR": "50", "CVC": "535", "CVSL": "50", "CVSR": "50"},
     },
     {
         "id": "night",
@@ -182,7 +182,7 @@ def detect_denon_active_preset(state: dict[str, Any]) -> str:
         return "night"
     if "MCH" in sur:
         return "music_5ch"
-    if "DOLBY" in sur and (dco == "MID" or cv_c >= 2.5):
+    if "DOLBY" in sur and (dco in ("LOW", "MID") or cv_c >= 3.25):
         return "treadmill"
     if "DOLBY" in sur:
         return "tv_movie"

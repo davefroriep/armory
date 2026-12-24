@@ -21272,13 +21272,88 @@ console.log('CUBE_OK');
             live_state["surround"] = "MSMCH STEREO"
             live_state["nightMode"] = {"enabled": False}
             r_already = svc._ensure_denon_strength_mode_sync("sess_c")
-            self.assertEqual(r_already.get("reason"), "already_mch_stereo")
+            self.assertEqual(r_already.get("reason"), "already_music_5ch")
             self.assertEqual(len(applied), 1)
 
             # Denon ON in Multi Ch Stereo but Night Mode enabled -> applies music_5ch to restore balanced 5ch
             live_state["nightMode"] = {"enabled": True}
             r_night = svc._ensure_denon_strength_mode_sync("sess_d")
             self.assertTrue(r_night.get("ok"))
+            self.assertEqual(len(applied), 2)
+
+            # 3. 4-Modality Wallboard -> Denon preset router + updated Option A / Option B preset specs
+            from server.armory_cam import house_audio as ha
+
+            self.assertEqual(ha.DENON_AUDIO_PRESET_MAP["tv_movie"]["cv"]["CVC"], "525")
+            self.assertEqual(ha.DENON_AUDIO_PRESET_MAP["tv_movie"]["dco"], "PSDCO OFF")
+            self.assertEqual(ha.DENON_AUDIO_PRESET_MAP["tv_movie"]["bass"], "PSBAS 50")
+            self.assertEqual(ha.DENON_AUDIO_PRESET_MAP["treadmill"]["cv"]["CVC"], "535")
+            self.assertEqual(ha.DENON_AUDIO_PRESET_MAP["treadmill"]["dco"], "PSDCO LOW")
+            self.assertEqual(ha.DENON_AUDIO_PRESET_MAP["treadmill"]["drc"], "PSDRC LOW")
+            self.assertEqual(ha.DENON_AUDIO_PRESET_MAP["treadmill"]["bass"], "PSBAS 50")
+
+            # detect_denon_active_preset cleanly separates tv_movie (+2.5 dB, DCO OFF) vs treadmill (+3.5 dB, DCO LOW)
+            self.assertEqual(
+                ha.detect_denon_active_preset({"surround": "MSDOLBY PL2 C", "dco": "OFF", "cvDb": {"CVC": 2.5}}),
+                "tv_movie",
+            )
+            self.assertEqual(
+                ha.detect_denon_active_preset({"surround": "MSDOLBY PL2 C", "dco": "LOW", "cvDb": {"CVC": 3.5}}),
+                "treadmill",
+            )
+
+            # Modality routing matrix:
+            self.assertEqual(
+                ac.ArmoryCamService.resolve_workout_denon_preset(
+                    {"mode": "lift", "remote": {"sessionId": "s1"}, "lift": {"title": "Upper 1"}}
+                ),
+                ("lift:s1", "music_5ch"),
+            )
+            self.assertEqual(
+                ac.ArmoryCamService.resolve_workout_denon_preset(
+                    {"mode": "cardio", "cardio": {"equipment": "treadmill", "title": "Zone 2 Run"}}
+                ),
+                ("cardio:treadmill:Zone 2 Run", "treadmill"),
+            )
+            self.assertEqual(
+                ac.ArmoryCamService.resolve_workout_denon_preset(
+                    {"mode": "cardio", "cardio": {"equipment": "treadmill", "title": "Indoor Ruck", "ruck": {"mode": "indoor"}}}
+                ),
+                ("cardio:treadmill:Indoor Ruck", "treadmill"),
+            )
+            self.assertEqual(
+                ac.ArmoryCamService.resolve_workout_denon_preset(
+                    {"mode": "cardio", "cardio": {"equipment": "spin", "title": "Zone 2 Base (45m)"}}
+                ),
+                ("cardio:spin:Zone 2 Base (45m)", "tv_movie"),
+            )
+            self.assertEqual(
+                ac.ArmoryCamService.resolve_workout_denon_preset(
+                    {"mode": "cardio", "cardio": {"equipment": "airbike", "title": "Norwegian 4x4"}}
+                ),
+                ("cardio:airbike:Norwegian 4x4", "music_5ch"),
+            )
+            # Outdoor ruck & standby must NEVER touch Denon
+            self.assertIsNone(
+                ac.ArmoryCamService.resolve_workout_denon_preset(
+                    {"mode": "cardio", "cardio": {"equipment": "hr", "title": "Outdoor Ruck", "ruck": {"mode": "outdoor"}}}
+                )
+            )
+            self.assertIsNone(ac.ArmoryCamService.resolve_workout_denon_preset({"mode": "standby"}))
+
+            # End-to-end transitions: Spin -> Treadmill -> AirBike + clear on workout finish
+            live_state["nightMode"] = {"enabled": False}
+            live_state["surround"] = "MSMCH STEREO"
+            applied.clear()
+            r_spin = svc._ensure_denon_workout_preset_sync("cardio:spin:Z2", "tv_movie")
+            self.assertTrue(r_spin.get("ok"))
+            self.assertEqual(applied[-1], ("tv_movie", True))
+            # Same cardio tick is deduped
+            self.assertTrue(svc._ensure_denon_workout_preset_sync("cardio:spin:Z2", "tv_movie").get("skipped"))
+            # Clearing key (workout finished) lets next identical Spin workout apply again
+            svc._clear_denon_workout_audio_key()
+            r_spin2 = svc._ensure_denon_workout_preset_sync("cardio:spin:Z2", "tv_movie")
+            self.assertTrue(r_spin2.get("ok"))
             self.assertEqual(len(applied), 2)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
