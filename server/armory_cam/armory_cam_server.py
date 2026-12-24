@@ -4222,6 +4222,7 @@ class ArmoryCamService:
         self.recording: bool = False
         self.paused: bool = False
         self._session_last_activity_mono: float = 0.0
+        self._last_denon_strength_sid: str | None = None
         self.server_armed_clip: dict[str, Any] | None = None
 
         self.ring_segments: dict[str, list[SegmentInfo]] = {}
@@ -6377,6 +6378,67 @@ class ArmoryCamService:
             if self._started:
                 self._restart_capture_workers()
             self._persist_active_session_locked()
+        if self._voice_autostart:
+            self._ensure_denon_strength_mode_async(clean_id)
+
+    def _ensure_denon_strength_mode_sync(self, session_id: str) -> dict[str, Any]:
+        """Ensure Denon AVR is in Multi Ch Stereo (`music_5ch`) on Strength workout start (if powered ON)."""
+        clean_id = str(session_id or "").strip()
+        with self.lock:
+            if clean_id and self._last_denon_strength_sid == clean_id:
+                return {"ok": True, "skipped": True, "reason": "already_applied_for_session"}
+        try:
+            st = self.house_audio.denon.get_live_remote_state(force=True)
+        except Exception as exc:
+            self.log.debug("Strength start Denon check skipped: %s", exc)
+            return {"ok": False, "skipped": True, "reason": "probe_error", "error": str(exc)}
+        if not isinstance(st, dict) or not st.get("ok"):
+            return {"ok": False, "skipped": True, "reason": "denon_unavailable"}
+        power = str(st.get("power") or "").strip().upper()
+        if power != "ON":
+            with self.lock:
+                if clean_id:
+                    self._last_denon_strength_sid = clean_id
+            return {"ok": True, "skipped": True, "reason": "denon_standby"}
+        sur = str(st.get("surround") or "").strip().upper()
+        nm = st.get("nightMode")
+        night_on = bool(isinstance(nm, dict) and nm.get("enabled"))
+        if "MCH" in sur and not night_on:
+            with self.lock:
+                if clean_id:
+                    self._last_denon_strength_sid = clean_id
+            return {"ok": True, "skipped": True, "reason": "already_mch_stereo"}
+        res = self.house_audio.denon.apply_audio_preset("music_5ch", blast_guard=True)
+        if res.get("ok"):
+            with self.lock:
+                if clean_id:
+                    self._last_denon_strength_sid = clean_id
+            self.log.info(
+                "Strength workout start (%s) -> Denon set to Multi Ch Stereo (was %s%s)%s",
+                clean_id or "?",
+                sur or "?",
+                " + Night" if night_on else "",
+                " [blast-guarded]" if res.get("blastGuarded") else "",
+            )
+        else:
+            self.log.warning(
+                "Strength workout start (%s) -> Denon Multi Ch Stereo failed: %s",
+                clean_id or "?",
+                res.get("error"),
+            )
+        return res
+
+    def _ensure_denon_strength_mode_async(self, session_id: str) -> None:
+        clean_id = str(session_id or "").strip()
+        with self.lock:
+            if clean_id and self._last_denon_strength_sid == clean_id:
+                return
+        threading.Thread(
+            target=self._ensure_denon_strength_mode_sync,
+            args=(clean_id,),
+            name="armory-denon-strength",
+            daemon=True,
+        ).start()
 
     def pause_session(self, session_id: str | None = None) -> None:
         now_m = time.monotonic()

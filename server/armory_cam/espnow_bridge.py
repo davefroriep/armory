@@ -233,6 +233,8 @@ class EspNowBridge:
         self._seen_keys: dict[str, tuple[int, int, int]] = {}
         self._streams: dict[int, queue.Queue[np.ndarray | None]] = {}
         self._stream_created_ms: dict[int, int] = {}
+        self._port_backoff_until: dict[str, float] = {}
+        self._non_dongle_backoff_sec: float = 60.0
 
     def start(self) -> None:
         if not self._allow_hardware:
@@ -344,12 +346,21 @@ class EspNowBridge:
 
         ser = None
         try:
-            ser = serial.Serial(port_name, baudrate=self._baud, timeout=0.08, write_timeout=0.2)
+            # Deferred open with DTR/RTS cleared upfront prevents Windows from pulsing
+            # ESP32-C6 USB-Serial/JTAG reset lines when a clicker is plugged in just to charge.
+            ser = serial.Serial()
+            ser.port = port_name
+            ser.baudrate = self._baud
+            ser.timeout = 0.08
+            ser.write_timeout = 0.2
             try:
+                ser.dsrdtr = False
+                ser.rtscts = False
                 ser.dtr = False
                 ser.rts = False
             except Exception:
                 pass
+            ser.open()
             time.sleep(0.05)
             ser.reset_input_buffer()
             ser.write(encode_serial_frame(SER_CMD_PING))
@@ -393,6 +404,11 @@ class EspNowBridge:
             return None
 
         ports = list(list_ports.comports())
+        present_keys = {str(getattr(p, "device", "") or "").upper() for p in ports}
+        for stale_key in list(self._port_backoff_until.keys()):
+            if stale_key not in present_keys:
+                self._port_backoff_until.pop(stale_key, None)
+
         # Prefer Espressif USB-Serial-JTAG (VID 0x303A) or standard USB bridges first
         def _rank(p: Any) -> tuple[int, str]:
             vid = getattr(p, "vid", None)
@@ -403,15 +419,21 @@ class EspNowBridge:
                 return (1, p.device)
             return (2, p.device)
 
+        now_m = time.monotonic()
         for p in sorted(ports, key=_rank):
             if self._stop_event.is_set():
                 return None
-            if p.device.upper() == "COM1":
+            dev_key = str(p.device).upper()
+            if dev_key == "COM1":
+                continue
+            if now_m < self._port_backoff_until.get(dev_key, 0.0):
                 continue
             ser = self._probe_port(p.device)
             if ser is not None:
+                self._port_backoff_until.pop(dev_key, None)
                 self.log.info("ArmoryEspNowRx connected on %s (%s)", p.device, self.receiver_mac)
                 return ser
+            self._port_backoff_until[dev_key] = time.monotonic() + float(self._non_dongle_backoff_sec)
         return None
 
     def _run_loop(self) -> None:

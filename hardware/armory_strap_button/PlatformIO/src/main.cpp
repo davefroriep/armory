@@ -63,6 +63,9 @@ static uint16_t gPttTailMs = DEFAULT_PTT_TAIL_MS;
 static bool gHapticEnabled = true;
 static uint16_t gHapticMs = DEFAULT_HAPTIC_MS;
 static bool gBootTelemetrySent = false;
+static uint8_t gBootTelemetryAttempts = 0;
+static uint32_t gLastBootTelemTryMs = 0;
+static uint32_t gWifiConnectedAtMs = 0;
 static uint32_t gLastTelemetryMs = 0;
 static bool gLastUsbPlugged = false;
 static uint32_t gUsbChangeSeenMs = 0;
@@ -197,6 +200,7 @@ static void setVoiceWifiBoost(bool on) {
 
 static void onWifiAssociated(uint32_t now) {
   gWasConnected = true;
+  gWifiConnectedAtMs = now;
   gRtcFallbackDone = true;
   gDhcpFallbackDone = true;
   gWifiLostSinceMs = 0;
@@ -253,15 +257,15 @@ static void populateTelemetryFields(JsonDocument& doc, int battPct, float battV,
   }
 }
 
-static void sendClickerTelemetry(const char* eventName, const char* note = nullptr) {
-  if (WiFi.status() != WL_CONNECTED) return;
+static bool sendClickerTelemetry(const char* eventName, const char* note = nullptr) {
+  if (WiFi.status() != WL_CONNECTED) return false;
   int battPct = 100;
   float battV = -1.0f;
   const char* battSrc = "estimate";
   readBatteryTelemetry(battPct, battV, battSrc);
 
   HTTPClient http;
-  http.setTimeout(1200);
+  http.setTimeout(2000);
   http.begin(OPTIPLEX_TELEMETRY_URL);
   http.addHeader("Content-Type", "application/json");
   JsonDocument doc;
@@ -274,6 +278,7 @@ static void sendClickerTelemetry(const char* eventName, const char* note = nullp
   int code = http.POST(payload);
   http.end();
   diagLog(gDiag, "telem:%s=%d", eventName, code);
+  return (code >= 200 && code < 300);
 }
 
 static uint8_t mapActionCode(const char* action) {
@@ -589,20 +594,15 @@ static void onButtonAction(const char* action, uint8_t btnId, const char* gestur
     mic.startRingCapture(static_cast<float>(gMicGain), isDualMicPod());
   }
 
-  // If waking from sleep or reconnecting, finish association (fresh static scan at 2.5s, DHCP fallback at 5.5s)
+  // If waking from sleep or reconnecting, finish association (fresh static scan at 4.0s; DHCP deferred to 12s)
   uint32_t waitStart = millis();
   while (WiFi.status() != WL_CONNECTED && (millis() - waitStart) < WIFI_CONNECT_TIMEOUT_MS) {
     const uint32_t elapsed = millis() - waitStart;
-    if (!gRtcFallbackDone && elapsed >= 2500UL) {
+    if (!gRtcFallbackDone && elapsed >= WIFI_RTC_FALLBACK_MS) {
       gRtcFallbackDone = true;
       gLastRetryMs = millis();
       startFreshWifiScan(false);
       diagLog(gDiag, "wifi fresh static scan");
-    } else if (!gDhcpFallbackDone && elapsed >= 5500UL) {
-      gDhcpFallbackDone = true;
-      gLastRetryMs = millis();
-      startFreshWifiScan(true);
-      diagLog(gDiag, "wifi dhcp fallback");
     }
     if (isVoice) {
       mic.pumpWarmup();
@@ -705,14 +705,14 @@ static void maintainWifiHealth(uint32_t now) {
     WiFi.begin(WIFI_SSID, WIFI_PASS);
     return;
   }
-  if (!gWasConnected && !gRtcFallbackDone && now >= 2500UL) {
+  if (!gWasConnected && !gRtcFallbackDone && now >= WIFI_RTC_FALLBACK_MS) {
     gRtcFallbackDone = true;
     gLastRetryMs = now;
     startFreshWifiScan(false);
     diagLog(gDiag, "wifi fresh static scan");
     return;
   }
-  if (!gWasConnected && !gDhcpFallbackDone && now >= 6000UL) {
+  if (!gWasConnected && !gDhcpFallbackDone && now >= WIFI_DHCP_FALLBACK_MS) {
     gDhcpFallbackDone = true;
     gLastRetryMs = now;
     startFreshWifiScan(true);
@@ -720,14 +720,14 @@ static void maintainWifiHealth(uint32_t now) {
     return;
   }
   if (gWifiLostSinceMs == 0) gWifiLostSinceMs = now;
-  if (now - gLastRetryMs >= 10000UL) {
+  if (now - gLastRetryMs >= WIFI_RETRY_INTERVAL_MS) {
     gLastRetryMs = now;
     WiFi.disconnect(false);
     delay(25);
     WiFi.begin(WIFI_SSID, WIFI_PASS);
   }
-  if (!usb_serial_jtag_is_connected() && (now - gWifiLostSinceMs >= 25000UL)) {
-    diagLog(gDiag, "wifi 25s offline -> deep sleep");
+  if (!usb_serial_jtag_is_connected() && (now - gWifiLostSinceMs >= WIFI_OFFLINE_SLEEP_MS)) {
+    diagLog(gDiag, "wifi 45s offline -> deep sleep");
     enterDeepSleep("wifi_offline");
   }
   if (usb_serial_jtag_is_connected() && (now - gWifiLostSinceMs >= 90000UL)) {
@@ -1554,11 +1554,19 @@ void loop() {
     }
 
     if (gWasConnected && WiFi.status() == WL_CONNECTED) {
-      if (!gBootTelemetrySent && nowEnd >= 1500UL) {
-        gBootTelemetrySent = true;
+      if (
+          !gBootTelemetrySent
+          && nowEnd >= 1500UL
+          && (nowEnd - gWifiConnectedAtMs) >= BOOT_TELEM_SETTLE_MS
+          && (gBootTelemetryAttempts == 0 || (nowEnd - gLastBootTelemTryMs) >= BOOT_TELEM_RETRY_MS)
+      ) {
+        gLastBootTelemTryMs = nowEnd;
+        gBootTelemetryAttempts++;
         gLastUsbPlugged = usb_serial_jtag_is_connected();
-        gLastTelemetryMs = nowEnd;
-        sendClickerTelemetry("boot");
+        if (sendClickerTelemetry("boot") || gBootTelemetryAttempts >= BOOT_TELEM_MAX_TRIES) {
+          gBootTelemetrySent = true;
+          gLastTelemetryMs = nowEnd;
+        }
       } else if (gBootTelemetrySent) {
         const bool curUsb = usb_serial_jtag_is_connected();
         if (curUsb != gLastUsbPlugged) {

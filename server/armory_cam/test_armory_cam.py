@@ -21167,6 +21167,122 @@ console.log('CUBE_OK');
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_espnow_deferred_open_backoff_and_strength_start_denon_mch_stereo(self) -> None:
+        from server.armory_cam import espnow_bridge as eb
+
+        # 1. EspNowBridge._probe_port must clear DTR/RTS BEFORE open() and back off non-dongle ports
+        open_orders: list[tuple[str, bool, bool]] = []
+
+        class _FakeSerial:
+            def __init__(self) -> None:
+                self.port = ""
+                self.baudrate = 0
+                self.timeout = 0.0
+                self.write_timeout = 0.0
+                self.dsrdtr = True
+                self.rtscts = True
+                self.dtr = True
+                self.rts = True
+                self._opened = False
+
+            def open(self) -> None:
+                self._opened = True
+                open_orders.append((self.port, bool(self.dtr), bool(self.rts)))
+
+            def reset_input_buffer(self) -> None:
+                pass
+
+            def write(self, _data: bytes) -> int:
+                return len(_data)
+
+            def flush(self) -> None:
+                pass
+
+            def read(self, _n: int) -> bytes:
+                return b""
+
+            def close(self) -> None:
+                self._opened = False
+
+        class _FakePort:
+            def __init__(self, dev: str, vid: int = 0x303A) -> None:
+                self.device = dev
+                self.vid = vid
+                self.description = "USB JTAG/serial debug unit"
+
+        fake_serial_mod = type("serial", (), {"Serial": _FakeSerial})
+        fake_ports = [_FakePort("COM9")]
+        fake_list_ports = type("list_ports", (), {"comports": staticmethod(lambda: list(fake_ports))})
+        fake_tools_mod = type("tools", (), {"list_ports": fake_list_ports})
+
+        bridge = eb.EspNowBridge(allow_hardware=False)
+        bridge._non_dongle_backoff_sec = 60.0
+        with mock.patch.dict(
+            sys.modules,
+            {"serial": fake_serial_mod, "serial.tools": fake_tools_mod, "serial.tools.list_ports": fake_list_ports},
+        ):
+            # First discover probes COM9 with dtr=False, rts=False BEFORE open()
+            self.assertIsNone(bridge._discover_dongle())
+            self.assertEqual(open_orders, [("COM9", False, False)])
+            # Immediate second discover skips COM9 due to 60s non-dongle backoff
+            self.assertIsNone(bridge._discover_dongle())
+            self.assertEqual(len(open_orders), 1)
+            # Unplugging COM9 clears backoff so replugging probes again once
+            fake_ports.clear()
+            self.assertIsNone(bridge._discover_dongle())
+            fake_ports.append(_FakePort("COM9"))
+            self.assertIsNone(bridge._discover_dongle())
+            self.assertEqual(len(open_orders), 2)
+
+        # 2. Strength workout start auto-switches Denon to Multi Ch Stereo (music_5ch + blast_guard)
+        tmp = Path(tempfile.mkdtemp(prefix="armory_strength_denon_"))
+        try:
+            svc = ac.ArmoryCamService(root_dir=tmp)
+            applied: list[tuple[str, bool]] = []
+            live_state: dict[str, Any] = {
+                "ok": True,
+                "power": "ON",
+                "surround": "MSDOLBY DIGITAL",
+                "nightMode": {"enabled": False},
+            }
+            svc.house_audio.denon.get_live_remote_state = lambda force=False: dict(live_state)
+            svc.house_audio.denon.apply_audio_preset = lambda pid, blast_guard=True, **kw: (
+                applied.append((pid, bool(blast_guard))),
+                {"ok": True, "preset": pid, "blastGuarded": False},
+            )[1]
+
+            # Switching from Dolby Digital -> applies music_5ch with blast_guard=True
+            r1 = svc._ensure_denon_strength_mode_sync("sess_a")
+            self.assertTrue(r1.get("ok"))
+            self.assertEqual(applied, [("music_5ch", True)])
+
+            # Retrying same session_id is deduplicated (never fights manual mid-workout switch)
+            r1_dup = svc._ensure_denon_strength_mode_sync("sess_a")
+            self.assertTrue(r1_dup.get("skipped"))
+            self.assertEqual(len(applied), 1)
+
+            # Denon in STANDBY -> skipped without powering on AVR
+            live_state["power"] = "STANDBY"
+            r_stdby = svc._ensure_denon_strength_mode_sync("sess_b")
+            self.assertEqual(r_stdby.get("reason"), "denon_standby")
+            self.assertEqual(len(applied), 1)
+
+            # Denon already ON in Multi Ch Stereo (Night off) -> no-op
+            live_state["power"] = "ON"
+            live_state["surround"] = "MSMCH STEREO"
+            live_state["nightMode"] = {"enabled": False}
+            r_already = svc._ensure_denon_strength_mode_sync("sess_c")
+            self.assertEqual(r_already.get("reason"), "already_mch_stereo")
+            self.assertEqual(len(applied), 1)
+
+            # Denon ON in Multi Ch Stereo but Night Mode enabled -> applies music_5ch to restore balanced 5ch
+            live_state["nightMode"] = {"enabled": True}
+            r_night = svc._ensure_denon_strength_mode_sync("sess_d")
+            self.assertTrue(r_night.get("ok"))
+            self.assertEqual(len(applied), 2)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()
