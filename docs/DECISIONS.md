@@ -300,9 +300,13 @@
 
 ## hardware
 
-- ✅ **D141** (2026-12-24) **Armory 4-Mic Hub v1.0 hybrid solid-S3 + open-window RJ45 3DPCB** — Use hybrid Method 1/2 hub (80.4x82.4x21.8 mm body + joist ears): 1.20 mm solid floor + 4 piers under right-side-up headered ESP32-S3-DevKitC-1 (B0FPLSL9Z5, 8.5 mm headers intact, USB left / COM right), 4 top-exit Honbay vertical RJ45 jacks (B078SQPJHB, Z_seat=4.50 mm recessing 4.40 mm pins to Z=+0.10 mm, 17.60 mm pitch, flange-clearing Lid cutouts), Z=0 bare 24 AWG traces + ruler-straight right-side GND spine, and 12 topside 24 AWG silicone leads off S3 Left Header J1 only
+- ♻️ **D141** (2026-12-24) **Armory 4-Mic Hub v1.0 hybrid solid-S3 + open-window RJ45 3DPCB** — Use hybrid Method 1/2 hub (80.4x82.4x21.8 mm body + joist ears): 1.20 mm solid floor + 4 piers under right-side-up headered ESP32-S3-DevKitC-1 (B0FPLSL9Z5, 8.5 mm headers intact, USB left / COM right), 4 top-exit Honbay vertical RJ45 jacks (B078SQPJHB, Z_seat=4.50 mm recessing 4.40 mm pins to Z=+0.10 mm, 17.60 mm pitch, flange-clearing Lid cutouts), Z=0 bare 24 AWG traces + ruler-straight right-side GND spine, and 12 topside 24 AWG silicone leads off S3 Left Header J1 only
   - Evidence: 600 DPI flatbed scan + calipers 2026-12-24; Gate 4 BRep kernel 100% PASS (0.000000 mm^3 interference, 16/16 parity, 0 overhangs, 0 fragile stalks, min Z=0 wall 1.02 mm, min air gap 1.21 mm)
   - Files: hardware/armory_4mic_hub/armory_4mic_hub_spec.md, hardware/armory_4mic_hub/scripts/build_armory_4mic_hub_cad.py
+- ✅ **D143** (2026-12-24) **Armory 4-Mic Hub v1.1 direct-to-S3 resistor legs** — Upgraded Armory 4-Mic Hub CAD to Rev v1.1 aligning all 9 series resistors (R_RC 10 Ohm + R1-R8 47 Ohm) dead-level horizontally (>=5.08 mm pitch, 4.53 mm bare-leg air gap) with S3 J1 pins 1/4/6/8/10/12/15/17/19 across an insulated Z=11.40 mm PETG rest wall, staggering R_PD0/1 (100 kOhm) directly from the Z=0 GND spine onto P5 G5 & P16 G10, standing R_PU2/4 (10 kOhm) upright at 3.60 mm pitch across J2/J4 P8 <-> V3V3, and stubbing GND_POST bare onto P22 GND — eliminating 11 silicone wires and 11 solder joints (only 7 short topside hops left).
+  - Evidence: 100% 3DPCB DRC pass (min foreign pin wall 1.10 mm, min trace wall 1.02 mm, DRC 40 1.21 mm) + 100% Gate 4 BRep pass (0.000000 mm^3 interference, 16/16 parity, 20 topside envelopes clear, 0 fragile interior features) + Gate 5 5-view visual & DRC 43 inspector verified.
+  - Files: hardware/armory_4mic_hub/scripts/build_armory_4mic_hub_cad.py, hardware/armory_4mic_hub/armory_4mic_hub_spec.md, hardware/armory_4mic_hub/models/armory_4mic_hub_v1_1_base.step, hardware/armory_4mic_hub/models/armory_4mic_hub_v1_1_lid.step
+  - Supersedes: D141
 
 ## infra
 

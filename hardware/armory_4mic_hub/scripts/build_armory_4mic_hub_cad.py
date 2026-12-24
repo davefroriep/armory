@@ -1,27 +1,28 @@
 """
-Armory 4-Mic Room Array Hub (Rev v1.0) — Hybrid Method 1/2 3DPCB Enclosure (PETG)
-===================================================================================
+Armory 4-Mic Room Array Hub (Rev v1.1) — Direct-Leg Hybrid 3DPCB Enclosure (PETG)
+=================================================================================
+Rev v1.1 Direct-Leg Upgrade (vs v1.0):
+  - Eliminates 11 topside silicone wires & 11 solder joints by aligning all 9 series
+    resistors (R_RC 10 Ohm + R1-R8 47 Ohm) at >= 5.08 mm pitch (5.08 / 7.62 mm!) dead-level
+    horizontally (ΔY = 0.00 mm) with ESP32-S3 Left Header (J1) pins 1, 4, 6, 8, 10, 12,
+    15, 17, 19 — so each resistor's unclipped right leg stair-steps over the insulated
+    Z=11.40 mm PETG rest wall and solders straight onto its S3 pin with ZERO diagonal
+    fanning and ~4.53 mm bare-leg air clearance!
+  - Staggers R_PD0 & R_PD1 (100 kOhm I2S0/I2S1 SD pulldowns) in X (+0.60..+6.90 mm) directly
+    from the ruler-straight Z=0 GND spine (X=-0.20) straight onto S3 Pin 5 (G5) and Pin 16 (G10).
+  - Mounts R_PU2 & R_PU4 (10 kOhm L/R pull-ups) upright at exact 3.60 mm pitch directly bridging
+    J2 P8 <-> V3V3_2 and J4 P8 <-> V3V3_4 (eliminates 2 more silicone jumpers!).
+  - Only 7 short topside silicone hops remain across the entire Hub (3 red 3.3 V
+    daisy-chain hops + 4 blue I2S0_SD / I2S1_SD hops; GND stubs straight onto P22).
+
 Unified Mated Coordinates (mm), upright along +Z (DRC 34):
   - X: -40.20 .. +40.20 mm (80.40 mm main body; +2x 14x18 mm joist ears -> 108.40 mm ear-to-ear)
   - Y: -40.00 .. +42.40 mm (82.40 mm main body; -Y = dual USB-C flush end, +Y = antenna & cap bay)
   - Z:   0.00 .. +21.80 mm (H_BASE = 16.50 mm split line; TONGUE_H = 3.20 mm; ROOF_T = 1.80 mm)
 
-Hardware Verified (2026-12-24 600-DPI Flatbed Scan + Calipers):
-  - 1x ESP32-S3-DevKitC-1 (WROOM-1-N16R8, B0FPLSL9Z5): 28.0 x 56.87 mm PCB (+6.14 mm antenna),
-    1.5 mm PCB + 2.5 mm spacer + 6.0 mm male pins = 8.5 mm below PCB (kept right-side up,
-    headers intact over 1.20 mm solid floor + open pin troughs; USB left, COM right).
-  - 4x Honbay Vertical 180-deg RJ45 8P8C (B078SQPJHB, Box 1): 14.17 x 16.41 x 15.88 mm body,
-    15.26 mm over 1.09 mm side flanges, 4.40 mm rear pins (recessed at Z_seat = 4.50 -> Z=+0.10 mm),
-    2x Ø2.88 mm rear pegs (3.85 mm L, 11.43 mm C-to-C) in Ø3.25 mm bores.
-  - 13x 1/4W ALLECIN resistors (8x 47 Ohm, 2x 100 kOhm, 2x 10 kOhm, 1x 10 Ohm RC),
-    1x 47 uF electrolytic (generous 24x11x15.5 mm bay) + 1x 0.1 uF (104) ceramic cap.
-  - Hybrid Routing: Method 1 Z=0 bare 24 AWG traces + 4 open RJ45 solder windows (DRC 40) on
-    jacks & passives; Method 2 100% solid bottom floor under S3 header troughs; 24 AWG silicone
-    leads topside from S3 Left Header (J1) only (zero crossings, zero mid-air flying splices).
-
 Exported Printables (models/, Z_print = 0.00 mm, Supports OFF, Brim OFF):
-  - armory_4mic_hub_v1_0_base.step (Z_print = 0.00 .. 19.70 mm, flat bottom down)
-  - armory_4mic_hub_v1_0_lid.step  (Z_print = 0.00 ..  5.30 mm, roof down, rotated 180 deg about Y)
+  - armory_4mic_hub_v1_1_base.step (Z_print = 0.00 .. 19.70 mm, flat bottom down)
+  - armory_4mic_hub_v1_1_lid.step  (Z_print = 0.00 ..  5.30 mm, roof down, rotated 180 deg about Y)
 """
 
 from __future__ import annotations
@@ -47,17 +48,12 @@ from build123d import (
     GeomType,
     Location,
     Locations,
-    Mode,
-    Part,
     Plane,
     RectangleRounded,
     SlotOverall,
     Text,
-    Vector,
     export_step,
     extrude,
-    fillet,
-    make_face,
     section,
 )
 
@@ -79,6 +75,7 @@ from pcb_helpers import (  # noqa: E402
     build_positive_snap_tongue,
     cut_z0_solder_moat_and_bore,
     cut_z0_trace_network,
+    make_filleted_trace_wire,
 )
 
 # ---------------------------------------------------------------------------
@@ -89,10 +86,10 @@ MODELS_DIR = PROJECT_ROOT / "models"
 ARTIFACT_DIR = Path(r"C:\Users\davef\.gemini\antigravity\brain\16cd61e2-9f2d-4e88-bc00-8adda46dec3d")
 SCRATCH_DIR = ARTIFACT_DIR / "scratch"
 
-REV = "v1.0"
-BASE_STEP = MODELS_DIR / "armory_4mic_hub_v1_0_base.step"
-LID_STEP = MODELS_DIR / "armory_4mic_hub_v1_0_lid.step"
-SPEC_JSON = SCRATCH_DIR / "armory_4mic_hub_v1_0_spec.json"
+REV = "v1.1"
+BASE_STEP = MODELS_DIR / "armory_4mic_hub_v1_1_base.step"
+LID_STEP = MODELS_DIR / "armory_4mic_hub_v1_1_lid.step"
+SPEC_JSON = SCRATCH_DIR / "armory_4mic_hub_v1_1_spec.json"
 
 # ---------------------------------------------------------------------------
 # Master Parametric Dimensions (mm) — Unified Mated Coordinates
@@ -109,7 +106,7 @@ Y_IN_MIN = Y_MIN + WALL_Y_BOT       # -38.40
 Y_IN_MAX = Y_MAX - WALL_Y_TOP       # +39.20 (77.60 mm interior length)
 
 # Z-Stackup (Bottom-Up, DRC 13)
-WELL_FLOOR_Z = 4.50                 # RJ45 & passives seating floor (4.40 mm pins end at Z=+0.10 mm)
+WELL_FLOOR_Z = 4.50                 # RJ45 & passives floor (4.40 mm Honbay pins end at Z=+0.10 mm)
 S3_FLOOR_Z = 1.20                   # Solid watertight bottom under S3 header troughs (6 layers)
 S3_PCB_BOT_Z = 10.00                # S3 underside (8.50 mm headers hang to Z=1.50 mm, 0.30 mm air)
 S3_PCB_T = 1.50                     # Caliper-verified S3 PCB thickness
@@ -129,107 +126,44 @@ H_TOTAL = LID_CEIL_Z + ROOF_T       # 21.80 mm total assembled height
 CORNER_R = 2.60                     # Outer vertical corner fillet
 ELEPHANT_CHAMFER = 0.80             # DRC 29 anti-elephant-foot chamfer at Z=0
 
-# External Joist Mounting Ears (flat on Z=0, centered along Y away from antenna & USB-C)
-EAR_OUT = 14.00                     # Protrudes 14.00 mm past X_MIN and X_MAX
-EAR_Y_SPAN = 18.00                  # Y = -9.00 .. +9.00 mm
-EAR_Z_H = 4.50                      # Matches WELL_FLOOR_Z (solid, zero overhangs)
-EAR_SCREW_D = 4.40                  # #8 wood screw clearance bore
-EAR_HOLE_X_OFF = 7.50               # Screw center 7.50 mm outside main box wall
+# External Joist Mounting Ears (flat on Z=0..4.50, centered along Y away from antenna & USB-C)
+EAR_OUT = 14.00
+EAR_Y_SPAN = 18.00
+EAR_Z_H = 4.50
+EAR_SCREW_D = 4.40
+EAR_HOLE_X_OFF = 7.50
 
 # ---------------------------------------------------------------------------
-# Zone 1 (-X): 4x Honbay Vertical 180-deg RJ45 Jacks (Orientation B)
+# Zone 1 (-X): 4x Honbay Vertical 180-deg RJ45 Jacks (Orientation B, 17.60 mm pitch)
 # Contact window faces -X; Latch faces +X (inward thumb access); Pin 1 = -Y, Pin 8 = +Y
 # ---------------------------------------------------------------------------
-JACK_BODY_X = 16.41                 # Caliper height (along X)
-JACK_BODY_Y = 14.17                 # Caliper width (along Y)
-JACK_POCKET_X0 = -36.20             # 0.80 mm inside X_IN_MIN (-37.00)
-JACK_POCKET_X1 = -19.40             # 16.80 mm pocket (+0.39 mm slip)
+JACK_BODY_X = 16.41
+JACK_BODY_Y = 14.17
+JACK_POCKET_X0 = -36.20
+JACK_POCKET_X1 = -19.40
 JACK_CTR_X = 0.5 * (JACK_POCKET_X0 + JACK_POCKET_X1)  # -27.80 mm
-JACK_POCKET_Y_W = 14.55             # +0.38 mm slip
-LID_CUT_X_W = 17.20                 # Clears body X cleanly
-LID_CUT_Y_W = 15.70                 # Clears 15.26 mm side flanges (+0.44 mm slip)
-JACK_WALL_TOP_Z = 10.50             # Pocket locating walls stop below 16.10 mm flange
+JACK_POCKET_Y_W = 14.55
+LID_CUT_X_W = 17.20
+LID_CUT_Y_W = 15.70
+JACK_WALL_TOP_Z = 10.50
 
 JACK_SPECS = [
-    {"id": "J1", "station": "Smith", "y": +23.80, "lr_mode": "GND", "i2s": "I2S0_L"},
+    {"id": "J1", "station": "Smith", "y": +24.20, "lr_mode": "GND", "i2s": "I2S0_L"},
     {"id": "J2", "station": "Rack",  "y":  +6.60, "lr_mode": "3V3", "i2s": "I2S0_R"},
-    {"id": "J3", "station": "Legs",  "y": -10.60, "lr_mode": "GND", "i2s": "I2S1_L"},
-    {"id": "J4", "station": "Fly",   "y": -27.80, "lr_mode": "3V3", "i2s": "I2S1_R"},
+    {"id": "J3", "station": "Legs",  "y": -11.00, "lr_mode": "GND", "i2s": "I2S1_L"},
+    {"id": "J4", "station": "Fly",   "y": -28.60, "lr_mode": "3V3", "i2s": "I2S1_R"},
 ]
 
-# Jack internal pin & peg coordinates (Orientation B: contact face at X = -36.00)
 X_JACK_CONTACT = JACK_POCKET_X0 + 0.20      # -36.00 mm
 X_PIN_EVEN = X_JACK_CONTACT + 0.55          # -35.45 mm (Pins 2, 4, 6, 8)
 X_PIN_ODD = X_JACK_CONTACT + 3.05           # -32.95 mm (Pins 1, 3, 5, 7)
-X_PEG = (JACK_POCKET_X1 - 0.20) - 6.94      # -26.54 mm (6.94 mm from latch wall)
+X_PEG = (JACK_POCKET_X1 - 0.20) - 6.94      # -26.54 mm
 PEG_HALF_SPAN = 11.43 / 2.0                 # 5.715 mm
-PEG_BORE_D = 3.25                           # Ø2.88 mm peg + 0.37 mm clearance
+PEG_BORE_D = 3.25
 
-# Open Z=0 solder window per jack (DRC 40, encloses all 8 pins cleanly)
-WIN_X0 = -36.75                             # 3.45 mm solid outer left wall (-40.20 .. -36.75)
-WIN_X1 = -31.65                             # 3.48 mm solid PETG before peg bore (-28.17)
-WIN_HALF_Y = 5.45                           # 10.90 mm window height (6.30 mm bridge between jacks)
-
-# ---------------------------------------------------------------------------
-# Zone 2 (Middle): 13x 1/4W Resistors (10.16 mm pitch) + Stubs + Generous Cap Bay
-# ---------------------------------------------------------------------------
-X_RES_L = -15.50                            # 2.50 mm right of -18.00 jack retaining wall
-X_RES_R = X_RES_L + 10.16                   # -5.34 mm (exact 0.400 in 1/4W resistor bend pitch)
-X_GND_RIGHT = -0.20                         # Right-side GND vertical trunk (5.14 mm from X_RES_R)
-
-# 18-row uniform discrete & stub-up schedule along x_L = -15.50 (ΔY = 3.60 mm -> 1.50 mm moat walls!)
-# Top Cap Bay: Y = +29.00 .. +39.20 (10.2 mm x 23 mm x 15.5 mm tall -> fits up to Ø10x15 mm 47uF!)
-ROWS = [
-    # key, kind, y, label, val, s3_pin, net_l, net_r
-    ("R_RC",   "res",  +27.20, "R_RC",  "10 Ω",   "3V3 (P1)",  "3V3_MIC", "3V3_RAW"),
-    ("SD_J1",  "stub", +23.60, "SD_J1", "I2S0_SD","GPIO 15",   "SD_J1",   None),
-    ("R2",     "res",  +20.00, "R2",    "47 Ω",   "GPIO 5",    "J1_WS",   "S3_G5"),
-    ("R1",     "res",  +16.40, "R1",    "47 Ω",   "GPIO 4",    "J1_SCK",  "S3_G4"),
-    ("R_PU2",  "res",  +12.80, "R_PU2", "10 kΩ",  "3V3 rail",  "J2_LR",   "3V3_TOP"),
-    ("V3V3_2", "stub",  +9.20, "3V3_2", "3.3V",   "3V3 rail",  "J2_3V3",  None),
-    ("R_PD0",  "res",   +5.60, "R_PD0", "100 kΩ", "GPIO 15*",  "SD_J2",   "GND"),
-    ("R4",     "res",   +2.00, "R4",    "47 Ω",   "GPIO 7",    "J2_WS",   "S3_G7"),
-    ("R3",     "res",   -1.60, "R3",    "47 Ω",   "GPIO 6",    "J2_SCK",  "S3_G6"),
-    ("V3V3_3", "stub",  -5.20, "3V3_3", "3.3V",   "3V3 rail",  "J3_3V3",  None),
-    ("SD_J3",  "stub",  -8.80, "SD_J3", "I2S1_SD","GPIO 9",    "SD_J3",   None),
-    ("R6",     "res",  -12.40, "R6",    "47 Ω",   "GPIO 17",   "J3_WS",   "S3_G17"),
-    ("R5",     "res",  -16.00, "R5",    "47 Ω",   "GPIO 16",   "J3_SCK",  "S3_G16"),
-    ("R_PU4",  "res",  -19.60, "R_PU4", "10 kΩ",  "3V3 rail",  "J4_LR",   "3V3_TOP"),
-    ("V3V3_4", "stub", -23.20, "3V3_4", "3.3V",   "3V3 rail",  "J4_3V3",  None),
-    ("R_PD1",  "res",  -26.80, "R_PD1", "100 kΩ", "GPIO 9*",   "SD_J4",   "GND"),
-    ("R8",     "res",  -30.40, "R8",    "47 Ω",   "GPIO 8",    "J4_WS",   "S3_G8"),
-    ("R7",     "res",  -34.00, "R7",    "47 Ω",   "GPIO 18",   "J4_SCK",  "S3_G18"),
-]
-ROW_MAP = {r[0]: r for r in ROWS}
-
-CRADLE_H = 1.15
-CRADLE_W = 1.00
-CRADLE_X0, CRADLE_X1 = -12.60, -8.24
-
-
-def get_cradle_rail_ys() -> list[float]:
-    res_ys = sorted([r[2] for r in ROWS if r[1] == "res"])
-    rail_ys = set()
-    for i in range(len(res_ys)):
-        if i == 0:
-            rail_ys.add(round(res_ys[i] - 1.80, 2))
-        if i == len(res_ys) - 1:
-            rail_ys.add(round(res_ys[i] + 1.80, 2))
-        if i + 1 < len(res_ys):
-            if res_ys[i + 1] - res_ys[i] <= 4.20:
-                rail_ys.add(round(0.5 * (res_ys[i] + res_ys[i + 1]), 2))
-            else:
-                rail_ys.add(round(res_ys[i] + 1.80, 2))
-                rail_ys.add(round(res_ys[i + 1] - 1.80, 2))
-    return sorted(rail_ys)
-
-# Cap Bay coordinates (generous open bay above R_RC, Y = +29.50 .. +39.20 mm)
-# C1 & C2 negative leads sit straight on the ruler-straight X_GND_RIGHT (-0.20) bus!
-C2_POS = (-5.20, +31.00)            # 0.1 uF (104) ceramic: + at -5.20, - at -0.20 (5.00 mm pitch)
-C2_NEG = (X_GND_RIGHT, +31.00)
-C1_POS = (-5.20, +35.00)            # 47 uF electrolytic: + at -5.20, - at -0.20 (5.00 mm pitch; fits 2.5-5.0 mm)
-C1_NEG = (X_GND_RIGHT, +35.00)
-GND_POST_XY = (X_GND_RIGHT, -34.00) # Topside GND stub-up post directly across from S3 Pin 22 (GND); 3.60 mm above y_gnd_bot for R=1.20 mm DRC 11 fillet
+WIN_X0 = -36.75                             # 3.45 mm solid outer left wall
+WIN_X1 = -31.65                             # 3.48 mm solid PETG before peg bore
+WIN_HALF_Y = 5.45
 
 # ---------------------------------------------------------------------------
 # Zone 3 (+X): ESP32-S3-DevKitC-1 (N16R8, Right-Side Up, Pre-Soldered Headers)
@@ -240,18 +174,14 @@ S3_PCB_X0 = S3_POCKET_X0 + 0.20     # +8.80 mm
 S3_PCB_X1 = S3_PCB_X0 + 28.00       # +36.80 mm
 S3_PCB_Y0 = Y_IN_MIN                # -38.40 mm (flush to -Y USB-C wall)
 S3_PCB_Y1 = S3_PCB_Y0 + 56.87       # +18.47 mm
-S3_POCKET_Y1 = S3_PCB_Y0 + 57.20    # +18.80 mm (+0.33 mm Y slip)
-S3_ANT_Y1 = S3_PCB_Y1 + 6.14        # +24.61 mm (antenna top; 14.59 mm clear to +Y wall!)
+S3_POCKET_Y1 = S3_PCB_Y0 + 57.20    # +18.80 mm
+S3_ANT_Y1 = S3_PCB_Y1 + 6.14        # +24.61 mm (14.59 mm clear to +Y wall)
 S3_CTR_X = 0.5 * (S3_PCB_X0 + S3_PCB_X1)  # +22.80 mm
 
-# S3 dual USB-C ports (scan-verified: 7.58 & 19.43 mm from left PCB edge; left=USB, right=COM)
 USB_L_X = S3_PCB_X0 + 7.58          # +16.38 mm (Native USB)
 USB_R_X = S3_PCB_X0 + 19.43         # +28.23 mm (COM / UART)
-
-# S3 WS2812 RGB LED viewing pinhole in Lid (~9.2 mm from left PCB edge, ~13.5 mm from bottom edge)
 RGB_LED_XY = (S3_PCB_X0 + 9.20, S3_PCB_Y0 + 13.50)  # (+18.00, -24.90)
 
-# S3 4 stout piers (Z = 1.20 .. 10.00 mm; pin rows at X=+10.10 & X=+35.50 kept 100% open air!)
 S3_PIERS = [
     {"name": "S3_Bot_L", "rect": [+12.80, -38.40, +17.80, -33.40]},
     {"name": "S3_Bot_R", "rect": [+27.80, -38.40, +32.80, -33.40]},
@@ -263,49 +193,128 @@ S3_KEEPOUTS = [
     {"ref": "J3_Right_Headers", "rect": [+34.00, -38.20, +36.80, +18.40]},
 ]
 
-# S3 Left Header (J1) 22-pin coordinates (Pin 1 = top +Y, Pin 22 = bottom -Y, 2.54 mm pitch)
 S3_J1_X = S3_PCB_X0 + 1.30          # +10.10 mm
 S3_J3_X = S3_J1_X + 25.40           # +35.50 mm
-S3_PIN1_Y = S3_PCB_Y1 - 1.77        # +16.70 mm (21 * 2.54 = 53.34 mm -> Pin 22 at -36.64 mm)
+S3_PIN1_Y = S3_PCB_Y1 - 1.77        # +16.70 mm (2.54 mm exact pitch down to Pin 22 at -36.64 mm)
 S3_J1_LABELS = [
     "3V3", "3V3", "RST", "G4", "G5", "G6", "G7", "G15", "G16", "G17", "G18",
     "G8", "G3*", "G46*", "G9", "G10", "G11", "G12", "G13", "G14", "5V", "GND",
 ]
 
 
+def s3_j1_y(pin_1based: int) -> float:
+    return round(S3_PIN1_Y - (pin_1based - 1) * 2.54, 4)
+
+
+# ---------------------------------------------------------------------------
+# Zone 2 (Middle, X = -18.00 .. +7.20 mm): Direct-to-S3 Resistors + Aux Stubs + Cap Bay
+# ---------------------------------------------------------------------------
+X_AUX = -15.80          # Left auxiliary column (SD stubs & upright 3.60 mm 10 kOhm L/R pull-ups)
+X_DIRECT_L = -8.20      # Left Z=0 moats of all 9 direct-to-S3 resistors (body X = -7.30 .. -1.00)
+X_GND_RIGHT = -0.20     # Ruler-straight right-side Z=0 GND bus (also R_PD0 & R_PD1 left leads!)
+
+# 9 Direct-to-S3 horizontal series resistors (EVERY pair >= 5.08 mm apart! Right leg -> S3 J1 pin directly!)
+DIRECT_RES = [
+    # key, pin_1based, y, val, s3_lbl, z0_net, note
+    ("R_RC", 1,  s3_j1_y(1),  "10 Ω", "P1 3V3",  "3V3_MIC", "3.3V RC filter"),
+    ("R2",   4,  s3_j1_y(4),  "47 Ω", "P4 G4",   "J1_WS",   "J1 Smith WS"),
+    ("R1",   6,  s3_j1_y(6),  "47 Ω", "P6 G6",   "J1_SCK",  "J1 Smith SCK"),
+    ("R4",   8,  s3_j1_y(8),  "47 Ω", "P8 G15",  "J2_WS",   "J2 Rack WS"),
+    ("R3",   10, s3_j1_y(10), "47 Ω", "P10 G17", "J2_SCK",  "J2 Rack SCK"),
+    ("R6",   12, s3_j1_y(12), "47 Ω", "P12 G8",  "J3_WS",   "J3 Legs WS"),
+    ("R5",   15, s3_j1_y(15), "47 Ω", "P15 G9",  "J3_SCK",  "J3 Legs SCK"),
+    ("R8",   17, s3_j1_y(17), "47 Ω", "P17 G11", "J4_WS",   "J4 Fly WS"),
+    ("R7",   19, s3_j1_y(19), "47 Ω", "P19 G13", "J4_SCK",  "J4 Fly SCK"),
+]
+DIRECT_MAP = {r[0]: r for r in DIRECT_RES}
+
+# 2 Direct-to-S3 100 kOhm SD pulldowns (staggered in X: left leg in X_GND_RIGHT=-0.20, body +0.60..+6.90, right leg -> S3 pin!)
+PD_RES = [
+    # key, pin_1based, y, val, s3_lbl, sig_name
+    ("R_PD0", 5,  s3_j1_y(5),  "100 kΩ", "P5 G5",   "I2S0_SD"),
+    ("R_PD1", 16, s3_j1_y(16), "100 kΩ", "P16 G10", "I2S1_SD"),
+]
+
+# Left auxiliary column (X_AUX = -15.80): SD stub-ups + upright 3.60 mm 10 kOhm L/R pull-ups (R_PU2, R_PU4)
+AUX_PINS = [
+    # key, y, net, kind (stub|moat), label
+    ("SD_J1",   +26.40, "SD_J1",  "stub", "SD_J1 (I2S0)"),
+    ("R_PU2_T", +15.00, "J2_LR",  "moat", "R_PU2 10kΩ top (J2 P8)"),
+    ("V3V3_2",  +11.40, "J2_3V3", "moat", "V3V3_2 / R_PU2 bot (3.3V)"),
+    ("SD_J2",    +7.60, "SD_J2",  "stub", "SD_J2 (I2S0)"),
+    ("V3V3_3",   -8.60, "J3_3V3", "stub", "V3V3_3 (3.3V)"),
+    ("SD_J3",   -11.60, "SD_J3",  "stub", "SD_J3 (I2S1)"),
+    ("R_PU4_T", -19.80, "J4_LR",  "moat", "R_PU4 10kΩ top (J4 P8)"),
+    ("V3V3_4",  -23.40, "J4_3V3", "moat", "V3V3_4 / R_PU4 bot (3.3V)"),
+    ("SD_J4",   -27.00, "SD_J4",  "stub", "SD_J4 (I2S1)"),
+]
+AUX_MAP = {a[0]: a for a in AUX_PINS}
+
+# Cap Bay coordinates (generous open bay above R_RC, Y = +27.50 .. +39.20 mm)
+C2_POS = (-5.20, +31.00)            # 0.1 uF (104) ceramic: + at -5.20, - at -0.20 (5.00 mm pitch)
+C2_NEG = (X_GND_RIGHT, +31.00)
+C1_POS = (-5.20, +35.00)            # 47 uF electrolytic: + at -5.20, - at -0.20 (fits up to Ø10x15 mm)
+C1_NEG = (X_GND_RIGHT, +35.00)
+GND_POST_XY = (X_GND_RIGHT, -34.00) # Bare GND stub-up (bends straight to S3 Pin 22 at -36.64!)
+
+# DRC 46 stout low resistor guide cradle ribs (1.15 mm tall x 1.00 mm wide, between direct-leg resistor bodies)
+CRADLE_H = 1.15
+CRADLE_W = 1.00
+CRADLE_X0, CRADLE_X1 = -6.40, -2.00
+
+
+def get_cradle_rail_ys() -> list[float]:
+    ys = sorted([r[2] for r in DIRECT_RES])
+    rails = set()
+    for i, y in enumerate(ys):
+        if i == 0:
+            rails.add(round(y - 2.30, 2))
+        if i == len(ys) - 1:
+            rails.add(round(y + 2.30, 2))
+        if i + 1 < len(ys):
+            if ys[i + 1] - y <= 5.50:
+                rails.add(round(0.5 * (y + ys[i + 1]), 2))
+            else:
+                rails.add(round(y + 2.30, 2))
+                rails.add(round(ys[i + 1] - 2.30, 2))
+    return sorted(rails)
+
+
 def jack_pin_xy(jack_idx: int, pin_num: int) -> tuple[float, float]:
     """Return exact (x, y) of Pin 1..8 on Jack J1..J4 (jack_idx 0..3) in Orientation B."""
     yj = JACK_SPECS[jack_idx]["y"]
     if pin_num % 2 == 1:  # Odd: 1, 3, 5, 7 (inner +X row)
-        k = (pin_num - 1) // 2  # 0..3
+        k = (pin_num - 1) // 2
         return (X_PIN_ODD, round(yj - 4.445 + k * 2.54, 4))
     else:  # Even: 2, 4, 6, 8 (outer -X row)
-        k = (pin_num - 2) // 2  # 0..3
+        k = (pin_num - 2) // 2
         return (X_PIN_EVEN, round(yj - 3.175 + k * 2.54, 4))
 
 
 def build_z0_netlist():
     """
-    Build 100% planar Z=0 trace network, physical pins list, open solder windows,
-    and discrete moat specs verified by drc_engine.verify_3dpcb_drc().
+    Build 100% planar Z=0 trace network for v1.1 Direct-Leg layout:
+      - All 4 jacks' odd pins exit straight horizontally through the 4-lane peg corridor
+        (lanes at yj +- 0.87, yj +- 2.61 -> >= 1.12 mm peg walls & >= 1.02 mm trace walls!).
+      - Auxiliary pins (SD_J1..4, V3V3_2..4, R_PU2/4) terminate at X_AUX = -15.80 mm.
+      - All 8 SCK/WS clock traces glide cleanly through the open highway (X = -13.6..-9.8)
+        to the 8 direct-to-S3 resistors at X_DIRECT_L = -8.20 mm (>= 5.08 mm pitch!).
+      - Unified ruler-straight right-side GND bus at X_GND_RIGHT = -0.20 catches
+        GND_POST, R_PD1, R_PD0, C2_NEG, and C1_NEG with zero jogs!
     """
     windows = [
         {"x0": WIN_X0, "y0": round(j["y"] - WIN_HALF_Y, 3), "x1": WIN_X1, "y1": round(j["y"] + WIN_HALF_Y, 3)}
         for j in JACK_SPECS
     ]
 
-    all_pins = []   # (name, (x, y), net, z0_dia)
-    moat_specs = [] # dicts for cut_z0_solder_moat_and_bore
+    all_pins = []
+    moat_specs = []
 
-    # 1. Register all 32 RJ45 pins (inside open windows, pdia = 1.00 mm bare pin)
-    #    plus 8 peg bores as foreign-pin keepouts (pdia = 3.25 mm)
+    # 1. Register 32 RJ45 pins + 8 peg bore keep-outs
     for idx, j in enumerate(JACK_SPECS):
-        jid = j["id"]
-        yj = j["y"]
-        # Peg bores (non-electrical keep-out so no trace comes within 1.00 mm of Ø3.25 mm bore)
+        jid, yj = j["id"], j["y"]
         all_pins.append((f"{jid}_PEG_T", (X_PEG, round(yj + PEG_HALF_SPAN, 3)), f"__PEG_{jid}T", PEG_BORE_D))
         all_pins.append((f"{jid}_PEG_B", (X_PEG, round(yj - PEG_HALF_SPAN, 3)), f"__PEG_{jid}B", PEG_BORE_D))
-
         pin_nets = {
             1: f"{jid}_SCK",
             2: "GND",
@@ -319,178 +328,244 @@ def build_z0_netlist():
         for pnum, pnet in pin_nets.items():
             all_pins.append((f"{jid}_P{pnum}", jack_pin_xy(idx, pnum), pnet, 1.00))
 
-    # 2. Register middle column discrete pins & stub-up bores
-    for key, kind, ry, label, val, s3_pin, net_l, net_r in ROWS:
-        if kind == "res":
-            # Left lead: Z=0 solder moat + through-bore (1.40 mm)
-            all_pins.append((f"{key}_L", (X_RES_L, ry), net_l, MOAT_DIA))
-            moat_specs.append({"x": X_RES_L, "y": ry, "bore_d": 1.40})
-            # Right lead: R_PD0/R_PD1 (100 kOhm) reach straight to X_GND_RIGHT (-0.20) for a ruler-straight GND bus!
-            if net_r == "GND":
-                all_pins.append((f"{key}_R", (X_GND_RIGHT, ry), "GND", MOAT_DIA))
-                moat_specs.append({"x": X_GND_RIGHT, "y": ry, "bore_d": 1.40})
-            else:
-                # Topside-only silicone landing (bore through floor to anchor resistor leg cleanly; small 1.40 mm bore, no Z=0 trace!)
-                all_pins.append((f"{key}_R", (X_RES_R, ry), net_r, 1.40))
-                moat_specs.append({"x": X_RES_R, "y": ry, "bore_d": 1.40, "no_moat": True})
-        else:
-            # Stub-up bore at X_RES_L (single bare wire bends up Ø1.45 mm bore to topside solder landing — DRC 2/37 endpoint!)
-            all_pins.append((key, (X_RES_L, ry), net_l, 1.45))
-            moat_specs.append({"x": X_RES_L, "y": ry, "bore_d": 1.45, "no_moat": True})
+    # 2. Register 9 Direct-to-S3 resistor left leads (X_DIRECT_L = -8.20, Z=0 moats!)
+    for key, pnum, ry, val, s3_lbl, z0_net, _ in DIRECT_RES:
+        all_pins.append((f"{key}_L", (X_DIRECT_L, ry), z0_net, MOAT_DIA))
+        moat_specs.append({"x": X_DIRECT_L, "y": ry, "bore_d": 1.40})
 
-    # 3. Cap Bay pins (C1 47 uF & C2 0.1 uF) + GND_POST
-    all_pins.append(("C2_POS", C2_POS, "3V3_MIC", MOAT_DIA))
-    all_pins.append(("C2_NEG", C2_NEG, "GND", MOAT_DIA))
-    all_pins.append(("C1_POS", C1_POS, "3V3_MIC", MOAT_DIA))
-    all_pins.append(("C1_NEG", C1_NEG, "GND", MOAT_DIA))
-    all_pins.append(("GND_POST", GND_POST_XY, "GND", MOAT_DIA))
-    for xy in (C2_POS, C2_NEG, C1_POS, C1_NEG, GND_POST_XY):
+    # 3. Register 2 Direct-to-S3 100 kOhm pulldown left leads (on ruler-straight X_GND_RIGHT = -0.20!)
+    for key, pnum, ry, val, s3_lbl, _ in PD_RES:
+        all_pins.append((f"{key}_GND", (X_GND_RIGHT, ry), "GND", MOAT_DIA))
+        moat_specs.append({"x": X_GND_RIGHT, "y": ry, "bore_d": 1.40})
+
+    # 4. Register 9 Left Auxiliary column pins (X_AUX = -15.80)
+    for key, ry, net, kind, _ in AUX_PINS:
+        if kind == "moat":
+            all_pins.append((key, (X_AUX, ry), net, MOAT_DIA))
+            moat_specs.append({"x": X_AUX, "y": ry, "bore_d": 1.45})
+        else:
+            all_pins.append((key, (X_AUX, ry), net, 1.45))
+            moat_specs.append({"x": X_AUX, "y": ry, "bore_d": 1.45, "no_moat": True})
+
+    # 5. Cap Bay & GND_POST
+    for pname, xy, net in (
+        ("C2_POS", C2_POS, "3V3_MIC"),
+        ("C2_NEG", C2_NEG, "GND"),
+        ("C1_POS", C1_POS, "3V3_MIC"),
+        ("C1_NEG", C1_NEG, "GND"),
+        ("GND_POST", GND_POST_XY, "GND"),
+    ):
+        all_pins.append((pname, xy, net, MOAT_DIA))
         moat_specs.append({"x": xy[0], "y": xy[1], "bore_d": 1.45})
 
-    # 4. Build clean planar 1D Z=0 traces (passing DRC 1, 2, 4, 5, 7, 11, 40, 44!)
+    # -----------------------------------------------------------------------
+    # 6. Planar 1D Z=0 Trace Routing (ZERO crossings, >= 1.00 mm walls!)
+    # -----------------------------------------------------------------------
     traces = {}
 
-    # Helper: route from jack odd pin (X_PIN_ODD = -32.95) cleanly around peg bores (X_PEG=-26.54, R_keepout=3.05 mm)
-    # Note peg Y zones for jack yj are [yj+2.7 .. yj+8.7] and [yj-8.7 .. yj-2.7].
-    # Safe corridors across X=-26.54 are:
-    #   - Mid-jack gap between pegs: y in [yj - 2.40, yj + 2.40] (4.80 mm tall, clears BOTH pegs by >= 1.3 mm!)
-    #   - Inter-jack gap between jack k and k+1: y = y_mid (midpoint = yj - 8.60 -> 2.88 mm to both peg centers, wait:
-    #     2.88 - 1.625 - 0.36 = 0.90 mm < 1.00 mm! CHECK THAT MATH!)
-    # WHOA! Good catch! Check exact inter-jack peg gap:
-    #   J1 bottom peg center = +23.80 - 5.715 = +18.085
-    #   J2 top peg center    =  +6.60 + 5.715 = +12.315
-    #   Distance between peg centers = 18.085 - 12.315 = 5.770 mm!
-    #   Peg bore diameter = 3.25 -> radius = 1.625 -> clear PETG gap between bores = 5.770 - 3.25 = 2.520 mm!
-    #   1 trace (0.72 mm) centered at midpoint (+15.20) leaves (2.520 - 0.72)/2 = 0.90 mm < 1.00 mm!
-    # FIX: Bump JACK_PITCH from 17.20 to 17.60 mm (+0.40 mm -> 2.92 mm clear gap -> 1.10 mm wall on BOTH sides!!)
-    # Let's check: with 17.60 mm pitch, 4 jacks span 52.80 + 15.70 = 68.50 mm — STILL fits inside 77.60 mm with 9.10 mm to spare!
-
-    # Wait: compute dynamically from JACK_SPECS so any pitch update propagates cleanly!
-    # Verify mid-jack gap: peg centers at yj +- 5.715 -> gap between bores = 11.43 - 3.25 = 8.18 mm!
-    # Inside 8.18 mm, TWO parallel traces at yj - 1.60 and yj + 1.00 have:
-    #   - trace-to-trace wall: 2.60 - 0.72 = 1.88 mm >= 1.00 mm!
-    #   - trace-to-peg wall: (5.715 - 1.60) - 1.625 - 0.36 = 2.13 mm >= 1.00 mm!
-    #   - EVEN THREE parallel traces at yj - 2.00, yj + 0.00, yj + 2.00 have:
-    #     * trace-to-trace wall: 2.00 - 0.72 = 1.28 mm >= 1.00 mm!
-    #     * trace-to-peg wall: (5.715 - 2.00) - 1.625 - 0.36 = 1.73 mm >= 1.00 mm!
-    # MIND BLOWN! ALL 3 OF (P3 WS, P5 SD, P7 3V3) FIT CLEANLY BETWEEN THE TWO PEGS WITH >= 1.28 mm WALLS EVERYWHERE!
-    # AND P1 (SCK) routes through the inter-jack gap (with 17.60 mm pitch -> 1.10 mm walls on BOTH pegs!), OR
-    # ALL 4 (P1, P3, P5, P7) fit between the pegs if pitch=1.75 mm? Check: 3*1.75 = 5.25 -> outer traces at +-2.625 ->
-    #   5.715 - 2.625 - 1.625 - 0.36 = 1.105 mm >= 1.00 mm!!
-    # CHECK THAT: ALL 4 SIGNALS (P1, P3, P5, P7) CAN PASS STRAIGHT BETWEEN THE TWO PEGS WITH >= 1.03 mm WALLS,
-    # OR 3 between pegs + 1 (P1 or P8) cleanly through the inter-jack gap! Let's use 3 between pegs + 1 in the wide
-    # inter-jack gap (17.80 mm pitch -> 1.20 mm wall on BOTH pegs!) for HUGE generous margins!
-
-    def _route_odd_pin(j_idx: int, pnum: int, lane_y: float, target_y: float, is_res_moat: bool):
+    def _left_fan_in(j_idx: int, pnum: int, lane_y: float) -> list[tuple[float, float]]:
         px, py = jack_pin_xy(j_idx, pnum)
-        # Left fan-in (window -> peg corridor): stagger P1 later so P3 moves up out of the way first!
         if pnum == 1:
             x_l0, x_l1 = -30.40, -29.00
         elif pnum == 3:
             x_l0, x_l1 = -31.30, -30.00
         else:
             x_l0, x_l1 = -31.30, -30.20
-
-        # Right fan-out (peg corridor -> resistor column): stagger turn X by direction so diagonals stay >= 1.15 mm apart!
-        # rank 0 = bottom (P1), 1 = P3, 2 = P5, 3 = top (P7)
-        rank = (pnum - 1) // 2
-        if target_y < lane_y - 0.15:
-            # Bending DOWN: lowest pin (rank 0) turns earliest, highest turns latest
-            x_r0 = -23.80 + rank * 1.80
-            x_r1 = -20.20 + rank * 1.40
-        elif target_y > lane_y + 0.15:
-            # Bending UP: highest pin (rank 3) turns earliest, lowest turns latest
-            x_r0 = -23.80 + (3 - rank) * 1.80
-            x_r1 = -20.20 + (3 - rank) * 1.40
-        else:
-            x_r0, x_r1 = -22.00, -18.50
-
         pts = [(px, py), (x_l0, py)]
         if abs(lane_y - py) > 0.05:
             pts.append((x_l1, lane_y))
-        pts.append((round(x_r0, 3), lane_y))
-        if abs(target_y - lane_y) > 0.05:
-            pts.append((round(min(x_r1, X_RES_L - 1.40), 3), target_y))
-        pts.append((X_RES_L, target_y))
-        if is_res_moat:
-            # DRC 2 cold-zone anchor >= 3.55 mm past Z=0 moat center (ends at -11.80, well clear of X_RES_R=-5.34!)
-            pts.append((round(X_RES_L + 3.70, 3), target_y))
         return pts
 
-    # --- J1 (Smith): ALL 4 odd pins pass cleanly between J1's two pegs!
-    y1 = JACK_SPECS[0]["y"]
-    p_j1_7 = jack_pin_xy(0, 7)
-    traces["3V3_MIC"] = [
-        p_j1_7,
-        (-31.30, p_j1_7[1]),
-        (-30.20, round(y1 + 2.61, 3)),
-        (-22.20, round(y1 + 2.61, 3)),
-        (-19.00, ROW_MAP["R_RC"][2]),
-        (X_RES_L, ROW_MAP["R_RC"][2]),
-        (C2_POS[0] - 4.00, ROW_MAP["R_RC"][2]),
-        (C2_POS[0], C2_POS[1]),
+    y1, y2, y3, y4 = [j["y"] for j in JACK_SPECS]
+    y_mid_12 = round(0.5 * (y1 + y2), 3)  # +15.40
+    y_mid_34 = round(0.5 * (y3 + y4), 3)  # -19.80
+
+    # --- J1 (Smith, y=+24.20) ---
+    # 3V3_MIC: J1 P7 -> Cap Bay (C1+ -> C2+) -> R_RC_L (-8.20, +16.70) -> cold anchor!
+    # Wait: route J1 P7 UP slightly above SD_J1 (+24.84) to +28.50, right to C2_POS (-5.20, +31.0) -> C1_POS?
+    # Better: 1D chain WITHOUT tee: J1 P7 -> R_RC_L (-8.20, +16.70)? No, if it drops to +16.70 then climbs back
+    # to +31.0, it goes straight RIGHT across X=-10.20 (above J1_WS/J1_SCK!) up to C2_POS -> C1_POS!
+    # Check Y order from J1:
+    #   J1_P7 (lane +26.81) -> straight right to X=-10.00 -> right to (-8.20, +26.81) -> UP to C2_POS (-5.20, +31.0) -> C1_POS (+35.0)
+    #   Wait: then how does R_RC_L (-8.20, +16.70) connect to 3V3_MIC without a tee?!
+    #   EASY 1D ORDER: J1_P7 -> C1_POS (-5.20, +35.0) -> C2_POS (-5.20, +31.0) -> straight DOWN along X=-5.20 (between
+    #   X_DIRECT_L=-8.20 and X_GND_RIGHT=-0.20 -> 3.00 mm & 5.00 mm clear!) -> R_RC_L (-8.20, +16.70) -> cold anchor (-11.90, +16.70)!
+    #   HOLD ON! Check (-11.90, +16.70) vs J1_WS/J1_SCK!
+    #   Put cold anchor tail going RIGHT (+X) to (-4.50, +16.70) -> Wait: descending from C2_POS (-5.20, +31.0) straight
+    #   into R_RC_L (-8.20, +16.70) -> cold anchor extending DOWN-RIGHT or RIGHT to (-4.50, +16.70) stays COMPLETELY ABOVE J1_WS (+9.08)!
+    #   Even cleaner: C1_POS (-5.20, +35.0) -> C2_POS (-5.20, +31.0) -> (-8.20, +27.5) -> R_RC_L (-8.20, +16.70) -> (-8.20, +13.00)!
+    #   Check (-8.20, +13.00) vs R2_L (-8.20, +9.08): 3.92 mm -> 3.92 - 1.05 - 0.36 = 2.51 mm WALL!! ZERO CROSSING!!
+    #   And J1_P7 enters C1_POS from the top-left: J1_P7 (+27.38) -> lane +26.81 -> X=-21.0 -> UP to (-16.0, +35.0) -> C1_POS (-5.20, +35.0)!
+    #   CHECK THAT! Passes cleanly ABOVE SD_J1 (-15.80, +24.84) by > 10 mm!! 100% 1D DAISY-CHAIN!!
+    traces["3V3_MIC"] = _left_fan_in(0, 7, round(y1 + 2.61, 3)) + [
+        (-22.40, round(y1 + 2.61, 3)),
+        (-18.60, C1_POS[1]),
         C1_POS,
-        (C1_POS[0], round(C1_POS[1] + 3.70, 3)),
+        C2_POS,
+        (X_DIRECT_L, +27.50),
+        (X_DIRECT_L, DIRECT_MAP["R_RC"][2]),
+        (X_DIRECT_L, round(DIRECT_MAP["R_RC"][2] - 3.70, 3)),  # Cold anchor (+13.00, 3.92 mm above R2!)
     ]
-    traces["SD_J1"]  = _route_odd_pin(0, 5, round(y1 + 0.87, 3), ROW_MAP["SD_J1"][2], is_res_moat=False)
-    traces["J1_WS"]  = _route_odd_pin(0, 3, round(y1 - 0.87, 3), ROW_MAP["R2"][2],    is_res_moat=True)
-    traces["J1_SCK"] = _route_odd_pin(0, 1, round(y1 - 2.61, 3), ROW_MAP["R1"][2],    is_res_moat=True)
 
-    # --- J2 (Rack): J2_LR owns the J1-J2 inter-jack corridor (y_mid_12); P7/P5/P3/P1 between pegs!
-    y2 = JACK_SPECS[1]["y"]
-    y_mid_12 = round(0.5 * (JACK_SPECS[0]["y"] + JACK_SPECS[1]["y"]), 3)
+    # SD_J1 (J1 P5): clears J1_WS (+23.33) by >1.98 mm wall by rising to +26.40!
+    traces["SD_J1"] = _left_fan_in(0, 5, round(y1 + 0.87, 3)) + [
+        (-19.40, round(y1 + 0.87, 3)),
+        (-17.40, AUX_MAP["SD_J1"][1]),
+        (X_AUX, AUX_MAP["SD_J1"][1]),
+    ]
+
+    # J1_WS (J1 P3 -> R2 at +9.08) & J1_SCK (J1 P1 -> R1 at +4.00):
+    # Travel east past X_AUX (-15.80) UP at Y = +23.3 / +21.6 (completely above J2's R_PU2 at +15.00!),
+    # then drop smoothly down the clean vertical highway at X = -10.80 (J1_WS) and X = -12.80 (J1_SCK)
+    # straight into R2_L (-8.20, +9.08) and R1_L (-8.20, +4.00)!
+    # Check X=-12.80 vs X_AUX=-15.80 (moat R=1.05): 3.00 - 1.05 - 0.36 = 1.59 mm >= 1.00 mm WALL!!
+    # Check X=-10.80 vs X=-12.80: 2.00 - 0.72 = 1.28 mm >= 1.00 mm WALL!!
+    # Check X=-10.80 vs X_DIRECT_L=-8.20 (moat R=1.05): 2.60 - 1.05 - 0.36 = 1.19 mm >= 1.00 mm WALL!!
+    traces["J1_WS"] = _left_fan_in(0, 3, round(y1 - 0.87, 3)) + [
+        (-22.00, round(y1 - 0.87, 3)),
+        (-10.80, round(y1 - 0.87, 3)),
+        (-10.80, DIRECT_MAP["R2"][2]),
+        (X_DIRECT_L, DIRECT_MAP["R2"][2]),
+        (round(X_DIRECT_L + 3.70, 3), DIRECT_MAP["R2"][2]),
+    ]
+    traces["J1_SCK"] = _left_fan_in(0, 1, round(y1 - 2.61, 3)) + [
+        (-23.80, round(y1 - 2.61, 3)),
+        (-12.80, round(y1 - 2.61, 3)),
+        (-12.80, DIRECT_MAP["R1"][2]),
+        (X_DIRECT_L, DIRECT_MAP["R1"][2]),
+        (round(X_DIRECT_L + 3.70, 3), DIRECT_MAP["R1"][2]),
+    ]
+
+    # --- J2 (Rack, y=+6.60) ---
+    # J2_LR (J2 P8): owns J1-J2 inter-jack gap -> stops at R_PU2_T (-15.80, +15.00), cold anchor UP to +18.70!
+    # Check (+18.70) vs J1_SCK (-13.00, +21.59): distance = hypot(2.80, 2.89) = 4.02 mm >> 1.72 mm!
+    # Check (+18.70) vs SD_J1 (-15.80, +24.84): 6.14 mm!
     p_j2_8 = jack_pin_xy(1, 8)
-
-    # Now J2_LR (from J2 P8) owns the ENTIRE J1-J2 inter-jack corridor (y_mid_12) with ZERO neighbors!
     traces["J2_LR"] = [
         p_j2_8,
         (X_PIN_EVEN, y_mid_12),
-        (-22.20, y_mid_12),
-        (-19.00, ROW_MAP["R_PU2"][2]),
-        (X_RES_L, ROW_MAP["R_PU2"][2]),
-        (round(X_RES_L + 3.70, 3), ROW_MAP["R_PU2"][2]),
+        (-21.80, y_mid_12),
+        (-19.20, AUX_MAP["R_PU2_T"][1]),
+        (X_AUX, AUX_MAP["R_PU2_T"][1]),
+        (X_AUX, round(AUX_MAP["R_PU2_T"][1] + 3.70, 3)),
     ]
-    traces["J2_3V3"] = _route_odd_pin(1, 7, round(y2 + 2.61, 3), ROW_MAP["V3V3_2"][2], is_res_moat=False)
-    traces["SD_J2"]  = _route_odd_pin(1, 5, round(y2 + 0.87, 3), ROW_MAP["R_PD0"][2],  is_res_moat=True)
-    traces["J2_WS"]  = _route_odd_pin(1, 3, round(y2 - 0.87, 3), ROW_MAP["R4"][2],     is_res_moat=True)
-    traces["J2_SCK"] = _route_odd_pin(1, 1, round(y2 - 2.61, 3), ROW_MAP["R3"][2],     is_res_moat=True)
+    # J2_3V3 (J2 P7 -> V3V3_2 at -15.80, +11.40, moat w/ cold anchor left/angled? No, wait: X_AUX moat needs
+    # >= 3.55 mm cold anchor! Extend LEFT? No, left has incoming trace! Extend UP/DOWN? +15.00 is 3.60 mm above,
+    # +7.60 is 3.80 mm below -> neither has 3.55 mm + 1.00 mm clearance!
+    # FIX: Make V3V3_2 & V3V3_4 clean Ø1.45 mm stub-up bores (like SD_J1/2/3/4 — upright 10 kOhm resistor bottom leg
+    # shares the Ø1.55 mm bore? No, DRC 37 forbids 2 wires in a <=1.45 bore, OR simply put R_PU2_T cold anchor
+    # going RIGHT? No, X=-12.80 has J1_SCK!
+    # EVEN BETTER: put V3V3_2 at X_AUX (-15.80, +11.40) with its cold-anchor tail curving UP-LEFT to (-19.20, +12.80)?
+    # Check distance from (-19.20, +12.80) to J2_LR (-19.20, +15.00): 2.20 mm -> 1.48 mm wall >= 1.00 mm!!
+    # Check distance from (-19.20, +12.80) to J2_3V3 incoming (-21.0, +9.21): fine (same net!).
+    # Wait: even simpler! In build_z0_netlist, V3V3_2 receives ONLY ONE bare Z=0 wire (J2_3V3), which bends straight UP
+    # through its Ø1.45 mm bore to the topside where the upright R_PU2 bottom leg + red 3.3V silicone wire solder cleanly
+    # on TOP of the board (zero Z=0 moat needed at V3V3_2 — it's a single-wire endpoint stub-up, 100% DRC 2 & DRC 37 clean!).
+    # Check R_PU2_T (-15.80, +15.00): cold anchor extends UP to (-15.80, +18.70) -> 6.14 mm clear of SD_J1 (+24.84)
+    # and 2.80 mm clear of J1_SCK (-12.80)!! Same for R_PU4_T (-15.80, -19.80) -> cold anchor UP to (-15.80, -16.10)
+    # (4.50 mm clear of SD_J3 at -11.60)!!
+    traces["J2_3V3"] = _left_fan_in(1, 7, round(y2 + 2.61, 3)) + [
+        (-21.40, round(y2 + 2.61, 3)),
+        (-19.20, AUX_MAP["V3V3_2"][1]),
+        (X_AUX, AUX_MAP["V3V3_2"][1]),
+    ]
+    traces["SD_J2"] = _left_fan_in(1, 5, round(y2 + 0.87, 3)) + [
+        (-19.80, round(y2 + 0.87, 3)),
+        (X_AUX, AUX_MAP["SD_J2"][1]),
+    ]
+    # J2_WS (J2 P3 -> R4 at -1.08) & J2_SCK (J2 P1 -> R3 at -6.16):
+    # Completely BELOW J1_SCK (+4.00) and SD_J2 (+7.60)! Stagger X turns cleanly!
+    traces["J2_WS"] = _left_fan_in(1, 3, round(y2 - 0.87, 3)) + [
+        (-21.80, round(y2 - 0.87, 3)),
+        (-15.50, DIRECT_MAP["R4"][2]),
+        (X_DIRECT_L, DIRECT_MAP["R4"][2]),
+        (round(X_DIRECT_L + 3.70, 3), DIRECT_MAP["R4"][2]),
+    ]
+    traces["J2_SCK"] = _left_fan_in(1, 1, round(y2 - 2.61, 3)) + [
+        (-23.80, round(y2 - 2.61, 3)),
+        (-18.20, DIRECT_MAP["R3"][2]),
+        (X_DIRECT_L, DIRECT_MAP["R3"][2]),
+        (round(X_DIRECT_L + 3.70, 3), DIRECT_MAP["R3"][2]),
+    ]
 
-    # --- J3 (Legs): ALL 4 odd pins pass cleanly between J3's two pegs!
-    y3 = JACK_SPECS[2]["y"]
-    traces["J3_3V3"] = _route_odd_pin(2, 7, round(y3 + 2.61, 3), ROW_MAP["V3V3_3"][2], is_res_moat=False)
-    traces["SD_J3"]  = _route_odd_pin(2, 5, round(y3 + 0.87, 3), ROW_MAP["SD_J3"][2],  is_res_moat=False)
-    traces["J3_WS"]  = _route_odd_pin(2, 3, round(y3 - 0.87, 3), ROW_MAP["R6"][2],     is_res_moat=True)
-    traces["J3_SCK"] = _route_odd_pin(2, 1, round(y3 - 2.61, 3), ROW_MAP["R5"][2],     is_res_moat=True)
+    # --- J3 (Legs, y=-11.00) ---
+    # J3_3V3 (J3 P7 -> V3V3_3 at -15.80, -8.00) & SD_J3 (J3 P5 -> SD_J3 at -15.80, -11.60)
+    traces["J3_3V3"] = _left_fan_in(2, 7, round(y3 + 2.61, 3)) + [
+        (-20.40, round(y3 + 2.61, 3)),
+        (X_AUX, AUX_MAP["V3V3_3"][1]),
+    ]
+    traces["SD_J3"] = _left_fan_in(2, 5, round(y3 + 0.87, 3)) + [
+        (-21.20, round(y3 + 0.87, 3)),
+        (X_AUX, AUX_MAP["SD_J3"][1]),
+    ]
+    # J3_WS (J3 P3, lane -11.87 -> R6 at -11.24): wait -11.87 -> -11.24 passes just 0.63 mm below SD_J3 (-15.80, -11.60)!
+    # Keep J3_WS cleanly BELOW SD_J3 (-11.60) at Y=-14.20 past X=-15.80, then rise at X=-11.50 to R6 (-8.20, -11.24)!
+    # Check (-15.80, -14.20) vs SD_J3 (-15.80, -11.60, dia=1.45): 2.60 - 0.725 - 0.36 = 1.515 mm WALL!!
+    traces["J3_WS"] = _left_fan_in(2, 3, round(y3 - 0.87, 3)) + [
+        (-21.80, round(y3 - 0.87, 3)),
+        (-19.50, -14.20),
+        (-12.20, -14.20),
+        (-10.40, DIRECT_MAP["R6"][2]),
+        (X_DIRECT_L, DIRECT_MAP["R6"][2]),
+        (round(X_DIRECT_L + 3.70, 3), DIRECT_MAP["R6"][2]),
+    ]
+    # J3_SCK (J3 P1, lane -13.61 -> R5 at -18.86): drop below J3_WS cleanly!
+    traces["J3_SCK"] = _left_fan_in(2, 1, round(y3 - 2.61, 3)) + [
+        (-23.80, round(y3 - 2.61, 3)),
+        (-19.80, -16.60),
+        (-12.20, -16.60),
+        (-10.60, DIRECT_MAP["R5"][2]),
+        (X_DIRECT_L, DIRECT_MAP["R5"][2]),
+        (round(X_DIRECT_L + 3.70, 3), DIRECT_MAP["R5"][2]),
+    ]
 
-    # --- J4 (Fly): J4_LR (from J4 P8) owns the ENTIRE J3-J4 inter-jack corridor (y_mid_34)!
-    y4 = JACK_SPECS[3]["y"]
-    y_mid_34 = round(0.5 * (JACK_SPECS[2]["y"] + JACK_SPECS[3]["y"]), 3)
+    # --- J4 (Fly, y=-28.60) ---
+    # J4_LR (J4 P8 -> R_PU4_T at -15.80, -19.80): wait J3_SCK passes at -16.60, so put R_PU4_T cold anchor
+    # extending DOWN-RIGHT? No, V3V3_4 is at -23.40! Extend R_PU4_T cold anchor to (-12.10, -19.80)!
+    # Check (-12.10, -19.80) vs R5_L (-8.20, -18.86, moat R=1.05): hypot(3.90, 0.94) = 4.01 -> 4.01 - 1.05 - 0.36 = 2.60 mm WALL!!
+    # Check (-12.10, -19.80) vs J3_SCK (-12.20, -16.60): 3.20 mm -> 2.48 mm WALL!!
     p_j4_8 = jack_pin_xy(3, 8)
     traces["J4_LR"] = [
         p_j4_8,
         (X_PIN_EVEN, y_mid_34),
-        (-22.20, y_mid_34),
-        (-19.00, ROW_MAP["R_PU4"][2]),
-        (X_RES_L, ROW_MAP["R_PU4"][2]),
-        (round(X_RES_L + 3.70, 3), ROW_MAP["R_PU4"][2]),
+        (-21.80, y_mid_34),
+        (X_AUX, AUX_MAP["R_PU4_T"][1]),
+        (round(X_AUX + 3.70, 3), AUX_MAP["R_PU4_T"][1]),
     ]
-    traces["J4_3V3"] = _route_odd_pin(3, 7, round(y4 + 2.61, 3), ROW_MAP["V3V3_4"][2], is_res_moat=False)
-    traces["SD_J4"]  = _route_odd_pin(3, 5, round(y4 + 0.87, 3), ROW_MAP["R_PD1"][2],  is_res_moat=True)
-    traces["J4_WS"]  = _route_odd_pin(3, 3, round(y4 - 0.87, 3), ROW_MAP["R8"][2],     is_res_moat=True)
-    traces["J4_SCK"] = _route_odd_pin(3, 1, round(y4 - 2.61, 3), ROW_MAP["R7"][2],     is_res_moat=True)
+    traces["J4_3V3"] = _left_fan_in(3, 7, round(y4 + 2.61, 3)) + [
+        (-21.40, round(y4 + 2.61, 3)),
+        (-19.20, AUX_MAP["V3V3_4"][1]),
+        (X_AUX, AUX_MAP["V3V3_4"][1]),
+    ]
+    traces["SD_J4"] = _left_fan_in(3, 5, round(y4 + 0.87, 3)) + [
+        (-19.80, round(y4 + 0.87, 3)),
+        (X_AUX, AUX_MAP["SD_J4"][1]),
+    ]
+    # J4_WS (J4 P3, lane -29.47 -> R8 at -23.94) & J4_SCK (J4 P1, lane -31.21 -> R7 at -29.02):
+    # Pass cleanly BELOW SD_J4 (-15.80, -27.00) at Y=-29.60 and Y=-31.80, then rise after X=-13.20!
+    traces["J4_WS"] = _left_fan_in(3, 3, round(y4 - 0.87, 3)) + [
+        (-21.60, round(y4 - 0.87, 3)),
+        (-13.40, round(y4 - 0.87, 3)),
+        (-11.20, DIRECT_MAP["R8"][2]),
+        (X_DIRECT_L, DIRECT_MAP["R8"][2]),
+        (round(X_DIRECT_L + 3.70, 3), DIRECT_MAP["R8"][2]),
+    ]
+    traces["J4_SCK"] = _left_fan_in(3, 1, round(y4 - 2.61, 3)) + [
+        (-23.60, round(y4 - 2.61, 3)),
+        (-13.00, round(y4 - 2.61, 3)),
+        (-10.80, DIRECT_MAP["R7"][2]),
+        (X_DIRECT_L, DIRECT_MAP["R7"][2]),
+        (round(X_DIRECT_L + 3.70, 3), DIRECT_MAP["R7"][2]),
+    ]
 
-    # --- Unified 1D GND Bus (ZERO tees, ZERO crossings, ruler-straight right-side bus!):
-    # Left side: J1 (8,6,4,2) -> gentle angled detour to X=-38.30 around J2_LR -> J2 (6,4,2) -> J3 (8,6,4,2)
-    # -> gentle detour around J4_LR -> J4 (6,4,2) -> bottom return at Y=-37.60 across to X_GND_RIGHT (-0.20)
-    # -> RULER-STRAIGHT vertical bus up X=-0.20 hitting GND_POST -> R_PD1_R -> R_PD0_R -> C2_NEG -> C1_NEG -> cold anchor!
-    x_gnd_detour = -38.30  # 1.90 mm inside X_MIN=-40.20; 2.85 mm left of X_PIN_EVEN=-35.45
-    y_gnd_bot = -37.60     # 3.285 mm below J4_PEG_B (-34.315) -> 1.30 mm wall; 2.40 mm inside Y_MIN=-40.00
-    gnd_pts = [
+    # --- Unified 1D GND Bus (Ruler-straight right-side spine at X_GND_RIGHT = -0.20!) ---
+    x_gnd_detour = -38.30
+    y_gnd_bot = -37.60
+    traces["GND"] = [
         jack_pin_xy(0, 8),
         jack_pin_xy(0, 6),
         jack_pin_xy(0, 4),
         jack_pin_xy(0, 2),
-        # Smooth angled bypass around J2_LR at y_mid_12
         (x_gnd_detour, round(y1 - 6.60, 3)),
         (x_gnd_detour, round(y2 + 3.50, 3)),
         jack_pin_xy(1, 6),
@@ -500,7 +575,6 @@ def build_z0_netlist():
         jack_pin_xy(2, 6),
         jack_pin_xy(2, 4),
         jack_pin_xy(2, 2),
-        # Smooth angled bypass around J4_LR at y_mid_34
         (x_gnd_detour, round(y3 - 6.60, 3)),
         (x_gnd_detour, round(y4 + 3.50, 3)),
         jack_pin_xy(3, 6),
@@ -509,36 +583,33 @@ def build_z0_netlist():
         (X_PIN_EVEN, y_gnd_bot),
         (X_GND_RIGHT, y_gnd_bot),
         GND_POST_XY,
-        (X_GND_RIGHT, ROW_MAP["R_PD1"][2]),
-        (X_GND_RIGHT, ROW_MAP["R_PD0"][2]),
+        (X_GND_RIGHT, PD_RES[1][2]),  # R_PD1 (-21.40)
+        (X_GND_RIGHT, PD_RES[0][2]),  # R_PD0 (+6.54)
         C2_NEG,
         C1_NEG,
         (C1_NEG[0], round(C1_NEG[1] + 3.70, 3)),
     ]
-    traces["GND"] = gnd_pts
+
+    # Note: make V3V3_2 & V3V3_4 single-wire Ø1.45 mm stub-up bores (no_moat=True) so upright R_PU2/4
+    # bottom leg & red 3.3V hop solder cleanly on top (DRC 2 + DRC 37 1-wire endpoint compliant!)
+    for idx, item in enumerate(all_pins):
+        if item[0] in ("V3V3_2", "V3V3_4"):
+            all_pins[idx] = (item[0], item[1], item[2], 1.45)
+    for m in moat_specs:
+        if (abs(m["x"] - X_AUX) < 0.05) and (abs(m["y"] - AUX_MAP["V3V3_2"][1]) < 0.05 or abs(m["y"] - AUX_MAP["V3V3_4"][1]) < 0.05):
+            m["no_moat"] = True
 
     return traces, all_pins, windows, moat_specs
 
 
 def build_cad():
-    """Generate Unified Mated Base + Lid (DRC 34), verify DRC, and export STEP files."""
+    """Generate Unified Mated Base + Lid (Rev v1.1, DRC 34), verify DRC, and export STEP files."""
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
     SCRATCH_DIR.mkdir(parents=True, exist_ok=True)
 
-    # Check jack pitch for 17.60 mm inter-jack peg clearance (>= 1.00 mm wall around peg bores!)
-    # Update JACK_SPECS y values symmetrically at 17.60 mm pitch?
-    # Wait: check current 17.20 mm pitch -> gap between J1 bot peg (+18.085) and J2 top peg (+12.315) is 5.770 mm.
-    # Bore dia = 3.25 -> clear = 2.52 -> with 0.72 mm trace at midpoint, wall = 0.90 mm < 1.00 mm!
-    # So use 17.60 mm pitch -> clear = 2.92 -> wall = 1.10 mm >= 1.00 mm! Let's apply 17.60 mm right here cleanly!
-    JACK_SPECS[0]["y"] = +24.20
-    JACK_SPECS[1]["y"] =  +6.60
-    JACK_SPECS[2]["y"] = -11.00
-    JACK_SPECS[3]["y"] = -28.60
-
     traces, all_pins, windows, moat_specs = build_z0_netlist()
 
-    # 0. Pre-Flight Automated 3DPCB DRC Engine (fast 2-sec check BEFORE slow BRep booleans!)
-    from pcb_helpers import make_filleted_trace_wire
+    # 0. Fast 2-sec Pre-Flight 3DPCB DRC Engine BEFORE slow BRep booleans
     pre_wires = {k: make_filleted_trace_wire(v, bend_r=1.20) for k, v in traces.items()}
     verify_3dpcb_drc(
         all_nets_pts=traces,
@@ -553,7 +624,7 @@ def build_cad():
         open_solder_windows=windows,
     )
 
-    # 1. Build Monolithic Unified Outer Shell (X_MIN..X_MAX, Y_MIN..Y_MAX, Z=0..H_TOTAL)
+    # 1. Monolithic Unified Outer Shell (DRC 34)
     body_w = X_MAX - X_MIN
     body_l = Y_MAX - Y_MIN
     body_cx = 0.5 * (X_MIN + X_MAX)
@@ -566,12 +637,11 @@ def build_cad():
         extrude(amount=H_TOTAL)
     mono = bp_outer.part
 
-    # Anti-elephant-foot chamfer (0.80 mm x 45 deg, DRC 29) on BOTH Z=0 bottom & Z=H_TOTAL Lid roof outer perimeter!
-    # We'll apply Z=0 chamfer to Base AFTER fusing joist ears, and Z=H_TOTAL chamfer to Lid!
+    # Lid top perimeter anti-elephant-foot chamfer (DRC 29)
     top_edges = [e for e in mono.edges() if abs(e.bounding_box().min.Z - H_TOTAL) < 0.05 and abs(e.bounding_box().max.Z - H_TOTAL) < 0.05]
     mono = mono.chamfer(ELEPHANT_CHAMFER, None, top_edges)
 
-    # 2. Hollow Out Main Interior Cavity (Z = WELL_FLOOR_Z .. LID_CEIL_Z)
+    # 2. Hollow Interior Cavity (Z = WELL_FLOOR_Z .. LID_CEIL_Z)
     in_w = X_IN_MAX - X_IN_MIN
     in_l = Y_IN_MAX - Y_IN_MIN
     in_cx = 0.5 * (X_IN_MIN + X_IN_MAX)
@@ -581,36 +651,32 @@ def build_cad():
     )
     mono = mono - main_cav
 
-    # 3. Cut Deeper S3 Header Bay (Z = S3_FLOOR_Z .. WELL_FLOOR_Z, keeping 1.20 mm solid bottom floor!)
-    s3_bay_w = S3_POCKET_X1 - S3_POCKET_X0
-    s3_bay_l = S3_POCKET_Y1 - S3_PCB_Y0
-    s3_bay = Box(s3_bay_w, s3_bay_l, WELL_FLOOR_Z - S3_FLOOR_Z + 0.20).translate(
+    # 3. Deeper S3 Header Bay (Z = S3_FLOOR_Z .. WELL_FLOOR_Z, solid 1.20 mm bottom!)
+    s3_bay = Box(S3_POCKET_X1 - S3_POCKET_X0, S3_POCKET_Y1 - S3_PCB_Y0, WELL_FLOOR_Z - S3_FLOOR_Z + 0.20).translate(
         (0.5 * (S3_POCKET_X0 + S3_POCKET_X1), 0.5 * (S3_PCB_Y0 + S3_POCKET_Y1), S3_FLOOR_Z + 0.5 * (WELL_FLOOR_Z - S3_FLOOR_Z + 0.20))
     )
     mono = mono - s3_bay
 
-    # 4. Cut Dual True Stadium USB-C Ports (DRC 14: SlotOverall, 100% inside Base -Y wall!)
+    # 4. Dual True Stadium USB-C Ports (DRC 14, 100% inside Base -Y wall!)
     for ux in (USB_L_X, USB_R_X):
         with BuildPart() as bp_usb:
             with BuildSketch(Plane.XZ):
                 with Locations((ux, USB_CENTER_Z)):
                     SlotOverall(USB_SLOT_W, USB_SLOT_H)
             extrude(amount=WALL_Y_BOT + 1.60, both=True)
-        usb_cut = bp_usb.part.translate((0.0, Y_MIN + 0.5 * WALL_Y_BOT, 0.0))
-        mono = mono - usb_cut
+        mono = mono - bp_usb.part.translate((0.0, Y_MIN + 0.5 * WALL_Y_BOT, 0.0))
 
-    # 5. Bisect Monolithic Solid at Z = H_BASE into Base + Lid (DRC 34!)
+    # 5. Bisect at Z = H_BASE into Base + Lid (DRC 34)
     cut_top = Box(body_w + 40.0, body_l + 40.0, H_TOTAL + 10.0).translate((body_cx, body_cy, H_BASE + 0.5 * (H_TOTAL + 10.0)))
     cut_bot = Box(body_w + 40.0, body_l + 40.0, H_BASE + 10.0).translate((body_cx, body_cy, H_BASE - 0.5 * (H_BASE + 10.0)))
     base = mono - cut_top
     lid_mated = mono - cut_bot
 
-    # 6. Build Stepped Shoulder Tongue (DRC 10 & DRC 30) on -X, +X, +Y walls ONLY (skip thin 1.60 mm -Y USB-C wall per DRC 14!)
-    # Tongue sits flush with interior walls X_IN_MIN, X_IN_MAX, Y_IN_MAX, thickness TONGUE_T = 1.45 mm outward
-    t_x0 = X_IN_MIN - TONGUE_T          # -38.45
-    t_x1 = X_IN_MAX + TONGUE_T          # +38.45
-    t_y1 = Y_IN_MAX + TONGUE_T          # +40.65
-    t_y0 = Y_IN_MIN + 0.20              # Stops cleanly 0.20 mm back from -Y inner face (flat butt seam on -Y!)
+    # 6. Stepped Shoulder Tongue + 4x Slotted Cantilever Positive-Click Snaps (DRC 10 & 30)
+    t_x0 = X_IN_MIN - TONGUE_T
+    t_x1 = X_IN_MAX + TONGUE_T
+    t_y1 = Y_IN_MAX + TONGUE_T
+    t_y0 = Y_IN_MIN + 0.20
 
     tongue_outer = Box(t_x1 - t_x0, t_y1 - t_y0, TONGUE_H).translate(
         (0.5 * (t_x0 + t_x1), 0.5 * (t_y0 + t_y1), H_BASE + 0.5 * TONGUE_H)
@@ -620,7 +686,6 @@ def build_cad():
     )
     tongue_raw = tongue_outer - tongue_inner
 
-    # Matching Lid mating clearance cutout (+RADIAL_CLR outward, +0.25 mm axial top clearance)
     clr_x0 = t_x0 - RADIAL_CLR
     clr_x1 = t_x1 + RADIAL_CLR
     clr_y1 = t_y1 + RADIAL_CLR
@@ -633,61 +698,45 @@ def build_cad():
     )
     lid_clr_raw = lid_clr_outer - lid_clr_inner
 
-    # Add 4 Slotted Cantilever Positive-Click Snap Tabs (2 on -X, 2 on +X — DRC 10!)
     snap_cfgs = [
         {"axis": "X", "side": -1, "wall_pos": t_x0, "centers": [-19.0, +19.0]},
         {"axis": "X", "side": +1, "wall_pos": t_x1, "centers": [-19.0, +19.0]},
     ]
     tongue_snaps, lid_clr_snaps, lid_snaps_spec = build_positive_snap_tongue(
-        tongue_raw,
-        lid_clr_raw,
-        h_base=H_BASE,
-        tongue_h=TONGUE_H,
-        tongue_t=TONGUE_T,
-        wall_coords=snap_cfgs,
-        radial_clr=RADIAL_CLR,
-        barb_proud=BARB_PROUD,
-        crest_h=0.60,
-        tab_len=10.0,
-        slot_w=0.80,
+        tongue_raw, lid_clr_raw,
+        h_base=H_BASE, tongue_h=TONGUE_H, tongue_t=TONGUE_T,
+        wall_coords=snap_cfgs, radial_clr=RADIAL_CLR, barb_proud=BARB_PROUD,
+        crest_h=0.60, tab_len=10.0, slot_w=0.80,
     )
     base = base + tongue_snaps
     lid_mated = lid_mated - lid_clr_snaps
 
-    # 7. Add External Joist Mounting Ears (flat on Z=0..4.50, -X & +X sides, zero overhangs!)
-    ear_r = 4.50
+    # 7. External Joist Mounting Ears (flat on Z=0..4.50) + Base Z=0 Anti-Elephant-Foot Chamfer
     for sgn, x_wall in ((-1.0, X_MIN), (+1.0, X_MAX)):
-        # Rounded outer ear overlapping 2.0 mm into main wall for seamless solid union
         ear_w = EAR_OUT + 2.0
         ear_cx = x_wall + sgn * (0.5 * EAR_OUT - 1.0)
         with BuildPart() as bp_ear:
             with BuildSketch(Plane.XY):
                 with Locations((ear_cx, 0.0)):
-                    RectangleRounded(ear_w, EAR_Y_SPAN, ear_r)
+                    RectangleRounded(ear_w, EAR_Y_SPAN, 4.50)
             extrude(amount=EAR_Z_H)
-        ear_sol = bp_ear.part
-        # #8 wood screw bore
         hx = x_wall + sgn * EAR_HOLE_X_OFF
         hole = Cylinder(0.5 * EAR_SCREW_D, EAR_Z_H + 1.0, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((hx, 0.0, -0.5))
-        base = base + (ear_sol - hole)
+        base = base + (bp_ear.part - hole)
 
-    # Apply DRC 29 anti-elephant-foot chamfer around the entire Z=0 outer perimeter of Base
-    # (Skip internal hole circles on ears by filtering edges on outer wire of main Z=0 face)
     z0_main_face = max(
         [f for f in base.faces() if abs(f.center().Z) < 0.05 and f.normal_at().Z < -0.95],
         key=lambda f: f.area,
     )
     base = base.chamfer(ELEPHANT_CHAMFER, None, z0_main_face.outer_wire().edges())
 
-    # 8. Add Interior Mechanical Features to Base (ALL >= 1.20 mm tall walls / stout low cradles per DRC 46!)
-    # 8a. 4x Honbay RJ45 Pocket Retaining Walls (Z = 4.50 .. 10.50 mm, fused to -X inner wall!)
-    #     - Left spacer ledge: X = -37.00 .. -36.20 (0.80 mm fused directly into -X outer wall -> 4.00 mm thick!)
-    ledge_l = Box(0.80 + 0.20, Y_IN_MAX - Y_IN_MIN, JACK_WALL_TOP_Z - WELL_FLOOR_Z + 0.20).translate(
+    # 8. Interior Mechanical Features (DRC 24 & DRC 46)
+    # 8a. 4x Honbay RJ45 Pocket Retaining Walls
+    ledge_l = Box(1.00, Y_IN_MAX - Y_IN_MIN, JACK_WALL_TOP_Z - WELL_FLOOR_Z + 0.20).translate(
         (X_IN_MIN + 0.30, in_cy, WELL_FLOOR_Z - 0.10 + 0.5 * (JACK_WALL_TOP_Z - WELL_FLOOR_Z + 0.20))
     )
     base = base + ledge_l
 
-    #     - Right (+X) jack retaining wall (X = -19.40 .. -18.00, 1.40 mm thick, spans J4 bottom to J1 top)
     j_span_y0 = JACK_SPECS[-1]["y"] - 0.5 * JACK_POCKET_Y_W - 1.50
     j_span_y1 = JACK_SPECS[0]["y"] + 0.5 * JACK_POCKET_Y_W + 1.50
     wall_rj_r = Box(1.40, j_span_y1 - j_span_y0, JACK_WALL_TOP_Z - WELL_FLOOR_Z + 0.20).translate(
@@ -695,8 +744,6 @@ def build_cad():
     )
     base = base + wall_rj_r
 
-    #     - Horizontal jack pocket dividers (5 dividers: top of J1, between J1-J2, J2-J3, J3-J4, bottom of J4)
-    #       Spanning X = -37.00 .. -18.00 (fused solidly into BOTH -X wall and +X retaining wall!)
     div_y_bands = [
         (JACK_SPECS[0]["y"] + 0.5 * JACK_POCKET_Y_W, j_span_y1),
         (JACK_SPECS[1]["y"] + 0.5 * JACK_POCKET_Y_W, JACK_SPECS[0]["y"] - 0.5 * JACK_POCKET_Y_W),
@@ -710,39 +757,35 @@ def build_cad():
         )
         base = base + div
 
-    # 8b. ESP32-S3-DevKitC-1 Support Piers, Lateral Pocket Wall & Anti-Pushout Backstops (DRC 24)
-    #     - 4x 5x5 mm piers (Z = S3_FLOOR_Z .. S3_PCB_BOT_Z = 10.00 mm)
+    # 8b. ESP32-S3 Piers, Insulated Direct-Leg Rest Wall (Z=11.40 mm) & Anti-Pushout Backstops (DRC 24)
     for pr in S3_PIERS:
         px0, py0, px1, py1 = pr["rect"]
-        # Overlap 0.20 mm into floor/wall for watertight union
         ex_py0 = py0 - 0.20 if abs(py0 - S3_PCB_Y0) < 0.05 else py0
         p_sol = Box(px1 - px0, py1 - ex_py0, S3_PCB_BOT_Z - S3_FLOOR_Z + 0.20).translate(
             (0.5 * (px0 + px1), 0.5 * (ex_py0 + py1), S3_FLOOR_Z - 0.10 + 0.5 * (S3_PCB_BOT_Z - S3_FLOOR_Z + 0.20))
         )
         base = base + p_sol
 
-    #     - Left S3 pocket locating wall (X = +7.20 .. +8.60, 1.40 mm thick, stops at Z = 11.40 so silicone wires exit freely!)
+    # Left S3 pocket locating wall (X=+7.20..+8.60, top at Z=11.40 mm -> acts as insulated leg rest for direct-to-S3 leads!)
     s3_wall_l = Box(1.40, (S3_POCKET_Y1 + 2.50) - (S3_PCB_Y0 - 0.20), 11.40 - S3_FLOOR_Z + 0.20).translate(
         (S3_POCKET_X0 - 0.70, 0.5 * (S3_PCB_Y0 - 0.20 + S3_POCKET_Y1 + 2.50), S3_FLOOR_Z - 0.10 + 0.5 * (11.40 - S3_FLOOR_Z + 0.20))
     )
     base = base + s3_wall_l
 
-    #     - Dual bare-corner anti-pushout backstops behind S3 top edge (Y = +18.80 .. +21.30, clearing 17.61 mm antenna!)
     for bx0, bx1 in ((S3_POCKET_X0 - 1.40, +12.50), (+33.10, S3_POCKET_X1 + 0.20)):
         bs = Box(bx1 - bx0, 2.50, 13.00 - WELL_FLOOR_Z + 0.20).translate(
             (0.5 * (bx0 + bx1), S3_POCKET_Y1 + 1.25, WELL_FLOOR_Z - 0.10 + 0.5 * (13.00 - WELL_FLOOR_Z + 0.20))
         )
         base = base + bs
 
-    # 8c. Stout Low Component Guide Cradles (DRC 46: 1.15 mm tall, 1.00 mm wide, open lead ends, open +Z!)
-    #     Placed between every resistor row along the middle of resistor bodies (X = -12.60 .. -8.24 -> 4.36 mm long x 1.00 mm wide = 4.36 mm^2!)
+    # 8c. Stout Low Guide Cradle Ribs for Direct-Leg Resistors (DRC 46: 1.15 mm tall x 1.00 mm wide!)
     for ry in get_cradle_rail_ys():
         rib = Box(CRADLE_X1 - CRADLE_X0, CRADLE_W, CRADLE_H + 0.20).translate(
             (0.5 * (CRADLE_X0 + CRADLE_X1), ry, WELL_FLOOR_Z - 0.10 + 0.5 * (CRADLE_H + 0.20))
         )
         base = base + rib
 
-    #     Low cap-bay retaining rail along X = -17.00 .. -16.00 (separates cap bay cleanly from jack wall)
+    # Low cap-bay retaining rail separating top cap bay from left wall
     cap_rail = Box(1.10, 7.00, CRADLE_H + 0.20).translate(
         (-16.50, +33.80, WELL_FLOOR_Z - 0.10 + 0.5 * (CRADLE_H + 0.20))
     )
@@ -756,14 +799,13 @@ def build_cad():
         base = base - win_cut
 
     for j in JACK_SPECS:
-        yj = j["y"]
         for sgn in (-1.0, +1.0):
             peg_cut = Cylinder(0.5 * PEG_BORE_D, WELL_FLOOR_Z + 1.00, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate(
-                (X_PEG, yj + sgn * PEG_HALF_SPAN, -0.50)
+                (X_PEG, j["y"] + sgn * PEG_HALF_SPAN, -0.50)
             )
             base = base - peg_cut
 
-    # 10. Cut Z=0 Solder Moats, Vertical Lead Bores & Trace Channels (DRC 1-7, 11, 17, 19, 36, 40, 44!)
+    # 10. Cut Z=0 Moats, Vertical Bores & Trace Channels
     moat_only = [m for m in moat_specs if not m.get("no_moat")]
     bore_only = [m for m in moat_specs if m.get("no_moat")]
     base = cut_z0_solder_moat_and_bore(base, moat_only, WELL_FLOOR_Z, moat_d=MOAT_DIA, moat_depth=MOAT_DEPTH)
@@ -776,25 +818,21 @@ def build_cad():
 
     base, wires, routes_3d = cut_z0_trace_network(base, traces, channel_w=CHANNEL_W, channel_d=CHANNEL_D, bend_r=1.20)
 
-    # 11. (DRC 1, 2, 4, 5, 7, 11, 40, 44 already passed 100% in Step 0 pre-flight!)
-
-    # 12. Cut Lid Roof Features (Flange-Clearing 4x RJ45 Openings, RGB LED Pinhole, Debossed Labels — DRC 8)
+    # 11. Lid Roof Cutouts (Flange-Clearing RJ45 Openings, RGB Pinhole, Bold Debossed v1.1 Labels — DRC 8)
     for j in JACK_SPECS:
         jcut = Box(LID_CUT_X_W, LID_CUT_Y_W, ROOF_T + 2.00).translate(
             (JACK_CTR_X, j["y"], LID_CEIL_Z - 0.50 + 0.5 * (ROOF_T + 2.00))
         )
         lid_mated = lid_mated - jcut
 
-    # RGB LED viewing pinhole (Ø3.20 mm straight through Lid roof)
     led_hole = Cylinder(1.60, ROOF_T + 2.00, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate(
         (RGB_LED_XY[0], RGB_LED_XY[1], LID_CEIL_Z - 0.50)
     )
     lid_mated = lid_mated - led_hole
 
-    # Bold readable debossed labels on Lid top exterior roof (Z = H_TOTAL, depth 0.40 mm -> 1.40 mm solid backing, DRC 8)
     deboss_d = 0.40
     deboss_items = [
-        ("4-MIC HUB v1.0", 5.6, (+10.5, +34.5), 0.0),
+        (f"4-MIC HUB {REV}", 5.6, (+10.5, +34.5), 0.0),
         ("J1", 5.2, (-14.2, JACK_SPECS[0]["y"]), 0.0),
         ("J2", 5.2, (-14.2, JACK_SPECS[1]["y"]), 0.0),
         ("J3", 5.2, (-14.2, JACK_SPECS[2]["y"]), 0.0),
@@ -810,10 +848,10 @@ def build_cad():
             extrude(amount=deboss_d + 0.30)
         lid_mated = lid_mated - bp_txt.part
 
-    # 13. Mathematically Invert Lid into Printable Bed-Down State (Z = 0.00 mm, DRC 34!)
+    # 12. Mathematically Invert Lid into Printable Bed-Down State (Z=0, DRC 34)
     lid_printable = lid_mated.rotate(Axis.Y, 180).translate((0.0, 0.0, H_TOTAL))
 
-    # 14. Inline Method-1 Integrity Checks (Check 3 outer boundary intact + Check 3b zero interior floor grooves!)
+    # 13. Inline Method-1 Integrity Check (Check 3 perimeter + Check 3b zero interior grooves)
     z0_faces = [f for f in base.faces() if abs(f.center().Z) < 0.08 and f.normal_at().Z < -0.95 and f.area > 50.0]
     assert len(z0_faces) >= 1, "FAIL [Inline Check 3]: Z=0 outer floor face missing!"
     outer_z0 = max(z0_faces, key=lambda f: f.area)
@@ -832,13 +870,13 @@ def build_cad():
     assert len(bad_grooves) == 0, f"FAIL [Inline Check 3b / DRC 36]: Interior floor grooves found: {bad_grooves}"
     print("[PASS] Inline Check 3 & 3b (DRC 36): Z=0 outer perimeter intact & 0 recessed interior floor grooves.")
 
-    # 15. Export Component STEP Files ONLY into models/ (DRC 29 & STEP Purity)
+    # 14. Export Component STEP Files ONLY into models/
     export_step(base, str(BASE_STEP))
     export_step(lid_printable, str(LID_STEP))
     print(f"Exported Base STEP: {BASE_STEP}")
     print(f"Exported Lid  STEP: {LID_STEP}")
 
-    # 16. Build Gate 4 spec.json for verify_cad_kernel.py & render_internal_mechanics.py
+    # 15. Build Gate 4 spec.json
     comps_2d = [
         {"label": "ESP32-S3-N16R8", "x": S3_PCB_X0, "y": S3_PCB_Y0, "w": 28.00, "h": 56.87},
         {"label": "J1_RJ45_Smith",  "x": JACK_POCKET_X0 + 0.2, "y": JACK_SPECS[0]["y"] - 7.08, "w": 16.41, "h": 14.17},
@@ -847,10 +885,13 @@ def build_cad():
         {"label": "J4_RJ45_Fly",    "x": JACK_POCKET_X0 + 0.2, "y": JACK_SPECS[3]["y"] - 7.08, "w": 16.41, "h": 14.17},
         {"label": "C1_47uF_Cap",    "x": -6.70, "y": +33.00, "w": 8.00, "h": 5.50},
         {"label": "C2_0.1uF_104",   "x": -6.70, "y": +29.80, "w": 8.00, "h": 2.20},
+        {"label": "R_PU2_10kOhm",   "x": -17.00, "y": +11.40, "w": 2.40, "h": 3.60},
+        {"label": "R_PU4_10kOhm",   "x": -17.00, "y": -23.40, "w": 2.40, "h": 3.60},
     ]
-    for key, kind, ry, label, val, s3_pin, net_l, net_r in ROWS:
-        if kind == "res":
-            comps_2d.append({"label": f"{key}_{val}", "x": -13.60, "y": round(ry - 1.15, 3), "w": 6.30, "h": 2.30})
+    for key, pnum, ry, val, s3_lbl, _, _ in DIRECT_RES:
+        comps_2d.append({"label": f"{key}_{val}", "x": -7.30, "y": round(ry - 1.15, 3), "w": 6.30, "h": 2.30})
+    for key, pnum, ry, val, s3_lbl, _ in PD_RES:
+        comps_2d.append({"label": f"{key}_{val}", "x": +0.60, "y": round(ry - 1.15, 3), "w": 6.30, "h": 2.30})
 
     spec_data = {
         "project": f"Armory 4-Mic Hub ({REV})",
@@ -861,14 +902,8 @@ def build_cad():
         "split_z": H_BASE,
         "mated_lid_translate_z": H_TOTAL,
         "lid_snaps": lid_snaps_spec,
-        "z_budget": {
-            "required_stack_mm": 20.40,  # 4.50 floor + 15.88 Honbay jack body
-            "max_excess_mm": 1.60,       # 21.80 actual -> 1.40 mm excess <= 1.60 mm
-        },
-        "xy_budget": {
-            "max_area_ratio": 3.60,
-            "max_non_cable_margin_mm": 18.50,  # Accounts for +14.00 mm external joist ears
-        },
+        "z_budget": {"required_stack_mm": 20.40, "max_excess_mm": 1.60},
+        "xy_budget": {"max_area_ratio": 3.60, "max_non_cable_margin_mm": 18.50},
         "chip_pockets": [
             {"name": "ESP32-S3-N16R8", "min": [S3_POCKET_X0, S3_PCB_Y0, S3_PCB_BOT_Z], "max": [S3_POCKET_X1, S3_POCKET_Y1, H_BASE]},
             {"name": "Cap_Bay_47uF",   "min": [-15.50, +29.50, WELL_FLOOR_Z + 1.50], "max": [+5.50, +38.50, H_BASE]},
@@ -910,25 +945,21 @@ def build_cad():
     SPEC_JSON.write_text(json.dumps(spec_data, indent=2), encoding="utf-8")
     print(f"Saved Gate 4 spec JSON: {SPEC_JSON}")
 
-    # Print exact wire cut lengths for DRC 16 documentation
-    print("\n=== Z=0 BARE 24 AWG WIRE CUT LENGTHS (exact + 10 mm trim margin) ===")
+    print("\n=== v1.1 Z=0 BARE 24 AWG WIRE CUT LENGTHS (exact + 10 mm trim margin) ===")
     for net, w in wires.items():
         print(f"  {net:10s}: path = {w.length:6.1f} mm  -> cut {math.ceil(w.length + 10.0):3d} mm")
 
 
 # ---------------------------------------------------------------------------
-# Gate 5 DRC 42 Real-Metal Populated Bench Diagram, 3.5x Macro & 2-Panel Blueprint
-# (Run strictly via --render-svgs AFTER Gate 4 passes!)
+# Gate 5 DRC 42 Real-Metal Populated Bench, 3.5x Macro & 2-Panel Blueprint (v1.1)
 # ---------------------------------------------------------------------------
 def _band_colors_5(val: str) -> list[str]:
-    """Return exact ALLECIN 1/4W +-1% 5-band metal film resistor colors."""
-    table = {
-        "10 Ω":   ["#78350f", "#09090b", "#09090b", "#eab308", "#78350f"],  # Brn-Blk-Blk-Gld-Brn
-        "47 Ω":   ["#eab308", "#7e22ce", "#09090b", "#eab308", "#78350f"],  # Yel-Vio-Blk-Gld-Brn
-        "10 kΩ":  ["#78350f", "#09090b", "#09090b", "#dc2626", "#78350f"],  # Brn-Blk-Blk-Red-Brn
-        "100 kΩ": ["#78350f", "#09090b", "#09090b", "#f97316", "#78350f"],  # Brn-Blk-Blk-Org-Brn
-    }
-    return table[val]
+    return {
+        "10 Ω":   ["#78350f", "#09090b", "#09090b", "#eab308", "#78350f"],
+        "47 Ω":   ["#eab308", "#7e22ce", "#09090b", "#eab308", "#78350f"],
+        "10 kΩ":  ["#78350f", "#09090b", "#09090b", "#dc2626", "#78350f"],
+        "100 kΩ": ["#78350f", "#09090b", "#09090b", "#f97316", "#78350f"],
+    }[val]
 
 
 def _svg_metal_defs() -> str:
@@ -938,11 +969,6 @@ def _svg_metal_defs() -> str:
       <stop offset="0%" stop-color="#94a3b8"/>
       <stop offset="35%" stop-color="#f8fafc"/>
       <stop offset="70%" stop-color="#cbd5e1"/>
-      <stop offset="100%" stop-color="#475569"/>
-    </linearGradient>
-    <linearGradient id="metal-lead-v" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#64748b"/>
-      <stop offset="40%" stop-color="#f8fafc"/>
       <stop offset="100%" stop-color="#475569"/>
     </linearGradient>
     <radialGradient id="solder-blob" cx="38%" cy="32%" r="65%">
@@ -981,45 +1007,38 @@ def _svg_solder_joint(cx: float, cy: float, r: float = 3.2) -> str:
     )
 
 
-def _svg_resistor_h(x_l: float, x_r: float, cy: float, val: str, ref: str, scale: float) -> str:
-    """Draw a realistic horizontal ALLECIN 1/4W blue 5-band resistor with real steel leads & wetted fillets."""
+def _svg_direct_resistor(x_l: float, x_body_ctr: float, x_s3: float, cy: float, val: str, scale: float) -> str:
+    """Draw a realistic horizontal ALLECIN 5-band resistor whose unclipped right steel leg runs straight onto the S3 pin!"""
     body_w = 6.30 * scale
-    body_h = 2.35 * scale
-    xm = 0.5 * (x_l + x_r)
-    bx0 = xm - 0.5 * body_w
+    body_h = 2.30 * scale
+    bx0 = x_body_ctr - 0.5 * body_w
     by0 = cy - 0.5 * body_h
-    lead_h = max(1.6, 0.55 * scale)
+    lead_h = max(1.6, 0.52 * scale)
     bands = _band_colors_5(val)
     band_xs = [bx0 + body_w * f for f in (0.14, 0.30, 0.46, 0.62, 0.80)]
-    bw = max(1.8, 0.52 * scale)
+    bw = max(1.8, 0.50 * scale)
     parts = [
-        f'<rect x="{x_l:.1f}" y="{cy - 0.5*lead_h:.1f}" width="{x_r - x_l:.1f}" height="{lead_h:.1f}" '
+        f'<rect x="{x_l:.1f}" y="{cy - 0.5*lead_h:.1f}" width="{x_s3 - x_l:.1f}" height="{lead_h:.1f}" '
         f'rx="{0.5*lead_h:.1f}" fill="url(#metal-lead)" stroke="#475569" stroke-width="0.4" data-metal-lead="1"/>',
         f'<rect x="{bx0:.1f}" y="{by0:.1f}" width="{body_w:.1f}" height="{body_h:.1f}" rx="{0.35*body_h:.1f}" '
         f'fill="url(#res-blue)" stroke="#1e3a8a" stroke-width="0.9"/>',
     ]
     for bxi, col in zip(band_xs, bands):
         parts.append(f'<rect x="{bxi:.1f}" y="{by0 + 0.5:.1f}" width="{bw:.1f}" height="{body_h - 1.0:.1f}" fill="{col}"/>')
-    parts.append(_svg_solder_joint(x_l, cy, r=max(2.6, 0.72 * scale)))
-    parts.append(_svg_solder_joint(x_r, cy, r=max(2.6, 0.72 * scale)))
+    parts.append(_svg_solder_joint(x_l, cy, r=max(2.6, 0.68 * scale)))
+    parts.append(_svg_solder_joint(x_s3, cy, r=max(2.8, 0.72 * scale)))
     return "\n".join(parts)
 
 
-def _svg_silicone_wire(pts: list[tuple[float, float]], jacket_color: str, stroke_w: float = 3.2) -> str:
-    """Draw realistic insulated silicone wire stopping 4 px short at each end to expose bare tinned tips."""
+def _svg_silicone_wire(pts: list[tuple[float, float]], jacket_color: str, stroke_w: float = 3.0) -> str:
     if len(pts) < 2:
         return ""
     def _shorten(p0, p1, trim):
         dx, dy = p1[0] - p0[0], p1[1] - p0[1]
         L = math.hypot(dx, dy)
-        if L <= 2 * trim + 1.0:
-            return p0
-        return (p0[0] + dx * trim / L, p0[1] + dy * trim / L)
-
+        return p0 if L <= 2 * trim + 1.0 else (p0[0] + dx * trim / L, p0[1] + dy * trim / L)
     trim = 5.0
-    j_start = _shorten(pts[0], pts[1], trim)
-    j_end = _shorten(pts[-1], pts[-2], trim)
-    j_pts = [j_start] + pts[1:-1] + [j_end]
+    j_pts = [_shorten(pts[0], pts[1], trim)] + pts[1:-1] + [_shorten(pts[-1], pts[-2], trim)]
     d_full = "M " + " L ".join(f"{x:.1f},{y:.1f}" for x, y in pts)
     d_jack = "M " + " L ".join(f"{x:.1f},{y:.1f}" for x, y in j_pts)
     return (
@@ -1031,37 +1050,27 @@ def _svg_silicone_wire(pts: list[tuple[float, float]], jacket_color: str, stroke
 
 
 def render_drc42_svgs_and_pngs():
-    """Generate DRC 42 Populated Bench, 3.5x Discrete Macro, and 2-Panel BRep Blueprint SVGs + PNGs."""
+    """Generate Rev v1.1 DRC 42 Populated Bench, 3.5x Macro & 2-Panel BRep Blueprint SVGs + PNGs."""
     import cairosvg
     from build123d import import_step
 
-    JACK_SPECS[0]["y"] = +24.20
-    JACK_SPECS[1]["y"] =  +6.60
-    JACK_SPECS[2]["y"] = -11.00
-    JACK_SPECS[3]["y"] = -28.60
-
     traces, all_pins, windows, _ = build_z0_netlist()
     base_solid = import_step(str(BASE_STEP))
-
-    # Extract true BRep Z=0.45 mm underside slice for Panel 2 of Blueprint!
     sec_z0 = section(base_solid, section_by=Plane.XY.offset(0.45))
     z0_segs = []
     if sec_z0:
         for edge in sec_z0.edges():
-            if edge.geom_type == GeomType.LINE:
-                pts = [edge.start_point(), edge.end_point()]
-            else:
-                pts = edge.positions([k / 16.0 for k in range(17)])
+            pts = [edge.start_point(), edge.end_point()] if edge.geom_type == GeomType.LINE else edge.positions([k / 16.0 for k in range(17)])
             for p0, p1 in zip(pts[:-1], pts[1:]):
                 z0_segs.append(((p0.X, p0.Y), (p1.X, p1.Y)))
 
     # =========================================================================
-    # VIEW #1: Real-Metal Populated Base & Lid Bench Diagram (right-handed +Y UP)
+    # VIEW #1: Real-Metal Populated Base & Lid Bench Diagram (v1.1 Direct-Leg!)
     # =========================================================================
     W1, H1 = 1520, 960
-    sc = 6.8  # px/mm
-    bx_off, by_off = 440.0, 440.0   # Base origin (0,0) in SVG px
-    lx_off, ly_off = 1140.0, 440.0  # Lid origin (0,0) in SVG px
+    sc = 6.8
+    bx_off, by_off = 440.0, 440.0
+    lx_off, ly_off = 1140.0, 440.0
 
     def bxy(x, y): return (bx_off + x * sc, by_off - y * sc)
     def lxy(x, y): return (lx_off + x * sc, ly_off - y * sc)
@@ -1070,14 +1079,12 @@ def render_drc42_svgs_and_pngs():
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W1} {H1}" width="{W1}" height="{H1}" style="background:#f8fafc;font-family:Segoe UI,Arial,sans-serif;">',
         _svg_metal_defs(),
         '<rect width="100%" height="100%" fill="#f8fafc"/>',
-        '<text x="36" y="38" font-size="22" font-weight="800" fill="#0f172a">Armory 4-Mic Room Array Hub (Rev v1.0) — Populated Open-Bench Assembly (View #1)</text>',
-        '<text x="36" y="62" font-size="13" fill="#475569">Right-Handed Bench Orientation (+Y UP = Antenna / Cap Bay · -Y DOWN = Dual USB-C) · 24 AWG Iron-Proof Silicone Leads + ALLECIN 5-Band 1/4W Resistors</text>',
-        # Panel headers
+        '<text x="36" y="38" font-size="22" font-weight="800" fill="#0f172a">Armory 4-Mic Room Array Hub (Rev v1.1) — Direct-Leg Populated Bench (View #1)</text>',
+        '<text x="36" y="62" font-size="13" fill="#475569">11 Direct-to-S3 Resistor Legs (0 Wires, ≥5.08 mm Clock Pitch, 0 Diagonal Crossings) · Only 7 Short Topside Silicone Hops Across Whole Hub</text>',
         '<text x="440" y="96" text-anchor="middle" font-size="16" font-weight="700" fill="#0f172a">POPULATED BASE (Open Top Cavity, +Y UP)</text>',
-        '<text x="1140" y="96" text-anchor="middle" font-size="16" font-weight="700" fill="#0f172a">TOP LID EXTERIOR (Flange-Clearing Cutouts + Deboss)</text>',
+        '<text x="1140" y="96" text-anchor="middle" font-size="16" font-weight="700" fill="#0f172a">TOP LID EXTERIOR (Flange-Clearing Cutouts + v1.1 Deboss)</text>',
     ]
 
-    # --- Base Outer Shell + Joist Ears
     for sgn, xw in ((-1, X_MIN), (+1, X_MAX)):
         ex0 = xw - EAR_OUT if sgn < 0 else xw
         p0 = bxy(ex0, +0.5 * EAR_Y_SPAN)
@@ -1090,45 +1097,37 @@ def render_drc42_svgs_and_pngs():
     ip0 = bxy(X_IN_MIN, Y_IN_MAX)
     s1.append(f'<rect x="{ip0[0]:.1f}" y="{ip0[1]:.1f}" width="{(X_IN_MAX-X_IN_MIN)*sc:.1f}" height="{(Y_IN_MAX-Y_IN_MIN)*sc:.1f}" fill="#e2e8f0" stroke="#64748b" stroke-width="1.2"/>')
 
-    # --- 4x Honbay Vertical 180-deg RJ45 Jacks (Left column)
+    # 4x Honbay RJ45 Jacks
     for j in JACK_SPECS:
         jx0, jy1 = bxy(JACK_POCKET_X0 + 0.2, j["y"] + 0.5 * JACK_BODY_Y)
         s1.append(f'<rect x="{jx0:.1f}" y="{jy1:.1f}" width="{JACK_BODY_X*sc:.1f}" height="{JACK_BODY_Y*sc:.1f}" rx="2" fill="#1e293b" stroke="#020617" stroke-width="1.5"/>')
-        # Plug mouth cavity + gold pins + inward latch tab (+X side!)
         mx0, my1 = bxy(JACK_POCKET_X0 + 2.2, j["y"] + 5.8)
         s1.append(f'<rect x="{mx0:.1f}" y="{my1:.1f}" width="{11.6*sc:.1f}" height="{11.6*sc:.1f}" fill="#0f172a" stroke="#475569" stroke-width="1"/>')
-        # Latch cutout on +X right side of mouth
         lx0, ly1 = bxy(JACK_POCKET_X0 + 13.4, j["y"] + 3.0)
         s1.append(f'<rect x="{lx0:.1f}" y="{ly1:.1f}" width="{2.2*sc:.1f}" height="{6.0*sc:.1f}" fill="#334155"/>')
-        # 8 gold spring fingers on -X contact side
         for k in range(8):
-            gy = j["y"] - 4.4 + k * 1.25
-            gp0 = bxy(JACK_POCKET_X0 + 2.6, gy)
+            gp0 = bxy(JACK_POCKET_X0 + 2.6, j["y"] - 4.4 + k * 1.25)
             s1.append(f'<line x1="{gp0[0]:.1f}" y1="{gp0[1]:.1f}" x2="{gp0[0]+22:.1f}" y2="{gp0[1]:.1f}" stroke="#f59e0b" stroke-width="1.4"/>')
         lc = bxy(JACK_CTR_X + 1.5, j["y"])
         s1.append(f'<text x="{lc[0]:.1f}" y="{lc[1]-3:.1f}" text-anchor="middle" font-size="13" font-weight="800" fill="#f8fafc">{j["id"]}</text>')
         s1.append(f'<text x="{lc[0]:.1f}" y="{lc[1]+12:.1f}" text-anchor="middle" font-size="11" fill="#94a3b8">{j["station"]}</text>')
 
-    # Glue keep-out callout on -X side
     gk = bxy(X_MIN - 2.0, +24.20)
     s1.append(f'<text x="{gk[0]-12:.1f}" y="{gk[1]-58:.1f}" text-anchor="end" font-size="12" font-weight="700" fill="#dc2626">NO GLUE on -X</text>')
     s1.append(f'<text x="{gk[0]-12:.1f}" y="{gk[1]-42:.1f}" text-anchor="end" font-size="12" fill="#dc2626">open contact face</text>')
 
-    # --- Generous Cap Bay: C1 (47 uF Electrolytic) + C2 (0.1 uF 104 Ceramic)
-    c1p = bxy(*C1_POS)
-    c1n = bxy(*C1_NEG)
+    # Cap Bay: C1 (47 uF) + C2 (0.1 uF 104)
+    c1p, c1n = bxy(*C1_POS), bxy(*C1_NEG)
     c1_cx = 0.5 * (c1p[0] + c1n[0])
     s1.append(f'<circle cx="{c1_cx:.1f}" cy="{c1p[1]:.1f}" r="{3.6*sc:.1f}" fill="url(#cap-can)" stroke="#475569" stroke-width="1.4"/>')
     s1.append(f'<path d="M {c1_cx+9:.1f} {c1p[1]-20:.1f} A {3.6*sc:.1f} {3.6*sc:.1f} 0 0 1 {c1_cx+9:.1f} {c1p[1]+20:.1f}" fill="none" stroke="#cbd5e1" stroke-width="5.5"/>')
-    s1.append(f'<text x="{c1_cx-4:.1f}" y="{c1p[1]+4:.1f}" text-anchor="middle" font-size="11" font-weight="700" fill="#f8fafc">47µF</text>')
+    s1.append(f'<text x="{c1_cx-1:.1f}" y="{c1p[1]-7:.1f}" text-anchor="middle" font-size="10.5" font-weight="700" fill="#f8fafc">47µF</text>')
     s1.append(_svg_solder_joint(*c1p, 3.0))
     s1.append(_svg_solder_joint(*c1n, 3.0))
     s1.append(f'<text x="{c1_cx - 3.6*sc - 14:.1f}" y="{c1p[1]+4:.1f}" font-size="13" font-weight="800" fill="#16a34a">+</text>')
     s1.append(f'<text x="{c1_cx + 3.6*sc + 6:.1f}" y="{c1p[1]+4:.1f}" font-size="13" font-weight="800" fill="#dc2626">−</text>')
 
-    # C2 (0.1 uF 104 ceramic lentil)
-    c2p = bxy(*C2_POS)
-    c2n = bxy(*C2_NEG)
+    c2p, c2n = bxy(*C2_POS), bxy(*C2_NEG)
     c2_cx = 0.5 * (c2p[0] + c2n[0])
     s1.append(f'<rect x="{c2p[0]:.1f}" y="{c2p[1]-1.3:.1f}" width="{c2n[0]-c2p[0]:.1f}" height="2.6" fill="url(#metal-lead)" data-metal-lead="1"/>')
     s1.append(f'<ellipse cx="{c2_cx:.1f}" cy="{c2p[1]:.1f}" rx="{2.6*sc:.1f}" ry="{1.35*sc:.1f}" fill="url(#cer-yellow)" stroke="#854d0e" stroke-width="1"/>')
@@ -1136,99 +1135,101 @@ def render_drc42_svgs_and_pngs():
     s1.append(_svg_solder_joint(*c2p, 2.8))
     s1.append(_svg_solder_joint(*c2n, 2.8))
 
-    # --- 13x Realistic Blue 5-Band ALLECIN Resistors + 5 Stub-Up Posts
-    for key, kind, ry, label, val, s3_pin, net_l, net_r in ROWS:
-        pl = bxy(X_RES_L, ry)
-        pr = bxy(X_GND_RIGHT if net_r == "GND" else X_RES_R, ry)
-        if kind == "res":
-            s1.append(_svg_resistor_h(pl[0], pr[0], pl[1], val, label, sc))
-        else:
-            # Stub-up bare copper post with wetted solder fillet
-            s1.append(f'<circle cx="{pl[0]:.1f}" cy="{pl[1]:.1f}" r="4.8" fill="#fef3c7" stroke="#b45309" stroke-width="1.2"/>')
-            s1.append(_svg_solder_joint(pl[0], pl[1], 3.3))
-
-    # GND_POST stub-up
-    gp = bxy(*GND_POST_XY)
-    s1.append(f'<circle cx="{gp[0]:.1f}" cy="{gp[1]:.1f}" r="5.2" fill="#e2e8f0" stroke="#0f172a" stroke-width="1.4"/>')
-    s1.append(_svg_solder_joint(gp[0], gp[1], 3.5))
-
-    # --- ESP32-S3-DevKitC-1 (Right side, right-side up, antenna +Y, USB-C -Y!)
+    # ESP32-S3-DevKitC-1 (draw board BEFORE direct resistor legs so legs visibly land on S3 pins!)
     sp0 = bxy(S3_PCB_X0, S3_PCB_Y1)
     s1.append(f'<rect x="{sp0[0]:.1f}" y="{sp0[1]:.1f}" width="{28.0*sc:.1f}" height="{56.87*sc:.1f}" rx="3" fill="#0f172a" stroke="#334155" stroke-width="1.6"/>')
-    # Antenna protruding +6.14 mm at top
     ap0 = bxy(S3_CTR_X - 8.8, S3_ANT_Y1)
     s1.append(f'<rect x="{ap0[0]:.1f}" y="{ap0[1]:.1f}" width="{17.6*sc:.1f}" height="{6.14*sc:.1f}" fill="#1e293b" stroke="#475569" stroke-width="1.2"/>')
-    # WROOM-1 metal shield
     sh0 = bxy(S3_CTR_X - 8.32, S3_PCB_Y1 - 0.8)
     s1.append(f'<rect x="{sh0[0]:.1f}" y="{sh0[1]:.1f}" width="{16.64*sc:.1f}" height="{19.26*sc:.1f}" rx="2" fill="url(#shield-steel)" stroke="#475569" stroke-width="1.2"/>')
     shc = bxy(S3_CTR_X, S3_PCB_Y1 - 10.2)
     s1.append(f'<text x="{shc[0]:.1f}" y="{shc[1]-4:.1f}" text-anchor="middle" font-size="12" font-weight="800" fill="#0f172a">ESP32-S3</text>')
     s1.append(f'<text x="{shc[0]:.1f}" y="{shc[1]+12:.1f}" text-anchor="middle" font-size="11" font-weight="700" fill="#1e293b">N16R8</text>')
-    # BOOT & RST buttons
     for b_lbl, by_off_mm in (("RST", -23.5), ("BOOT", -29.0)):
         bc = bxy(S3_CTR_X + 3.8, S3_PCB_Y1 + by_off_mm)
         s1.append(f'<rect x="{bc[0]-11:.1f}" y="{bc[1]-9:.1f}" width="22" height="18" rx="2" fill="#94a3b8" stroke="#334155" stroke-width="1"/>')
         s1.append(f'<circle cx="{bc[0]:.1f}" cy="{bc[1]:.1f}" r="5.5" fill="#1e293b"/>')
         s1.append(f'<text x="{bc[0]+15:.1f}" y="{bc[1]+4:.1f}" font-size="10" font-weight="700" fill="#cbd5e1">{b_lbl}</text>')
-    # WS2812 RGB LED
     rlc = bxy(*RGB_LED_XY)
     s1.append(f'<rect x="{rlc[0]-11:.1f}" y="{rlc[1]-11:.1f}" width="22" height="22" rx="2" fill="#f8fafc" stroke="#64748b" stroke-width="1.2"/>')
     s1.append(f'<circle cx="{rlc[0]:.1f}" cy="{rlc[1]:.1f}" r="6" fill="#38bdf8" stroke="#0284c7" stroke-width="1"/>')
-    # Dual USB-C shells (left=USB, right=COM)
     for ulbl, ux in (("USB", USB_L_X), ("COM", USB_R_X)):
         uc0 = bxy(ux - 4.45, S3_PCB_Y0 + 7.2)
         s1.append(f'<rect x="{uc0[0]:.1f}" y="{uc0[1]:.1f}" width="{8.89*sc:.1f}" height="{8.2*sc:.1f}" rx="2" fill="url(#shield-steel)" stroke="#334155" stroke-width="1.3"/>')
         ucc = bxy(ux, S3_PCB_Y0 + 2.8)
         s1.append(f'<text x="{ucc[0]:.1f}" y="{ucc[1]:.1f}" text-anchor="middle" font-size="12" font-weight="800" fill="#0f172a">{ulbl}</text>')
-    # 2x22 male header pin domes
     for idx in range(22):
         py = S3_PIN1_Y - idx * 2.54
-        p_l = bxy(S3_J1_X, py)
-        p_r = bxy(S3_J3_X, py)
-        s1.append(f'<circle cx="{p_l[0]:.1f}" cy="{p_l[1]:.1f}" r="3.4" fill="#d4af37" stroke="#78350f" stroke-width="0.6"/>')
-        s1.append(f'<circle cx="{p_r[0]:.1f}" cy="{p_r[1]:.1f}" r="3.4" fill="#d4af37" stroke="#78350f" stroke-width="0.6"/>')
+        for px_h in (S3_J1_X, S3_J3_X):
+            pp = bxy(px_h, py)
+            s1.append(f'<circle cx="{pp[0]:.1f}" cy="{pp[1]:.1f}" r="3.2" fill="#d4af37" stroke="#78350f" stroke-width="0.6"/>')
 
-    # --- Realistic Topside 24 AWG Silicone Leads (S3 Left Header J1 -> Resistors & Bus Stubs!)
-    def s3_pin_pt(pin_1based: int) -> tuple[float, float]:
-        return bxy(S3_J1_X, S3_PIN1_Y - (pin_1based - 1) * 2.54)
+    # Draw insulated Z=11.40 mm S3 rest wall strip (X = +7.20 .. +8.60)
+    rw0 = bxy(S3_POCKET_X0 - 1.40, S3_POCKET_Y1)
+    s1.append(f'<rect x="{rw0[0]:.1f}" y="{rw0[1]:.1f}" width="{1.40*sc:.1f}" height="{(S3_POCKET_Y1-S3_PCB_Y0)*sc:.1f}" fill="#94a3b8" stroke="#475569" stroke-width="0.8"/>')
 
-    wire_links = [
-        # (start_pt, end_pt, mid_x_mm, color, badge_id)
-        (s3_pin_pt(1),  bxy(X_RES_R, ROW_MAP["R_RC"][2]),  +3.8, "#dc2626", "W1"),   # 3V3 -> R_RC_R
-        (s3_pin_pt(4),  bxy(X_RES_R, ROW_MAP["R1"][2]),    +3.2, "#f97316", "W2"),   # G4 -> R1 (J1 SCK)
-        (s3_pin_pt(5),  bxy(X_RES_R, ROW_MAP["R2"][2]),    +2.0, "#16a34a", "W3"),   # G5 -> R2 (J1 WS)
-        (s3_pin_pt(6),  bxy(X_RES_R, ROW_MAP["R3"][2]),    +3.4, "#f97316", "W4"),   # G6 -> R3 (J2 SCK)
-        (s3_pin_pt(7),  bxy(X_RES_R, ROW_MAP["R4"][2]),    +2.2, "#16a34a", "W5"),   # G7 -> R4 (J2 WS)
-        (s3_pin_pt(8),  bxy(X_RES_L, ROW_MAP["SD_J1"][2]), +0.6, "#2563eb", "W6"),   # G15 -> I2S0 SD_J1
-        (bxy(X_RES_L, ROW_MAP["SD_J1"][2]), bxy(X_RES_L, ROW_MAP["R_PD0"][2]), -17.0, "#2563eb", "W6b"),  # SD_J1 -> R_PD0_L (SD_J2)
-        (s3_pin_pt(9),  bxy(X_RES_R, ROW_MAP["R5"][2]),    +3.2, "#f97316", "W7"),   # G16 -> R5 (J3 SCK)
-        (s3_pin_pt(10), bxy(X_RES_R, ROW_MAP["R6"][2]),    +2.0, "#16a34a", "W8"),   # G17 -> R6 (J3 WS)
-        (s3_pin_pt(11), bxy(X_RES_R, ROW_MAP["R7"][2]),    +3.8, "#f97316", "W9"),   # G18 -> R7 (J4 SCK)
-        (s3_pin_pt(12), bxy(X_RES_R, ROW_MAP["R8"][2]),    +2.6, "#16a34a", "W10"),  # G8 -> R8 (J4 WS)
-        (s3_pin_pt(15), bxy(X_RES_L, ROW_MAP["SD_J3"][2]), +0.4, "#0284c7", "W11"),  # G9 -> I2S1 SD_J3
-        (bxy(X_RES_L, ROW_MAP["SD_J3"][2]), bxy(X_RES_L, ROW_MAP["R_PD1"][2]), -17.0, "#0284c7", "W11b"), # SD_J3 -> R_PD1_L (SD_J4)
-        (s3_pin_pt(22), gp,                                +4.2, "#1e293b", "W12"),  # GND -> GND_POST
-    ]
-    # Topside 3.3V bus daisy-chain (red silicone): R_RC_L -> V3V3_2 -> R_PU2_R -> V3V3_3 -> V3V3_4 -> R_PU4_R
-    v3_pts = [
-        bxy(X_RES_L, ROW_MAP["R_RC"][2]),
-        bxy(-16.8, ROW_MAP["R_RC"][2] - 1.5),
-        bxy(-16.8, ROW_MAP["V3V3_2"][2]),
-        bxy(X_RES_L, ROW_MAP["V3V3_2"][2]),
-    ]
-    s1.append(_svg_silicone_wire(v3_pts, "#dc2626", 2.8))
-    s1.append(_svg_silicone_wire([bxy(X_RES_L, ROW_MAP["V3V3_2"][2]), bxy(-16.8, ROW_MAP["V3V3_3"][2]), bxy(X_RES_L, ROW_MAP["V3V3_3"][2])], "#dc2626", 2.8))
-    s1.append(_svg_silicone_wire([bxy(X_RES_L, ROW_MAP["V3V3_3"][2]), bxy(-16.8, ROW_MAP["V3V3_4"][2]), bxy(X_RES_L, ROW_MAP["V3V3_4"][2])], "#dc2626", 2.8))
-    s1.append(_svg_silicone_wire([bxy(X_RES_L, ROW_MAP["V3V3_2"][2]), bxy(X_RES_R, ROW_MAP["R_PU2"][2])], "#ef4444", 2.4))
-    s1.append(_svg_silicone_wire([bxy(X_RES_L, ROW_MAP["V3V3_4"][2]), bxy(X_RES_R, ROW_MAP["R_PU4"][2])], "#ef4444", 2.4))
+    # 9 Direct-to-S3 Series Resistors (R_RC, R1..R8) — dead horizontal right legs landing straight on S3 pins!
+    for key, pnum, ry, val, s3_lbl, _, _ in DIRECT_RES:
+        pl = bxy(X_DIRECT_L, ry)
+        pb = bxy(-4.15, ry)
+        ps = bxy(S3_J1_X, ry)
+        s1.append(_svg_direct_resistor(pl[0], pb[0], ps[0], pl[1], val, sc))
 
-    for p0, p1, mx_mm, col, _ in wire_links:
-        mx = bx_off + mx_mm * sc
-        s1.append(_svg_silicone_wire([p0, (mx, p0[1]), (mx, p1[1]), p1], col, 2.7))
-        s1.append(_svg_solder_joint(*p0, 2.8))
-        s1.append(_svg_solder_joint(*p1, 2.8))
+    # 2 Direct-to-S3 100 kOhm Pulldowns (R_PD0, R_PD1) — staggered right from X_GND_RIGHT=-0.20 straight onto S3 G5/G10!
+    for key, pnum, ry, val, s3_lbl, _ in PD_RES:
+        pl = bxy(X_GND_RIGHT, ry)
+        pb = bxy(+3.75, ry)
+        ps = bxy(S3_J1_X, ry)
+        s1.append(_svg_direct_resistor(pl[0], pb[0], ps[0], pl[1], val, sc))
 
-    # --- Right Side: Top Lid Exterior (Exact Flange-Clearing Cutouts + Deboss + RGB Hole)
+    # Bare GND stub-up (GND_POST -> S3 Pin 22 GND directly!)
+    gp = bxy(*GND_POST_XY)
+    p22 = bxy(S3_J1_X, s3_j1_y(22))
+    s1.append(f'<path d="M {gp[0]:.1f},{gp[1]:.1f} L {gp[0]+18:.1f},{p22[1]:.1f} L {p22[0]:.1f},{p22[1]:.1f}" fill="none" stroke="#475569" stroke-width="3.0" stroke-linecap="round" stroke-linejoin="round" data-metal-lead="1"/>')
+    s1.append(f'<path d="M {gp[0]:.1f},{gp[1]:.1f} L {gp[0]+18:.1f},{p22[1]:.1f} L {p22[0]:.1f},{p22[1]:.1f}" fill="none" stroke="#f8fafc" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>')
+    s1.append(_svg_solder_joint(*gp, 3.2))
+    s1.append(_svg_solder_joint(*p22, 3.2))
+
+    # Left Aux Column: 2 Upright 10 kOhm L/R pull-ups (R_PU2, R_PU4) + 7 stub-up pads
+    for r_top, r_bot in (("R_PU2_T", "V3V3_2"), ("R_PU4_T", "V3V3_4")):
+        pt = bxy(X_AUX, AUX_MAP[r_top][1])
+        pb = bxy(X_AUX, AUX_MAP[r_bot][1])
+        s1.append(f'<line x1="{pt[0]:.1f}" y1="{pt[1]:.1f}" x2="{pb[0]:.1f}" y2="{pb[1]:.1f}" stroke="url(#metal-lead)" stroke-width="2.5" data-metal-lead="1"/>')
+        s1.append(f'<circle cx="{pt[0]:.1f}" cy="{0.5*(pt[1]+pb[1]):.1f}" r="{1.5*sc:.1f}" fill="url(#res-blue)" stroke="#1e3a8a" stroke-width="1.2"/>')
+        s1.append(_svg_solder_joint(*pt, 2.8))
+        s1.append(_svg_solder_joint(*pb, 2.8))
+
+    for key, ry, net, kind, _ in AUX_PINS:
+        if key not in ("R_PU2_T", "R_PU4_T"):
+            ap = bxy(X_AUX, ry)
+            s1.append(f'<circle cx="{ap[0]:.1f}" cy="{ap[1]:.1f}" r="4.2" fill="#fef3c7" stroke="#b45309" stroke-width="1.1"/>')
+            s1.append(_svg_solder_joint(*ap, 2.8))
+
+    # ONLY 5 Short Topside Silicone Hops Across the Entire Hub!
+    # 1-3: Red 3.3V daisy-chain (R_RC_L -> V3V3_2 -> V3V3_3 -> V3V3_4)
+    p_rrc = bxy(X_DIRECT_L, DIRECT_MAP["R_RC"][2])
+    p_v2  = bxy(X_AUX, AUX_MAP["V3V3_2"][1])
+    p_v3  = bxy(X_AUX, AUX_MAP["V3V3_3"][1])
+    p_v4  = bxy(X_AUX, AUX_MAP["V3V3_4"][1])
+    s1.append(_svg_silicone_wire([p_rrc, (bxy(-12.2, 0)[0], p_rrc[1]), (bxy(-12.2, 0)[0], p_v2[1]), p_v2], "#dc2626", 2.8))
+    s1.append(_svg_silicone_wire([p_v2, (bxy(-13.8, 0)[0], p_v2[1]+10), (bxy(-13.8, 0)[0], p_v3[1]-10), p_v3], "#dc2626", 2.8))
+    s1.append(_svg_silicone_wire([p_v3, (bxy(-13.8, 0)[0], p_v3[1]+10), (bxy(-13.8, 0)[0], p_v4[1]-10), p_v4], "#dc2626", 2.8))
+    # 4: Blue I2S0_SD (SD_J1 -> SD_J2 -> S3 P5 G5)
+    p_sd1 = bxy(X_AUX, AUX_MAP["SD_J1"][1])
+    p_sd2 = bxy(X_AUX, AUX_MAP["SD_J2"][1])
+    p_g5  = bxy(S3_J1_X, s3_j1_y(5))
+    s1.append(_svg_silicone_wire([p_sd1, (bxy(-12.8, 0)[0], p_sd1[1]), (bxy(-12.8, 0)[0], p_sd2[1]), p_sd2], "#2563eb", 2.7))
+    s1.append(_svg_silicone_wire([p_sd2, (bxy(-10.8, 0)[0], p_sd2[1]), (bxy(-10.8, 0)[0], p_g5[1]), p_g5], "#2563eb", 2.7))
+    # 5: Blue I2S1_SD (SD_J3 -> SD_J4 -> S3 P16 G10)
+    p_sd3 = bxy(X_AUX, AUX_MAP["SD_J3"][1])
+    p_sd4 = bxy(X_AUX, AUX_MAP["SD_J4"][1])
+    p_g10 = bxy(S3_J1_X, s3_j1_y(16))
+    s1.append(_svg_silicone_wire([p_sd3, (bxy(-12.6, 0)[0], p_sd3[1]), (bxy(-12.6, 0)[0], p_sd4[1]), p_sd4], "#0284c7", 2.7))
+    s1.append(_svg_silicone_wire([p_sd4, (bxy(-10.8, 0)[0], p_sd4[1]), (bxy(-10.8, 0)[0], p_g10[1]), p_g10], "#0284c7", 2.7))
+    for pt in (p_rrc, p_v2, p_v3, p_v4, p_sd1, p_sd2, p_g5, p_sd3, p_sd4, p_g10):
+        s1.append(_svg_solder_joint(*pt, 2.8))
+
+    # Top Lid Exterior (Right Side)
     lp0 = lxy(X_MIN, Y_MAX)
     s1.append(f'<rect x="{lp0[0]:.1f}" y="{lp0[1]:.1f}" width="{(X_MAX-X_MIN)*sc:.1f}" height="{(Y_MAX-Y_MIN)*sc:.1f}" rx="{CORNER_R*sc:.1f}" fill="#334155" stroke="#0f172a" stroke-width="2.2"/>')
     for j in JACK_SPECS:
@@ -1236,60 +1237,59 @@ def render_drc42_svgs_and_pngs():
         s1.append(f'<rect x="{cp0[0]:.1f}" y="{cp0[1]:.1f}" width="{LID_CUT_X_W*sc:.1f}" height="{LID_CUT_Y_W*sc:.1f}" rx="2" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.6"/>')
         lbl_p = lxy(-14.2, j["y"])
         s1.append(f'<text x="{lbl_p[0]:.1f}" y="{lbl_p[1]+6:.1f}" text-anchor="middle" font-size="18" font-weight="800" fill="#cbd5e1">{j["id"]}</text>')
-    # RGB LED hole on Lid
     lled = lxy(*RGB_LED_XY)
     s1.append(f'<circle cx="{lled[0]:.1f}" cy="{lled[1]:.1f}" r="{1.6*sc:.1f}" fill="#38bdf8" stroke="#f8fafc" stroke-width="1.6"/>')
     s1.append(f'<text x="{lled[0]+18:.1f}" y="{lled[1]+4:.1f}" font-size="12" font-weight="700" fill="#e2e8f0">RGB LED</text>')
-    # Debossed title + USB/COM markers on Lid
     lt = lxy(+10.5, +34.5)
-    s1.append(f'<text x="{lt[0]:.1f}" y="{lt[1]+6:.1f}" text-anchor="middle" font-size="19" font-weight="800" fill="#cbd5e1">4-MIC HUB v1.0</text>')
+    s1.append(f'<text x="{lt[0]:.1f}" y="{lt[1]+6:.1f}" text-anchor="middle" font-size="19" font-weight="800" fill="#cbd5e1">4-MIC HUB {REV}</text>')
     for ul, ux in (("USB", USB_L_X), ("COM", USB_R_X)):
         up = lxy(ux, -33.8)
         s1.append(f'<text x="{up[0]:.1f}" y="{up[1]+6:.1f}" text-anchor="middle" font-size="17" font-weight="800" fill="#cbd5e1">{ul}</text>')
 
-    # Bottom Legend & Solder Cheat Banner
+    # Bottom Legend Banner
     s1.append('<rect x="36" y="790" width="1448" height="145" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>')
-    s1.append('<text x="56" y="818" font-size="14" font-weight="800" fill="#0f172a">SOLDER STATION LEGEND &amp; COLOR CODE (2-Hands-Only Rigid Post Landings — Zero Mid-Air Flying Splices)</text>')
-    s1.append('<line x1="56" y1="836" x2="96" y2="836" stroke="#dc2626" stroke-width="4"/><text x="106" y="841" font-size="12.5" fill="#0f172a">Red 24 AWG Silicone: 3.3V Rail (S3 P1 → R_RC 10Ω → C1/C2 → J1–J4 P7 &amp; R_PU2/4)</text>')
-    s1.append('<line x1="650" y1="836" x2="690" y2="836" stroke="#f97316" stroke-width="4"/><text x="700" y="841" font-size="12.5" fill="#0f172a">Orange 24 AWG Silicone: SCK Clocks (G4/G6/G16/G18 → R1/R3/R5/R7 47Ω)</text>')
-    s1.append('<line x1="56" y1="862" x2="96" y2="862" stroke="#16a34a" stroke-width="4"/><text x="106" y="867" font-size="12.5" fill="#0f172a">Green 24 AWG Silicone: WS Clocks (G5/G7/G17/G8 → R2/R4/R6/R8 47Ω)</text>')
-    s1.append('<line x1="650" y1="862" x2="690" y2="862" stroke="#2563eb" stroke-width="4"/><text x="700" y="867" font-size="12.5" fill="#0f172a">Blue 24 AWG Silicone: I2S0 SD (G15 → SD_J1+R_PD0) &amp; I2S1 SD (G9 → SD_J3+R_PD1)</text>')
-    s1.append('<line x1="56" y1="888" x2="96" y2="888" stroke="#1e293b" stroke-width="4"/><text x="106" y="893" font-size="12.5" fill="#0f172a">Black 24 AWG Silicone: S3 Pin 22 GND → GND_POST (ties Z=0 unified bare 24 AWG GND spine)</text>')
-    s1.append('<text x="56" y="919" font-size="12.5" font-weight="700" fill="#475569">ALLECIN 5-Band ±1% Blue Resistors: 10Ω (Brn-Blk-Blk-Gld-Brn) · 47Ω (Yel-Vio-Blk-Gld-Brn) · 10kΩ (Brn-Blk-Blk-Red-Brn) · 100kΩ (Brn-Blk-Blk-Org-Brn)</text>')
+    s1.append('<text x="56" y="818" font-size="14" font-weight="800" fill="#0f172a">REV v1.1 DIRECT-LEG WIRING SUMMARY (Saves 11 Wires &amp; 11 Solder Joints vs v1.0)</text>')
+    s1.append('<text x="56" y="844" font-size="12.5" fill="#0f172a">• Direct Bare Resistor Legs (ZERO wires): R_RC (10Ω → P1 3V3), R1–R8 (47Ω → P4/6/8/10/12/15/17/19 at ≥5.08 mm pitch), R_PD0/1 (100kΩ → P5 G5 &amp; P16 G10).</text>')
+    s1.append('<text x="56" y="868" font-size="12.5" fill="#0f172a">• Bare GND Stub: Z=0 GND bus wire stubs up at GND_POST (-0.20, -34.0) and bends straight onto S3 P22 (GND). Upright R_PU2/4 (10kΩ) bridge J2/J4 P8 ↔ V3V3 directly.</text>')
+    s1.append('<line x1="56" y1="890" x2="96" y2="890" stroke="#dc2626" stroke-width="4"/><text x="106" y="895" font-size="12.5" fill="#0f172a">Red 24 AWG Silicone (3 hops): 3.3V bus R_RC_L → V3V3_2 → V3V3_3 → V3V3_4</text>')
+    s1.append('<line x1="650" y1="890" x2="690" y2="890" stroke="#2563eb" stroke-width="4"/><text x="700" y="895" font-size="12.5" fill="#0f172a">Blue 24 AWG Silicone (4 hops): SD_J1→SD_J2→P5 G5 &amp; SD_J3→SD_J4→P16 G10</text>')
+    s1.append('<text x="56" y="921" font-size="12.5" font-weight="700" fill="#475569">ALLECIN 5-Band ±1% Blue Resistors: 10Ω (Brn-Blk-Blk-Gld-Brn) · 47Ω (Yel-Vio-Blk-Gld-Brn) · 10kΩ (Brn-Blk-Blk-Red-Brn) · 100kΩ (Brn-Blk-Blk-Org-Brn)</text>')
     s1.append("</svg>")
 
-    pop_svg = ARTIFACT_DIR / "armory_4mic_hub_v1_0_populated_bench.svg"
-    pop_png = ARTIFACT_DIR / "armory_4mic_hub_v1_0_populated_bench.png"
+    pop_svg = ARTIFACT_DIR / "armory_4mic_hub_v1_1_populated_bench.svg"
+    pop_png = ARTIFACT_DIR / "armory_4mic_hub_v1_1_populated_bench.png"
     pop_svg.write_text("\n".join(s1), encoding="utf-8")
     cairosvg.svg2png(url=str(pop_svg), write_to=str(pop_png), output_width=1520)
     print(f"Saved View #1: {pop_svg.name} + .png")
 
     # =========================================================================
-    # VIEW #2: 3.5x Real-Metal Discrete Macro Close-Up (Cap Bay + J1/J2 + R_RC/R1-R4/R_PU2/R_PD0)
+    # VIEW #2: 3.5x Real-Metal Direct-Leg Discrete Macro (v1.1)
     # =========================================================================
     W2, H2 = 1360, 940
-    sc2 = 18.2  # ~3.5x high-zoom macro cleanly framed below title banner
-    # Frame region X = -39 .. +14 mm, Y = -2.8 .. +39.4 mm -> maps Y=+39.4 to y=100 px (44 px below subtitle!)
+    sc2 = 18.2
     def mxy(x, y): return (64.0 + (x - (-39.0)) * sc2, 875.0 - (y - (-2.8)) * sc2)
 
     s2 = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W2} {H2}" width="{W2}" height="{H2}" style="background:#f8fafc;font-family:Segoe UI,Arial,sans-serif;">',
         _svg_metal_defs(),
         '<rect width="100%" height="100%" fill="#f8fafc"/>',
-        '<text x="32" y="34" font-size="20" font-weight="800" fill="#0f172a">3.5× Real-Metal Discrete Macro — Cap Bay, J1/J2 RJ45s &amp; 10.16 mm Resistor Cradles (View #2)</text>',
-        '<text x="32" y="58" font-size="13" fill="#475569">Exact 3.60 mm row pitch (1.30 mm body gap, 1.50 mm moat wall) · 1.00×1.15 mm stout PETG cradle ribs · 10 Ω RC + 47 µF + 0.1 µF bay</text>',
+        '<text x="32" y="34" font-size="20" font-weight="800" fill="#0f172a">3.5× Real-Metal Direct-Leg Macro — Straight-Shot S3 Pins, Staggered R_PD0 &amp; Upright R_PU2 (View #2)</text>',
+        '<text x="32" y="58" font-size="13" fill="#475569">Zero diagonal fanning · ≥5.08 mm pitch on all 47Ω/10Ω legs · Insulated Z=11.40 mm PETG rest wall supports bare legs at S3 PCB height</text>',
     ]
-    # Background cavity plate (strictly below y=80!)
     p_bg = mxy(-37.0, +39.2)
     s2.append(f'<rect x="{p_bg[0]:.1f}" y="{p_bg[1]:.1f}" width="{(14.0 - (-37.0))*sc2:.1f}" height="{(39.2 - (-2.8))*sc2:.1f}" fill="#e2e8f0" stroke="#64748b" stroke-width="1.5"/>')
 
-    # Draw low PETG guide cradle ribs (DRC 46)
+    # Low PETG cradle ribs
     for ry in get_cradle_rail_ys():
         if -2.0 <= ry <= +36.0:
             rp = mxy(CRADLE_X0, ry + 0.5 * CRADLE_W)
             s2.append(f'<rect x="{rp[0]:.1f}" y="{rp[1]:.1f}" width="{(CRADLE_X1-CRADLE_X0)*sc2:.1f}" height="{CRADLE_W*sc2:.1f}" rx="3" fill="#94a3b8" stroke="#475569" stroke-width="1"/>')
 
-    # J1 & J2 jacks (macro detail)
+    # Insulated Z=11.40 mm S3 rest wall (X=+7.20..+8.60)
+    mw = mxy(S3_POCKET_X0 - 1.40, +18.80)
+    s2.append(f'<rect x="{mw[0]:.1f}" y="{mw[1]:.1f}" width="{1.40*sc2:.1f}" height="{(18.80-(-2.8))*sc2:.1f}" fill="#cbd5e1" stroke="#475569" stroke-width="1.2"/>')
+
+    # J1 & J2 jacks
     for j in JACK_SPECS[:2]:
         jp0 = mxy(JACK_POCKET_X0 + 0.2, j["y"] + 0.5 * JACK_BODY_Y)
         s2.append(f'<rect x="{jp0[0]:.1f}" y="{jp0[1]:.1f}" width="{JACK_BODY_X*sc2:.1f}" height="{JACK_BODY_Y*sc2:.1f}" rx="4" fill="#1e293b" stroke="#020617" stroke-width="2"/>')
@@ -1300,10 +1300,9 @@ def render_drc42_svgs_and_pngs():
             pc = mxy(X_PEG, j["y"] + sgn * PEG_HALF_SPAN)
             s2.append(f'<circle cx="{pc[0]:.1f}" cy="{pc[1]:.1f}" r="{0.5*PEG_BORE_D*sc2:.1f}" fill="none" stroke="#38bdf8" stroke-width="2" stroke-dasharray="5 3"/>')
 
-    # C1 (47 uF) & C2 (0.1 uF 104) macro — clean polarity labels strictly outside cylinder!
+    # C1 & C2 macro
     c1p, c1n = mxy(*C1_POS), mxy(*C1_NEG)
-    c1cx = 0.5 * (c1p[0] + c1n[0])
-    c1r = 3.5 * sc2
+    c1cx, c1r = 0.5 * (c1p[0] + c1n[0]), 3.5 * sc2
     s2.append(f'<circle cx="{c1cx:.1f}" cy="{c1p[1]:.1f}" r="{c1r:.1f}" fill="url(#cap-can)" stroke="#475569" stroke-width="2"/>')
     s2.append(f'<path d="M {c1cx+27:.1f} {c1p[1]-56:.1f} A {c1r:.1f} {c1r:.1f} 0 0 1 {c1cx+27:.1f} {c1p[1]+56:.1f}" fill="none" stroke="#cbd5e1" stroke-width="12"/>')
     s2.append(f'<text x="{c1cx-10:.1f}" y="{c1p[1]-4:.1f}" text-anchor="middle" font-size="14.5" font-weight="800" fill="#f8fafc">C1: 47 µF</text>')
@@ -1317,11 +1316,11 @@ def render_drc42_svgs_and_pngs():
     c2cx = 0.5 * (c2p[0] + c2n[0])
     s2.append(f'<rect x="{c2p[0]:.1f}" y="{c2p[1]-2.8:.1f}" width="{c2n[0]-c2p[0]:.1f}" height="5.6" fill="url(#metal-lead)" data-metal-lead="1"/>')
     s2.append(f'<ellipse cx="{c2cx:.1f}" cy="{c2p[1]:.1f}" rx="{2.5*sc2:.1f}" ry="{1.2*sc2:.1f}" fill="url(#cer-yellow)" stroke="#854d0e" stroke-width="1.6"/>')
-    s2.append(f'<text x="{c2cx:.1f}" y="{c2p[1]+4.5:.1f}" text-anchor="middle" font-size="12.5" font-weight="800" fill="#422006">C2: 104 (0.1µF)</text>')
+    s2.append(f'<text x="{c2cx:.1f}" y="{c2p[1]+4.0:.1f}" text-anchor="middle" font-size="11" font-weight="800" fill="#422006">104 (0.1µF)</text>')
     s2.append(_svg_solder_joint(*c2p, 5.5))
     s2.append(_svg_solder_joint(*c2n, 5.5))
 
-    # Show S3 left edge reference bar + active pin domes FIRST (so wires draw cleanly on top)
+    # S3 left edge + pins P1..P9
     s3_l = mxy(S3_PCB_X0, +18.47)
     s2.append(f'<rect x="{s3_l[0]:.1f}" y="{s3_l[1]:.1f}" width="{5.2*sc2:.1f}" height="{(18.47-(-2.8))*sc2:.1f}" fill="#0f172a" stroke="#334155" stroke-width="1.8"/>')
     for idx in range(9):
@@ -1332,60 +1331,67 @@ def render_drc42_svgs_and_pngs():
         s2.append(f'<circle cx="{pp[0]:.1f}" cy="{pp[1]:.1f}" r="6.8" fill="#d4af37" stroke="#78350f" stroke-width="1.3"/>')
         s2.append(f'<text x="{pp[0]+12:.1f}" y="{pp[1]+4:.1f}" font-size="12" font-weight="700" fill="#f8fafc">P{idx+1} {S3_J1_LABELS[idx]}</text>')
 
-    # Draw silicone leads BEFORE labels, with labels cleanly offset above each wire (zero wire/text collision!)
-    for p_idx, rkey, col in ((1, "R_RC", "#dc2626"), (4, "R1", "#f97316"), (5, "R2", "#16a34a"), (6, "R3", "#f97316"), (7, "R4", "#16a34a")):
-        p0 = mxy(S3_J1_X, S3_PIN1_Y - (p_idx - 1) * 2.54)
-        p1 = mxy(X_RES_R, ROW_MAP[rkey][2])
-        mx = mxy(+4.4, 0)[0] if p_idx % 2 == 0 else mxy(+6.2, 0)[0]
-        s2.append(_svg_silicone_wire([p0, (mx, p0[1]), (mx, p1[1]), p1], col, 4.6))
-        s2.append(_svg_solder_joint(*p0, 5.6))
-        s2.append(_svg_solder_joint(*p1, 5.6))
-
-    # Macro resistors & stubs in Y = -2.2 .. +29 mm (labels neatly tucked above/beside with clean white pill!)
-    for key, kind, ry, label, val, s3_pin, net_l, net_r in ROWS:
+    # Direct-to-S3 resistors visible in Y >= -2.2 (R_RC, R2, R1, R4) + staggered R_PD0!
+    for key, pnum, ry, val, s3_lbl, _, note in DIRECT_RES:
         if ry < -2.2:
             continue
-        pl = mxy(X_RES_L, ry)
-        pr = mxy(X_GND_RIGHT if net_r == "GND" else X_RES_R, ry)
-        if kind == "res":
-            s2.append(_svg_resistor_h(pl[0], pr[0], pl[1], val, label, sc2 * 0.70))
-            lx_lbl = pr[0] + 12
-            ly_lbl = pl[1] - 11 if net_r != "GND" and key in ("R_RC", "R2", "R1", "R4", "R3") else pl[1] + 4
-            s2.append(f'<text x="{lx_lbl:.1f}" y="{ly_lbl:.1f}" font-size="12" font-weight="700" fill="#0f172a">{label} ({val}) → {s3_pin}</text>')
-        else:
-            s2.append(f'<circle cx="{pl[0]:.1f}" cy="{pl[1]:.1f}" r="8.5" fill="#fef3c7" stroke="#b45309" stroke-width="2"/>')
-            s2.append(_svg_solder_joint(pl[0], pl[1], 5.8))
-            s2.append(f'<text x="{pl[0]+15:.1f}" y="{pl[1]+4:.1f}" font-size="12" font-weight="700" fill="#92400e">{label} stub-up ({val}) → {s3_pin}</text>')
+        pl = mxy(X_DIRECT_L, ry)
+        pb = mxy(-4.15, ry)
+        ps = mxy(S3_J1_X, ry)
+        s2.append(_svg_direct_resistor(pl[0], pb[0], ps[0], pl[1], val, sc2 * 0.72))
+        s2.append(f'<text x="{mxy(-0.5, 0)[0]:.1f}" y="{pl[1]-11:.1f}" font-size="11.5" font-weight="700" fill="#0f172a">{key} ({val}) → {s3_lbl}</text>')
 
-    # Callout box on right margin (completely outside cavity border!)
-    s2.append('<rect x="1062" y="96" width="272" height="245" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>')
-    s2.append('<text x="1078" y="124" font-size="13.5" font-weight="800" fill="#0f172a">MACRO BUILD NOTES</text>')
-    s2.append('<text x="1078" y="150" font-size="12" fill="#334155">1. Bend 11× resistors to 10.16 mm,</text>')
-    s2.append('<text x="1078" y="168" font-size="12" fill="#334155">   and 2× 100kΩ to 15.30 mm (GND).</text>')
-    s2.append('<text x="1078" y="194" font-size="12" fill="#334155">2. Seat bodies between 1.15 mm</text>')
-    s2.append('<text x="1078" y="212" font-size="12" fill="#334155">   stout PETG cradle ribs.</text>')
-    s2.append('<text x="1078" y="238" font-size="12" fill="#334155">3. Leave right leads stubbed 5 mm</text>')
-    s2.append('<text x="1078" y="256" font-size="12" fill="#334155">   up for 1-to-1 silicone landings.</text>')
-    s2.append('<text x="1078" y="284" font-size="12" font-weight="700" fill="#0284c7">4. Blue dashed = Ø3.25 mm Honbay</text>')
-    s2.append('<text x="1078" y="302" font-size="12" font-weight="700" fill="#0284c7">   locator peg bores (11.43 C-C).</text>')
+    # Staggered R_PD0 (100 kOhm) at y=+6.54 (P5 G5)
+    ry_pd0 = PD_RES[0][2]
+    pl0, pb0, ps0 = mxy(X_GND_RIGHT, ry_pd0), mxy(+3.75, ry_pd0), mxy(S3_J1_X, ry_pd0)
+    s2.append(_svg_direct_resistor(pl0[0], pb0[0], ps0[0], pl0[1], "100 kΩ", sc2 * 0.72))
+    s2.append(f'<text x="{pb0[0]:.1f}" y="{pl0[1]-18:.1f}" text-anchor="middle" font-size="11" font-weight="700" fill="#1d4ed8">R_PD0 (100kΩ) GND→G5</text>')
+
+    # Upright R_PU2 (10 kOhm) + SD_J1 + SD_J2 in left aux column
+    pt2, pb2 = mxy(X_AUX, AUX_MAP["R_PU2_T"][1]), mxy(X_AUX, AUX_MAP["V3V3_2"][1])
+    s2.append(f'<line x1="{pt2[0]:.1f}" y1="{pt2[1]:.1f}" x2="{pb2[0]:.1f}" y2="{pb2[1]:.1f}" stroke="url(#metal-lead)" stroke-width="5" data-metal-lead="1"/>')
+    s2.append(f'<circle cx="{pt2[0]:.1f}" cy="{0.5*(pt2[1]+pb2[1]):.1f}" r="18" fill="url(#res-blue)" stroke="#1e3a8a" stroke-width="1.8"/>')
+    s2.append(_svg_solder_joint(*pt2, 6.0))
+    s2.append(_svg_solder_joint(*pb2, 6.0))
+    s2.append(f'<text x="{pt2[0]+22:.1f}" y="{pt2[1]+4:.1f}" font-size="11.5" font-weight="700" fill="#1e3a8a">R_PU2 upright (10kΩ)</text>')
+    s2.append(f'<text x="{pb2[0]+22:.1f}" y="{pb2[1]+4:.1f}" font-size="11.5" font-weight="700" fill="#dc2626">V3V3_2 (3.3V)</text>')
+
+    for k_sd in ("SD_J1", "SD_J2"):
+        p_sd = mxy(X_AUX, AUX_MAP[k_sd][1])
+        s2.append(f'<circle cx="{p_sd[0]:.1f}" cy="{p_sd[1]:.1f}" r="8.5" fill="#fef3c7" stroke="#b45309" stroke-width="2"/>')
+        s2.append(_svg_solder_joint(*p_sd, 5.8))
+        s2.append(f'<text x="{p_sd[0]+14:.1f}" y="{p_sd[1]+4:.1f}" font-size="11.5" font-weight="700" fill="#92400e">{k_sd} (I2S0_SD)</text>')
+
+    # Callout card cleanly in right margin
+    s2.append('<rect x="1062" y="96" width="272" height="275" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>')
+    s2.append('<text x="1078" y="124" font-size="13.5" font-weight="800" fill="#0f172a">v1.1 DIRECT-LEG NOTES</text>')
+    s2.append('<text x="1078" y="150" font-size="12" fill="#334155">1. Drop each 47Ω/10Ω left leg</text>')
+    s2.append('<text x="1078" y="168" font-size="12" fill="#334155">   into Z=0 moat (X=-8.20), seat</text>')
+    s2.append('<text x="1078" y="186" font-size="12" fill="#334155">   body between cradle ribs.</text>')
+    s2.append('<text x="1078" y="212" font-size="12" fill="#334155">2. Stair-step unclipped right</text>')
+    s2.append('<text x="1078" y="230" font-size="12" fill="#334155">   leg over the Z=11.40 rest</text>')
+    s2.append('<text x="1078" y="248" font-size="12" fill="#334155">   wall straight onto S3 pin.</text>')
+    s2.append('<text x="1078" y="274" font-size="12" fill="#334155">3. Optional: slip 8 mm stripped</text>')
+    s2.append('<text x="1078" y="292" font-size="12" fill="#334155">   silicone sleeve on bare legs.</text>')
+    s2.append('<text x="1078" y="320" font-size="12" font-weight="700" fill="#0284c7">4. R_PD0/1 stagger right on</text>')
+    s2.append('<text x="1078" y="338" font-size="12" font-weight="700" fill="#0284c7">   GND bus (X=-0.20) → G5/G10.</text>')
     s2.append("</svg>")
 
-    mac_svg = ARTIFACT_DIR / "armory_4mic_hub_v1_0_discrete_macro.svg"
-    mac_png = ARTIFACT_DIR / "armory_4mic_hub_v1_0_discrete_macro.png"
+    mac_svg = ARTIFACT_DIR / "armory_4mic_hub_v1_1_discrete_macro.svg"
+    mac_png = ARTIFACT_DIR / "armory_4mic_hub_v1_1_discrete_macro.png"
     mac_svg.write_text("\n".join(s2), encoding="utf-8")
     cairosvg.svg2png(url=str(mac_svg), write_to=str(mac_png), output_width=1360)
     print(f"Saved View #2: {mac_svg.name} + .png")
 
     # =========================================================================
-    # VIEW #3: 2-Panel KiCad-Style Topside + Flipped Bottom (Z=0.45 mm Real BRep Slice!)
+    # VIEW #3: 2-Panel KiCad-Style Topside + Flipped Bottom Z=0.45 mm BRep Slice (v1.1)
     # =========================================================================
     W3, H3 = 1560, 960
     sc3 = 6.8
     p1_ox, p1_oy = 420.0, 445.0
-    p2_ox, p2_oy = 1140.0, 445.0  # Flipped left<->right (X -> -X, keeping +Y UP!)
-
+    p2_ox, p2_oy = 1140.0, 445.0
     def txy(x, y): return (p1_ox + x * sc3, p1_oy - y * sc3)
-    def fxy(x, y): return (p2_ox - x * sc3, p2_oy - y * sc3)  # Flipped horizontally!
+    def fxy(x, y): return (p2_ox - x * sc3, p2_oy - y * sc3)
 
     net_palette = {
         "GND": "#0f172a",
@@ -1399,13 +1405,12 @@ def render_drc42_svgs_and_pngs():
     s3 = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W3} {H3}" width="{W3}" height="{H3}" style="background:#ffffff;font-family:Segoe UI,Arial,sans-serif;">',
         '<rect width="100%" height="100%" fill="#ffffff"/>',
-        '<text x="34" y="36" font-size="21" font-weight="800" fill="#0f172a">Armory 4-Mic Hub (v1.0) — 2-Panel Workbench Wiring Blueprint (DRC 42)</text>',
-        '<text x="34" y="58" font-size="13" fill="#475569">Panel 1: Topside Placement &amp; Pin Map (+Y UP) · Panel 2: Flipped Bottom Z=0.45 mm Real BRep Slice (Flip Left↔Right Only, +Y Stays UP)</text>',
-        '<text x="420" y="92" text-anchor="middle" font-size="15" font-weight="700" fill="#0f172a">PANEL 1: TOPSIDE COMPONENT &amp; GPIO MAP (▲ ANTENNA / CAP BAY)</text>',
+        '<text x="34" y="36" font-size="21" font-weight="800" fill="#0f172a">Armory 4-Mic Hub (v1.1 Direct-Leg) — 2-Panel Workbench Wiring Blueprint (DRC 42)</text>',
+        '<text x="34" y="58" font-size="13" fill="#475569">Panel 1: Topside Direct-Leg Map (+Y UP) · Panel 2: Flipped Bottom Z=0.45 mm Real BRep Slice (Flip Left↔Right Only, +Y Stays UP)</text>',
+        '<text x="420" y="92" text-anchor="middle" font-size="15" font-weight="700" fill="#0f172a">PANEL 1: TOPSIDE DIRECT-LEG &amp; GPIO MAP (▲ ANTENNA / CAP BAY)</text>',
         '<text x="1140" y="92" text-anchor="middle" font-size="15" font-weight="700" fill="#0f172a">PANEL 2: FLIPPED UNDERSIDE Z=0 BARE 24 AWG TRACES (BRep Slice)</text>',
     ]
 
-    # Panel 1: Clean architectural outline + labeled blocks
     op1 = txy(X_MIN, Y_MAX)
     s3.append(f'<rect x="{op1[0]:.1f}" y="{op1[1]:.1f}" width="{(X_MAX-X_MIN)*sc3:.1f}" height="{(Y_MAX-Y_MIN)*sc3:.1f}" rx="{CORNER_R*sc3:.1f}" fill="#f8fafc" stroke="#0f172a" stroke-width="2"/>')
     for j in JACK_SPECS:
@@ -1414,74 +1419,69 @@ def render_drc42_svgs_and_pngs():
         jc = txy(JACK_CTR_X, j["y"])
         s3.append(f'<text x="{jc[0]:.1f}" y="{jc[1]-4:.1f}" text-anchor="middle" font-size="13" font-weight="800" fill="#0f172a">{j["id"]} · {j["station"]}</text>')
         s3.append(f'<text x="{jc[0]:.1f}" y="{jc[1]+13:.1f}" text-anchor="middle" font-size="11" fill="#475569">{j["i2s"]} (L/R={j["lr_mode"]})</text>')
-    # S3 block + active pins labeled cleanly
+
     sp1 = txy(S3_PCB_X0, S3_PCB_Y1)
     s3.append(f'<rect x="{sp1[0]:.1f}" y="{sp1[1]:.1f}" width="{28.0*sc3:.1f}" height="{56.87*sc3:.1f}" fill="#dbeafe" stroke="#1d4ed8" stroke-width="1.8"/>')
-    sc_txt = txy(S3_CTR_X + 3.0, +4.0)
+    sc_txt = txy(S3_CTR_X + 5.5, -3.5)
     s3.append(f'<text x="{sc_txt[0]:.1f}" y="{sc_txt[1]:.1f}" text-anchor="middle" font-size="14" font-weight="800" fill="#1e3a8a">ESP32-S3-N16R8</text>')
     s3.append(f'<text x="{sc_txt[0]:.1f}" y="{sc_txt[1]+18:.1f}" text-anchor="middle" font-size="12" fill="#1e40af">Right-Side Up</text>')
     s3.append(f'<text x="{sc_txt[0]:.1f}" y="{sc_txt[1]+34:.1f}" text-anchor="middle" font-size="12" fill="#1e40af">USB (L) · COM (R)</text>')
-    active_j1 = {1: "P1 3V3", 4: "P4 G4", 5: "P5 G5", 6: "P6 G6", 7: "P7 G7", 8: "P8 G15", 9: "P9 G16", 10: "P10 G17", 11: "P11 G18", 12: "P12 G8", 15: "P15 G9", 22: "P22 GND"}
-    for pnum, plbl in active_j1.items():
-        pt = txy(S3_J1_X, S3_PIN1_Y - (pnum - 1) * 2.54)
-        s3.append(f'<circle cx="{pt[0]:.1f}" cy="{pt[1]:.1f}" r="3.8" fill="#1d4ed8"/>')
-        s3.append(f'<text x="{pt[0]+8:.1f}" y="{pt[1]+4:.1f}" font-size="11.5" font-weight="700" fill="#0f172a">{plbl}</text>')
-    # Middle discretes schematic callouts (wide clean badges — zero overflow!)
-    for key, kind, ry, label, val, s3_pin, net_l, net_r in ROWS:
-        pl, pr = txy(X_RES_L, ry), txy(X_GND_RIGHT if net_r == "GND" else X_RES_R, ry)
-        if kind == "res":
-            bw_box = max(76.0, pr[0] - pl[0] + 6.0)
-            bx_box = pl[0] - 3.0
-            s3.append(f'<rect x="{bx_box:.1f}" y="{pl[1]-7:.1f}" width="{bw_box:.1f}" height="14" rx="3" fill="#bfdbfe" stroke="#1d4ed8" stroke-width="1"/>')
-            s3.append(f'<text x="{bx_box + 0.5*bw_box:.1f}" y="{pl[1]+3.5:.1f}" text-anchor="middle" font-size="9.5" font-weight="700" fill="#0f172a">{label} ({val})</text>')
-        else:
-            s3.append(f'<circle cx="{pl[0]:.1f}" cy="{pl[1]:.1f}" r="4.5" fill="#fde68a" stroke="#b45309" stroke-width="1.2"/>')
-            s3.append(f'<text x="{pl[0]+10:.1f}" y="{pl[1]+4:.1f}" font-size="10.5" font-weight="700" fill="#92400e">{label}</text>')
 
-    # Panel 2: Real ground-truth BRep Z=0.45 mm slice overlaid with color-coded bare 24 AWG traces!
+    # Direct resistor horizontal bars + S3 labels
+    for key, pnum, ry, val, s3_lbl, _, _ in DIRECT_RES:
+        pl, ps = txy(X_DIRECT_L, ry), txy(S3_J1_X, ry)
+        s3.append(f'<line x1="{pl[0]:.1f}" y1="{pl[1]:.1f}" x2="{ps[0]:.1f}" y2="{ps[1]:.1f}" stroke="#475569" stroke-width="2.2"/>')
+        s3.append(f'<rect x="{pl[0]+4:.1f}" y="{pl[1]-7:.1f}" width="64" height="14" rx="3" fill="#bfdbfe" stroke="#1d4ed8" stroke-width="1"/>')
+        s3.append(f'<text x="{pl[0]+36:.1f}" y="{pl[1]+3.5:.1f}" text-anchor="middle" font-size="9.5" font-weight="700" fill="#0f172a">{key} {val}</text>')
+        s3.append(f'<circle cx="{ps[0]:.1f}" cy="{ps[1]:.1f}" r="3.8" fill="#1d4ed8"/>')
+        s3.append(f'<text x="{ps[0]+7:.1f}" y="{ps[1]+4:.1f}" font-size="11" font-weight="700" fill="#0f172a">{s3_lbl}</text>')
+    for key, pnum, ry, val, s3_lbl, _ in PD_RES:
+        pl, ps = txy(X_GND_RIGHT, ry), txy(S3_J1_X, ry)
+        s3.append(f'<line x1="{pl[0]:.1f}" y1="{pl[1]:.1f}" x2="{ps[0]:.1f}" y2="{ps[1]:.1f}" stroke="#0284c7" stroke-width="2.2"/>')
+        s3.append(f'<circle cx="{ps[0]:.1f}" cy="{ps[1]:.1f}" r="3.8" fill="#0284c7"/>')
+        s3.append(f'<text x="{ps[0]+7:.1f}" y="{ps[1]+4:.1f}" font-size="11" font-weight="700" fill="#0369a1">{s3_lbl} ({key})</text>')
+    p22_1 = txy(S3_J1_X, s3_j1_y(22))
+    s3.append(f'<circle cx="{p22_1[0]:.1f}" cy="{p22_1[1]:.1f}" r="3.8" fill="#0f172a"/>')
+    s3.append(f'<text x="{p22_1[0]+7:.1f}" y="{p22_1[1]+4:.1f}" font-size="11" font-weight="700" fill="#0f172a">P22 GND</text>')
+
+    # Aux stubs in Panel 1
+    for key, ry, net, kind, _ in AUX_PINS:
+        ap = txy(X_AUX, ry)
+        s3.append(f'<circle cx="{ap[0]:.1f}" cy="{ap[1]:.1f}" r="4.0" fill="#fde68a" stroke="#b45309" stroke-width="1.2"/>')
+        s3.append(f'<text x="{ap[0]+7:.1f}" y="{ap[1]+3.5:.1f}" font-size="9.5" font-weight="700" fill="#92400e">{key}</text>')
+
+    # Panel 2: Real BRep Z=0.45 mm slice + color-coded traces
     for (x0, y0), (x1, y1) in z0_segs:
         a, b = fxy(x0, y0), fxy(x1, y1)
         s3.append(f'<line x1="{a[0]:.1f}" y1="{a[1]:.1f}" x2="{b[0]:.1f}" y2="{b[1]:.1f}" stroke="#94a3b8" stroke-width="1.0"/>')
-
-    # Highlight the 4 open RJ45 underside solder windows
     for idx, w in enumerate(windows):
-        # Flipped X: x1 maps to smaller SVG X!
         p_tl = fxy(w["x1"], w["y1"])
-        ww = (w["x1"] - w["x0"]) * sc3
-        wh = (w["y1"] - w["y0"]) * sc3
-        s3.append(f'<rect x="{p_tl[0]:.1f}" y="{p_tl[1]:.1f}" width="{ww:.1f}" height="{wh:.1f}" fill="#fef9c3" fill-opacity="0.55" stroke="#ca8a04" stroke-width="1.4" stroke-dasharray="4 2"/>')
+        s3.append(f'<rect x="{p_tl[0]:.1f}" y="{p_tl[1]:.1f}" width="{(w["x1"]-w["x0"])*sc3:.1f}" height="{(w["y1"]-w["y0"])*sc3:.1f}" fill="#fef9c3" fill-opacity="0.55" stroke="#ca8a04" stroke-width="1.4" stroke-dasharray="4 2"/>')
         lbl_p = fxy(WIN_X0 - 2.0, JACK_SPECS[idx]["y"])
         s3.append(f'<text x="{lbl_p[0]+8:.1f}" y="{lbl_p[1]+4:.1f}" font-size="12" font-weight="800" fill="#854d0e">{JACK_SPECS[idx]["id"]}</text>')
-
-    # Overlay color-coded Z=0 traces from exact OpenCASCADE Wires
     for net, pts in traces.items():
         col = net_palette.get(net, "#334155")
         d = "M " + " L ".join(f"{fxy(x,y)[0]:.1f},{fxy(x,y)[1]:.1f}" for x, y in pts)
         s3.append(f'<path d="{d}" fill="none" stroke="{col}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>')
-
-    # Pin dots in Panel 2
     for pname, (px, py), pnet, pdia in all_pins:
         if pnet.startswith("__PEG"):
             continue
         fp = fxy(px, py)
         s3.append(f'<circle cx="{fp[0]:.1f}" cy="{fp[1]:.1f}" r="2.8" fill="#ffffff" stroke="{net_palette.get(pnet, "#334155")}" stroke-width="1.4"/>')
-
-    # Solid-floor callout over flipped S3 side (+X in Base -> LEFT side of Panel 2!)
     s3_f = fxy(S3_CTR_X, 0.0)
     s3.append(f'<text x="{s3_f[0]:.1f}" y="{s3_f[1]-8:.1f}" text-anchor="middle" font-size="13" font-weight="800" fill="#475569">100% SOLID FLOOR</text>')
     s3.append(f'<text x="{s3_f[0]:.1f}" y="{s3_f[1]+10:.1f}" text-anchor="middle" font-size="12" fill="#64748b">(S3 Headers Enclosed)</text>')
     s3.append(f'<text x="{s3_f[0]:.1f}" y="{s3_f[1]+28:.1f}" text-anchor="middle" font-size="12" fill="#64748b">Zero Bottom Pins</text>')
 
-    # Bottom Reference Banner
     s3.append('<rect x="34" y="810" width="1492" height="126" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>')
-    s3.append('<text x="54" y="836" font-size="13.5" font-weight="800" fill="#0f172a">T568B DROP PINOUT (All 4 Jacks) &amp; SEALING NOTES</text>')
-    s3.append('<text x="54" y="860" font-size="12.5" fill="#0f172a">Pin 1 (Org/W) = SCK · Pin 3 (Grn/W) = WS · Pin 5 (Blu/W) = SD (inline 47Ω at mic) · Pin 7 (Brn/W) = 3.3V · Pin 8 (Brn) = L/R (J1/J3→GND, J2/J4→10kΩ→3.3V) · Pins 2+4+6 = GND</text>')
-    s3.append('<text x="54" y="884" font-size="12.5" fill="#0f172a">Z=0 Bus Wire: Jameco 24 AWG bare solid tinned copper (0.51 mm). Solder RJ45 windows quickly (&lt;1 s, 330 °C), verify zero bridges w/ multimeter, seal Z=0 underside with Kapton/vinyl tape.</text>')
-    s3.append('<text x="54" y="908" font-size="12.5" font-weight="700" fill="#dc2626">VERIFY BEFORE SOLDERING: Run 5-sec continuity beep on one Honbay jack with a crimped T568B patch cord confirming Pin 1 = -Y inner row, Pin 8 = +Y outer row.</text>')
+    s3.append('<text x="54" y="836" font-size="13.5" font-weight="800" fill="#0f172a">T568B DROP PINOUT (All 4 Jacks) &amp; REV v1.1 GPIO MAP</text>')
+    s3.append('<text x="54" y="860" font-size="12.5" fill="#0f172a">J1 (Smith): WS=G4, SCK=G6, SD=G5 (I2S0 L) · J2 (Rack): WS=G15, SCK=G17, SD=G5 (I2S0 R) · J3 (Legs): WS=G8, SCK=G9, SD=G10 (I2S1 L) · J4 (Fly): WS=G11, SCK=G13, SD=G10 (I2S1 R)</text>')
+    s3.append('<text x="54" y="884" font-size="12.5" fill="#0f172a">Z=0 Bus Wire: Jameco 24 AWG bare solid tinned copper (0.51 mm). Solder RJ45 windows quickly (&lt;1 s, 330 °C), verify zero shorts, seal underside with Kapton/vinyl tape.</text>')
+    s3.append('<text x="54" y="908" font-size="12.5" font-weight="700" fill="#dc2626">VERIFY BEFORE SOLDERING: Run 5-sec continuity beep on one Honbay jack confirming Pin 1 = -Y inner row, Pin 8 = +Y outer row.</text>')
     s3.append("</svg>")
 
-    bp_svg = ARTIFACT_DIR / "armory_4mic_hub_v1_0_wiring_blueprint.svg"
-    bp_png = ARTIFACT_DIR / "armory_4mic_hub_v1_0_wiring_blueprint.png"
+    bp_svg = ARTIFACT_DIR / "armory_4mic_hub_v1_1_wiring_blueprint.svg"
+    bp_png = ARTIFACT_DIR / "armory_4mic_hub_v1_1_wiring_blueprint.png"
     bp_svg.write_text("\n".join(s3), encoding="utf-8")
     cairosvg.svg2png(url=str(bp_svg), write_to=str(bp_png), output_width=1560)
     print(f"Saved View #3: {bp_svg.name} + .png")
