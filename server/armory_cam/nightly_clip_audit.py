@@ -44,12 +44,14 @@ if str(_THIS_DIR) not in sys.path:
 try:
     from . import backfill_manager as bm  # noqa: E402
     from . import bar_tracker as bt  # noqa: E402
+    from . import clip_analytics as ca  # noqa: E402
     from . import lift_detector as ld  # noqa: E402
     from . import lift_linker as ll  # noqa: E402
     from . import pose_calibration as pc  # noqa: E402
 except ImportError:
     import backfill_manager as bm  # noqa: E402
     import bar_tracker as bt  # noqa: E402
+    import clip_analytics as ca  # noqa: E402
     import lift_detector as ld  # noqa: E402
     import lift_linker as ll  # noqa: E402
     import pose_calibration as pc  # noqa: E402
@@ -1955,6 +1957,16 @@ def run_clip_audit(
 
     (audits_dir / f"{target_date}_clip_audit.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     (audits_dir / f"{target_date}_clip_audit.md").write_text(md_text, encoding="utf-8")
+    try:
+        ca.backfill_clips_directory(
+            clips_root=root / "clips",
+            drive_backup_dir=backup_dir / "Clips",
+            force=False,
+            day_filter=target_date,
+            progress_every=0,
+        )
+    except Exception:
+        pass
     return report
 
 

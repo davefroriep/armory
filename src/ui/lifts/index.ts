@@ -8,6 +8,7 @@ const SUB: Record<string, () => Promise<Build>> = {
   '': () => import('./train').then((m) => (h, _a, q) => m.trainScreen(h, q)),
   history: () => import('./history').then((m) => (h) => m.historyScreen(h)),
   progress: () => import('./progress').then((m) => (h) => m.progressScreen(h)),
+  compare: () => import('./compare').then((m) => (h, a, q) => m.compareScreen(h, a, q)),
   exercises: () => import('./exercises').then((m) => (h) => m.exercisesScreen(h)),
   session: () => import('./session').then((m) => (h, a) => m.sessionScreen(h, a)),
   summary: () => import('./summary').then((m) => (h, a) => m.summaryScreen(h, a)),

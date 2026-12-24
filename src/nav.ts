@@ -30,6 +30,7 @@ export function parentHash(path: string): string | null {
     if (sub === 'session') return arg ? `#/strength/workout/${arg}` : '#/';
     if (sub === 'summary' || sub === 'workout') return '#/strength/history';
     if (sub === 'exercise') return '#/strength/exercises';
+    if (sub === 'compare') return arg === 'exercise' && parts[3] ? `#/strength/exercise/${parts[3]}` : '#/strength/progress';
     return '#/strength';
   }
   return '#/';

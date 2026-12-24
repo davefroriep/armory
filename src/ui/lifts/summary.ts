@@ -46,6 +46,7 @@ export function summaryScreen(root: HTMLElement, args: string[]): () => void {
       <section class="rpe" id="rpe">${RPE_STEPS.map((r) => `<button data-rpe="${r.value}" class="rpe-${r.value}${s.rpe === r.value ? ' on' : ''}">${r.label}</button>`).join('')}</section>
       <div class="sum-foot">
         <div class="sum-sec-row">
+          <a class="btn" href="#/strength/compare/session/${esc(s.id)}">⇄ Compare</a>
           ${sessionHasShareableClips(s) ? '<button class="btn" id="shareHighlights">Highlights</button><button class="btn" id="sharePeek">Rep peek</button>' : ''}
           <button class="btn" id="share">Lift card</button>
           ${s.routineId && lifts.routines.has(s.routineId) ? '' : '<button class="btn" id="asday">Save as a day</button>'}

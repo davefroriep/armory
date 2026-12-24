@@ -1,5 +1,17 @@
 [
   {
+    "tag": "v0.251",
+    "date": "2026-12-24",
+    "title": "Strength Compare (By Lift & Full Workout), Rep-Speed Analytics & Lifting Vault Sync",
+    "changes": [
+      "Added a dedicated Compare view in Strength Analytics (reachable from Progress, any Exercise page, finished Workouts, and post-workout Summary) supporting both Single-Lift comparisons (vs Previous, Best/PR, or any date) and Full-Workout comparisons.",
+      "New per-clip rep analytics (.analytics.json sidecars saved post-Blue on OptiPlex & Drive and synced to your phone) track active concentric drive speed, lowering time, inter-rep reset pause, first-to-last rep slowdown %, unilateral left/right splits, and exact clip-timestamped inter-set rest.",
+      "Upgraded side-by-side Video Compare with 1-tap REP SYNC pills (R1..Last) that jump and lock both clips to the exact start of any rep—works on phone and casts straight to the 32\" Wallboard TV.",
+      "Connected promoted Lifting Vault clips from OptiPlex into Armory Fit so approved historical lifts automatically attach to matching workout sets or Vault dates with video and rep speed.",
+      "Rep Peek share preparation now reads saved clip analytics sidecars directly for instant rep window suggestions without re-decoding video."
+    ]
+  },
+  {
     "tag": "v0.250",
     "date": "2026-12-24",
     "title": "Rock-solid Pause sheet, 1-tap block restart & GPS re-anchor",

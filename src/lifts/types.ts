@@ -185,6 +185,51 @@ export interface Routine {
   order: number;
 }
 
+export interface ClipRepAnalytics {
+  n: number;
+  startSec: number;
+  turnSec: number;
+  endSec: number;
+  durSec: number;
+  upSec: number;
+  downSec: number;
+  pauseSec: number;
+}
+
+export interface ClipUnilateralSide {
+  reps: number;
+  avgUpSec: number | null;
+  avgCycleSec: number | null;
+  slowdownPct: number | null;
+}
+
+export interface ClipUnilateralAnalytics {
+  splitIndex: number;
+  sideA: ClipUnilateralSide;
+  sideB: ClipUnilateralSide;
+}
+
+export interface ClipAnalytics {
+  v: number;
+  method: string;
+  mode: 'reps' | 'hold' | 'none';
+  detectedReps: number;
+  confidence?: number | null;
+  firstRepStartSec?: number | null;
+  lastRepEndSec?: number | null;
+  workDurSec?: number | null;
+  avgCycleSec?: number | null;
+  avgUpSec?: number | null;
+  avgDownSec?: number | null;
+  avgPauseSec?: number | null;
+  fastestUpSec?: number | null;
+  lastUpSec?: number | null;
+  slowdownPct?: number | null;
+  unilateral?: ClipUnilateralAnalytics | null;
+  reps: ClipRepAnalytics[];
+  analyzedAtMs: number;
+}
+
 export interface VideoMeta {
   id: string;
   sessionId: string;
@@ -223,6 +268,10 @@ export interface VideoMeta {
   hasAudio?: boolean;
   /** True for Guest / Buddy clips stored outside set.vids tracking. */
   guest?: boolean;
+  /** Optional promoted Lifting Vault identifier for idempotent re-sync. */
+  legacyClipId?: string;
+  /** Compact per-rep kinematics synced from OptiPlex `<clip>.analytics.json` sidecar. */
+  analytics?: ClipAnalytics;
 }
 
 export const uid = (): string => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;

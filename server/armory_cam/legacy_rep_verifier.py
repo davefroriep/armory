@@ -768,6 +768,38 @@ def promote_approved_to_armory_clips(
 
         ltp.update_manifest_atomic(_mut_man, legacy_root)
 
+    # Refresh per-clip `.analytics.json` sidecars for any newly promoted Vault clips
+    analytics_generated = 0
+    if promoted_new or updated_existing:
+        try:
+            try:
+                from . import clip_analytics as _ca
+            except ImportError:
+                import clip_analytics as _ca  # type: ignore
+            profs = _ca._load_profiles_map()
+            for r in existing_rows:
+                if not r.get("legacyArchive"):
+                    continue
+                lu = str(r.get("lanUrl") or "")
+                if not lu.startswith("/clips/"):
+                    continue
+                mp4_p = clips_root / lu[len("/clips/"):]
+                if not mp4_p.is_file() or _ca.load_clip_analytics(mp4_p, verify_fresh=True) is not None:
+                    continue
+                ex_id_v = str(r.get("exId") or "")
+                doc_an = _ca.analyze_clip_file(
+                    mp4_p,
+                    ex_id=ex_id_v,
+                    camera=str(r.get("camera") or "Phone Cam"),
+                    logged_reps=r.get("loggedReps"),
+                    cal_profile=_ca._lookup_cal_profile(profs, ex_id_v, ex_id_v, str(r.get("camera") or "Phone Cam")),
+                )
+                if doc_an:
+                    _ca.save_clip_analytics(mp4_p, doc_an, drive_backup_dir=drive_clips_root if drive_avail else None)
+                    analytics_generated += 1
+        except Exception:
+            pass
+
     meta_bk = backup_legacy_meta_to_drive(legacy_root, drive_meta_root)
     return {
         "ok": True,
@@ -775,6 +807,7 @@ def promote_approved_to_armory_clips(
         "promoted_new": promoted_new,
         "updated_existing": updated_existing,
         "drive_clips_mirrored": drive_mirrored,
+        "analytics_generated": analytics_generated,
         "missing_video": missing_video,
         "meta_backup": meta_bk,
     }

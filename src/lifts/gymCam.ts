@@ -1,6 +1,7 @@
 import { Emitter } from '../emitter';
 import { getNativeNetworkInfo, isNative, nativeHttpJson, type NativeNetworkInfo } from '../native/service';
 import { getSettings, updateSettings } from '../store/settings';
+import { planAnalyticsAndLegacySync, type ClipAnalyticsSyncPayload } from './analyticsSync';
 import { DEFAULT_FALLBACK_CAM, camsForExercise, normalizeCamList, resolveTrackPolicy } from './logic';
 import { KG_PER_LB } from './settings';
 import { lifts } from './store';
@@ -402,6 +403,8 @@ class GymCamController {
   lastOkMs = 0;
   private driveSyncInFlight = false;
   private pendingAttachInFlight = false;
+  private analyticsSyncInFlight = false;
+  private lastAnalyticsSyncMs = 0;
   private lastSyncMs = 0;
 
   readonly changed = new Emitter<void>();
@@ -631,6 +634,7 @@ class GymCamController {
         this.lastSyncMs = Date.now();
         void this.syncDriveLinks();
         void this.syncPendingAttachments();
+        void this.syncClipAnalytics();
       }
       return {
         online: true,
@@ -1092,6 +1096,74 @@ class GymCamController {
     }
   }
 
+  /** Pull `<clip>.analytics.json` per-rep kinematics + promoted Lifting Vault clips from OptiPlex into Phone IndexedDB. */
+  async syncClipAnalytics(opts?: {
+    fileNames?: string[];
+    includeLegacyPromoted?: boolean;
+    force?: boolean;
+  }): Promise<{ updated: number; addedVault: number }> {
+    const force = !!opts?.force;
+    const fileNames = opts?.fileNames?.filter((n) => !!n && n.trim().length > 0);
+    if ((!this.online && !force) || this.analyticsSyncInFlight || typeof fetch === 'undefined') {
+      return { updated: 0, addedVault: 0 };
+    }
+    const now = Date.now();
+    if (!force && !fileNames?.length && now - this.lastAnalyticsSyncMs < 45_000) {
+      return { updated: 0, addedVault: 0 };
+    }
+    this.analyticsSyncInFlight = true;
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 10_000) : null;
+    try {
+      const includeLegacy = opts?.includeLegacyPromoted ?? (!fileNames || fileNames.length === 0);
+      const res = await fetch(`${this.baseUrl()}/api/clips/analytics/sync`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...(fileNames?.length ? { fileNames } : {}),
+          includeLegacyPromoted: includeLegacy,
+        }),
+        ...(ctrl ? { signal: ctrl.signal } : {}),
+        cache: 'no-store',
+      });
+      if (!res.ok) return { updated: 0, addedVault: 0 };
+      const payload = (await res.json()) as ClipAnalyticsSyncPayload;
+      if (!payload || payload.ok === false) return { updated: 0, addedVault: 0 };
+
+      await lifts.ready;
+      const plan = planAnalyticsAndLegacySync({
+        payload,
+        sessions: lifts.sessions,
+        videos: lifts.videos,
+        resolveLanUrl: (rel) => this.resolveLanUrl(rel) ?? rel,
+      });
+
+      for (const s of plan.changedSessions) {
+        lifts.saveSession(s, true);
+      }
+      for (const vm of plan.addedVideos) {
+        await lifts.addVideo(vm);
+      }
+      for (const vm of plan.updatedVideos) {
+        await lifts.saveVideoMeta(vm);
+      }
+
+      this.lastAnalyticsSyncMs = Date.now();
+      if (plan.updatedVideos.length || plan.addedVideos.length || plan.changedSessions.length) {
+        this.changed.emit();
+      }
+      return {
+        updated: plan.updatedVideos.length,
+        addedVault: plan.addedVideos.length,
+      };
+    } catch {
+      return { updated: 0, addedVault: 0 };
+    } finally {
+      if (timer) clearTimeout(timer);
+      this.analyticsSyncInFlight = false;
+    }
+  }
+
   armGuest(s: LiftSession, camera?: string): void {
     const cam = camera?.trim();
     this.guestArmed = {
@@ -1392,6 +1464,12 @@ class GymCamController {
     }
     if (saved.length > 0) {
       this.clipSaved.emit({ sessionId: s.id, exUid: se.uid, setId: set.id, clips: saved });
+      const fns = saved.map((c) => c.fileName || '').filter(Boolean);
+      if (fns.length) {
+        setTimeout(() => {
+          void this.syncClipAnalytics({ fileNames: fns, includeLegacyPromoted: false, force: true });
+        }, 9_000);
+      }
     }
     return saved;
   }
@@ -1905,10 +1983,18 @@ class GymCamController {
     endSec: number,
   ): Promise<VideoMeta | null> {
     const others = siblings.filter((sib) => sib.id !== primary.id && sib.source === 'gymcam');
-    const [trimmedPrimary] = await Promise.all([
+    const [trimmedPrimary, ...trimmedOthers] = await Promise.all([
       this.trimClip(primary, startSec, endSec),
       ...others.map((sib) => this.trimClip(sib, startSec, endSec)),
     ]);
+    const trimmedNames = [trimmedPrimary, ...trimmedOthers]
+      .map((c) => c?.fileName || '')
+      .filter(Boolean);
+    if (trimmedNames.length) {
+      setTimeout(() => {
+        void this.syncClipAnalytics({ fileNames: trimmedNames, includeLegacyPromoted: false, force: true });
+      }, 7_000);
+    }
     return trimmedPrimary;
   }
 

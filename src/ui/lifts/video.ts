@@ -2690,7 +2690,7 @@ export function castCompareToWallboard(
 export async function openCompareVideoSheet(
   leftInit: VideoMeta,
   rightInit: VideoMeta,
-  ctx?: { exName?: string; leftSubtitle?: string; rightBadge?: string },
+  ctx?: { exName?: string; leftSubtitle?: string; rightBadge?: string; initialRepIdx?: number },
 ): Promise<void> {
   const ex = lifts.exOrStub(leftInit.exId);
   const exName = ctx?.exName || ex.name;
@@ -2726,6 +2726,10 @@ export async function openCompareVideoSheet(
   let hasAnchor = false;
   let anchorA = Math.max(0, leftInit.trimStartSec ?? 0);
   let anchorB = Math.max(0, rightInit.trimStartSec ?? 0);
+  let activeRepKey: string | null = null;
+  let pendingInitRep: number | null = ctx?.initialRepIdx != null && Number.isFinite(ctx.initialRepIdx) ? Math.max(0, Math.round(ctx.initialRepIdx)) : null;
+  let metaLoadedA = false;
+  let metaLoadedB = false;
   let refLineOn = false;
   let refLinePct = 55;
   let tvLive = false;
@@ -2809,6 +2813,7 @@ export async function openCompareVideoSheet(
          <div class="cmp-scrub"><input class="cmp-range" id="cmpRangeB" type="range" min="0" max="10" step="0.01" value="0" aria-label="Right clip frame scrub"></div>
        </div>
      </div>
+     <div class="cmp-rep-jump" id="cmpRepRow" hidden></div>
      <div class="cmp-focus-bar">
        <button class="cmp-fbtn on" type="button" id="cmpFocusL" data-cfocus="left">Left</button>
        <button class="cmp-fbtn" type="button" id="cmpFocusR" data-cfocus="right">Right</button>
@@ -2865,6 +2870,62 @@ export async function openCompareVideoSheet(
   const resetBtn = sh.body.querySelector<HTMLButtonElement>('#cmpResetBtn')!;
   const refA = sh.body.querySelector<HTMLElement>('#cmpRefA')!;
   const refB = sh.body.querySelector<HTMLElement>('#cmpRefB')!;
+  const repRowEl = sh.body.querySelector<HTMLElement>('#cmpRepRow')!;
+
+  const latestMeta = (vm: VideoMeta): VideoMeta => lifts.videos.get(vm.id) ?? vm;
+  const repsOf = (vm: VideoMeta) => latestMeta(vm).analytics?.reps ?? [];
+
+  const renderRepJumpBar = (): void => {
+    const rA = repsOf(leftInit);
+    const rB = repsOf(rightMeta);
+    const maxN = Math.max(rA.length, rB.length);
+    if (maxN < 1) {
+      repRowEl.hidden = true;
+      repRowEl.innerHTML = '';
+      return;
+    }
+    const pills: string[] = [];
+    for (let i = 0; i < maxN; i++) {
+      const k = String(i);
+      const isLast = i === maxN - 1 && maxN >= 2 && rA.length === rB.length;
+      pills.push(`<button class="cmp-rp${activeRepKey === k ? ' on' : ''}" type="button" data-crep="${k}">R${i + 1}${isLast ? ' ★' : ''}</button>`);
+    }
+    if (rA.length >= 2 && rB.length >= 2 && rA.length !== rB.length) {
+      pills.push(`<button class="cmp-rp${activeRepKey === 'last' ? ' on' : ''}" type="button" data-crep="last">Last ↔ Last</button>`);
+    }
+    repRowEl.innerHTML = `<span class="cmp-rp-lbl">REP SYNC</span><div class="cmp-rp-list">${pills.join('')}</div>`;
+    repRowEl.hidden = false;
+  };
+
+  const jumpToRepSync = (key: string, pushTv = true): void => {
+    const rA = repsOf(leftInit);
+    const rB = repsOf(rightMeta);
+    if (!rA.length && !rB.length) return;
+    pauseAll();
+    const isLast = key === 'last';
+    const idx = isLast ? -1 : Math.max(0, Number(key) || 0);
+    const repA = isLast ? rA[rA.length - 1] : rA[Math.min(idx, Math.max(0, rA.length - 1))];
+    const repB = isLast ? rB[rB.length - 1] : rB[Math.min(idx, Math.max(0, rB.length - 1))];
+    const dA = durOf(vidA, leftInit.durationSec);
+    const dB = durOf(vidB, rightMeta.durationSec);
+    const targetA = repA ? clamp(Math.max(0, repA.startSec - 0.12), 0, Math.max(0, dA > 0 ? dA - 0.04 : repA.startSec)) : t0A();
+    const targetB = repB ? clamp(Math.max(0, repB.startSec - 0.12), 0, Math.max(0, dB > 0 ? dB - 0.04 : repB.startSec)) : t0B();
+    if (dA > 0) vidA.currentTime = roundMs(targetA);
+    if (dB > 0) vidB.currentTime = roundMs(targetB);
+    anchorA = roundMs(targetA);
+    anchorB = roundMs(targetB);
+    hasAnchor = true;
+    focus = 'both';
+    activeRepKey = key;
+    renderRepJumpBar();
+    syncUi();
+    if (repA && repB) {
+      const diff = repA.upSec - repB.upSec;
+      const lbl = isLast ? `R${repA.n} vs R${repB.n}` : `Rep ${idx + 1}`;
+      statusEl.textContent = `${lbl} locked · L ${repA.upSec.toFixed(2)}s vs R ${repB.upSec.toFixed(2)}s (${diff > 0 ? '+' : ''}${diff.toFixed(2)}s)`;
+    }
+    if (pushTv && tvLive) pushTvState(true);
+  };
 
   const t0A = (): number => Math.max(0, leftInit.trimStartSec ?? 0);
   const t1A = (): number => leftInit.trimEndSec ?? (Number.isFinite(vidA.duration) ? vidA.duration : (leftInit.durationSec ?? 0));
@@ -3035,22 +3096,46 @@ export async function openCompareVideoSheet(
   vidB.addEventListener('timeupdate', syncTimeAndRange);
   vidA.addEventListener('loadedmetadata', () => {
     vidA.pause();
+    metaLoadedA = true;
     const dA = durOf(vidA, leftInit.durationSec);
     if (dA > 0) rangeA.max = String(roundMs(dA));
     const initA = clamp(t0A(), 0, Math.max(0, dA - 0.04));
     if (dA > 0) vidA.currentTime = initA;
     if (!hasAnchor) anchorA = roundMs(initA);
+    if (pendingInitRep != null && metaLoadedB) {
+      const k = String(pendingInitRep);
+      pendingInitRep = null;
+      jumpToRepSync(k, false);
+      return;
+    }
     syncUi();
   });
   vidB.addEventListener('loadedmetadata', () => {
     vidB.pause();
+    metaLoadedB = true;
     const dB = durOf(vidB, rightMeta.durationSec);
     if (dB > 0) rangeB.max = String(roundMs(dB));
     const initB = clamp(t0B(), 0, Math.max(0, dB - 0.04));
     if (dB > 0) vidB.currentTime = initB;
     if (!hasAnchor) anchorB = roundMs(initB);
+    if (pendingInitRep != null && metaLoadedA) {
+      const k = String(pendingInitRep);
+      pendingInitRep = null;
+      jumpToRepSync(k, false);
+      return;
+    }
     syncUi();
   });
+
+  renderRepJumpBar();
+  if (gymCam.online && (!repsOf(leftInit).length || !repsOf(rightMeta).length)) {
+    const needNames = [leftInit.fileName || '', rightMeta.fileName || ''].filter(Boolean);
+    if (needNames.length) {
+      void gymCam.syncClipAnalytics({ fileNames: needNames, includeLegacyPromoted: false, force: true }).then(() => {
+        if (!closed) renderRepJumpBar();
+      });
+    }
+  }
 
   const loadBoth = async (reloadA = true): Promise<void> => {
     const [urlA, urlB] = await Promise.all([
@@ -3155,6 +3240,8 @@ export async function openCompareVideoSheet(
     pauseAll();
     rightMeta = found;
     hasAnchor = false;
+    activeRepKey = null;
+    metaLoadedB = false;
     focus = 'right';
     anchorB = t0B();
     tvStartedAtMs = Date.now();
@@ -3163,6 +3250,7 @@ export async function openCompareVideoSheet(
     const lblS = sh.body.querySelector('#cmpLblBS');
     if (lblT) lblT.textContent = info.title;
     if (lblS) lblS.textContent = info.sub;
+    renderRepJumpBar();
     void loadBoth(false);
     if (tvLive) pushTvState(true);
   });
@@ -3174,6 +3262,11 @@ export async function openCompareVideoSheet(
       return;
     }
     if (el.closest('.cmp-scrub')) return;
+    const crep = el.closest<HTMLElement>('[data-crep]')?.dataset.crep;
+    if (crep != null) {
+      jumpToRepSync(crep, true);
+      return;
+    }
     const fEl = el.closest<HTMLElement>('[data-cfocus]');
     if (fEl) {
       if (fEl.classList.contains('cmp-pane') && Date.now() < suppressPaneClickUntil) return;

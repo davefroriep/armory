@@ -94,6 +94,11 @@ except ImportError:
     import pose_calibration as pc
 
 try:
+    from . import clip_analytics as ca
+except ImportError:
+    import clip_analytics as ca
+
+try:
     from .house_audio import (
         HouseAudioConfig,
         HouseAudioManager,
@@ -10481,6 +10486,90 @@ class ArmoryCamService:
                 self.mirror_clip_to_drive(out_path, day_str)
             except Exception as exc:
                 self.log.warning("Background Drive mirror failed for %s: %s", out_path.name, exc)
+            self._compute_clip_analytics_bg(out_path, day_str)
+
+    def _compute_clip_analytics_bg(
+        self,
+        out_path: Path,
+        day_str: str,
+        *,
+        idx_row_override: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        """Compute `<clip>.analytics.json` sidecar post-Blue, mirror to Drive, and refresh cache."""
+        if not out_path.is_file():
+            return None
+        try:
+            # Yield to any active live Yellow cut so background analytics never delays live clips.
+            deadline = time.monotonic() + 60.0
+            with self._fg_cuts_cond:
+                while self._active_fg_cuts > 0:
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        break
+                    self._fg_cuts_cond.wait(timeout=rem)
+            if not out_path.is_file():
+                return None
+            idx_row = idx_row_override if idx_row_override is not None else (self._find_clip_index_row(out_path.name) or {})
+            ex_id = str(idx_row.get("exId") or "")
+            ex_name = str(idx_row.get("exName") or "")
+            camera = str(idx_row.get("camera") or "")
+            ex_type = str(idx_row.get("exType") or "")
+            raw_lr = idx_row.get("loggedReps")
+            logged_reps: float | None = None
+            if raw_lr is not None and raw_lr != "":
+                try:
+                    lv = float(raw_lr)
+                    if math.isfinite(lv) and lv > 0:
+                        logged_reps = lv
+                except (TypeError, ValueError):
+                    pass
+            cal_prof = self.get_pose_profile(ex_id=ex_id, ex_name=ex_name, camera=camera)
+            doc = ca.analyze_clip_file(
+                out_path,
+                ex_id=ex_id,
+                ex_name=ex_name,
+                camera=camera,
+                ex_type=ex_type,
+                logged_reps=logged_reps,
+                cal_profile=cal_prof,
+            )
+            if not doc or not out_path.is_file():
+                return None
+            with self.lock:
+                backup_dir = self.drive_backup_dir.strip() or None
+            ca.save_clip_analytics(out_path, doc, drive_backup_dir=backup_dir)
+            with self._rep_window_lock:
+                self._rep_window_cache.clear()
+            rel_url = f"/clips/{day_str}/{out_path.name}"
+            if idx_row:
+                updated = {
+                    **idx_row,
+                    "analyticsAtMs": int(doc.get("analyzedAtMs") or int(time.time() * 1000)),
+                    "detectedReps": doc.get("detectedReps"),
+                    **({"avgUpSec": doc["avgUpSec"]} if doc.get("avgUpSec") is not None else {}),
+                    **({"slowdownPct": doc["slowdownPct"]} if doc.get("slowdownPct") is not None else {}),
+                }
+                self._update_clip_index_row(out_path.name, rel_url, updated)
+            self.log.info(
+                "Clip analytics ready %s: method=%s reps=%s avgUp=%s slowdown=%s%%",
+                out_path.name,
+                doc.get("method"),
+                doc.get("detectedReps"),
+                doc.get("avgUpSec"),
+                doc.get("slowdownPct"),
+            )
+            return doc
+        except Exception as exc:
+            self.log.warning("Background clip analytics failed for %s: %s", out_path.name, exc)
+            return None
+
+    def _schedule_clip_analytics_bg(self, out_path: Path, day_str: str) -> None:
+        threading.Thread(
+            target=self._compute_clip_analytics_bg,
+            args=(out_path, day_str),
+            name="armory-clip-analytics",
+            daemon=True,
+        ).start()
 
     def cut_clips_multi(
         self,
@@ -12680,6 +12769,7 @@ class ArmoryCamService:
             trim_end_sec=float(actual_dur),
             orig_dur_sec=float(actual_dur),
         )
+        self._schedule_clip_analytics_bg(target, day_str)
         return updated, 200
 
     def recut_clip_from_tape(
@@ -13334,6 +13424,42 @@ class ArmoryCamService:
                 or "leg machine" in cam_name.lower()
                 or any(w in ex_low for w in ("sit up", "sit-up", "situp", "crunch"))
             )
+            is_unilat = any(
+                k in f"{resolved_ex_id} {ex_label}".lower()
+                for k in ("bulgarian", "split-squat", "split squat", "single-arm", "single-leg", "one-arm", "lunge")
+            )
+
+            # Fast path: reuse precomputed `<clip>.analytics.json` sidecar (0s video decode!)
+            try:
+                sidecar_an = ca.load_clip_analytics(src, verify_fresh=True)
+                if sidecar_an and sidecar_an.get("mode") == "reps" and isinstance(sidecar_an.get("reps"), list):
+                    sc_reps: list[dict[str, Any]] = []
+                    for r_raw in sidecar_an["reps"]:
+                        if not isinstance(r_raw, dict):
+                            continue
+                        r_s = float(r_raw.get("startSec") or 0.0)
+                        r_m = float(r_raw.get("turnSec") or r_raw.get("midSec") or r_s)
+                        r_e = float(r_raw.get("endSec") or r_s)
+                        if r_e <= r_s + 0.15 or r_e < base_start - 0.5 or r_s > base_end + 0.5:
+                            continue
+                        cs = max(base_start, round(r_s, 2))
+                        cm = max(base_start, min(base_end, round(r_m, 2)))
+                        ce = min(base_end, round(r_e, 2))
+                        sc_reps.append({
+                            "num": len(sc_reps) + 1,
+                            "startSec": cs,
+                            "midSec": cm,
+                            "endSec": ce,
+                            "durSec": round(float(r_raw.get("durSec") or (ce - cs)), 2),
+                            "amp": float(r_raw.get("amp") or 0.0),
+                            "ampSym": float(r_raw.get("ampSym") or 1.0),
+                            "halfRatio": float(r_raw.get("halfRatio") if r_raw.get("halfRatio") is not None else 0.5),
+                        })
+                    if len(sc_reps) >= 2:
+                        reps = sc_reps
+                        method = f"sidecar:{sidecar_an.get('method') or 'analytics'}"
+            except Exception as exc:
+                self.log.debug("suggest_rep_windows sidecar read failed: %s", exc)
 
             def _read_pose_frames(sample_hz: float) -> tuple[list[Any], np.ndarray]:
                 cap = cv2.VideoCapture(str(src))
@@ -13363,7 +13489,7 @@ class ArmoryCamService:
                 times = np.array([f.t for f in pf], dtype=np.float64)
                 return pf, times
 
-            if is_situp:
+            if not reps and is_situp:
                 try:
                     pf, times = _read_pose_frames(5.0)
                     pres = [f for f in pf if f.present]
@@ -13388,11 +13514,6 @@ class ArmoryCamService:
                             method = "pose_situp"
                 except Exception as exc:
                     self.log.debug("suggest_rep_windows situp failed: %s", exc)
-
-            is_unilat = any(
-                k in f"{resolved_ex_id} {ex_label}".lower()
-                for k in ("bulgarian", "split-squat", "split squat", "single-arm", "single-leg", "one-arm", "lunge")
-            )
             if not reps and station in ("rack_barbell", "smith_bar"):
                 try:
                     trk = bt.extract_equipment_track(src, station, use_nvdec=True)
@@ -13509,6 +13630,103 @@ class ArmoryCamService:
                 results = list(pool.map(lambda it: self._analyze_clip_rep_windows(it, rep_count), items))
         return {"ok": True, "repCount": rep_count, "items": results}, 200
 
+    def sync_clip_analytics(self, body: dict[str, Any] | None = None) -> tuple[dict[str, Any], int]:
+        """Return compact `<clip>.analytics.json` payloads + promoted Lifting Vault clips for phone sync."""
+        req = body if isinstance(body, dict) else {}
+        raw_names = req.get("fileNames")
+        want_names: set[str] | None = None
+        if isinstance(raw_names, list) and raw_names:
+            want_names = {Path(str(x)).name for x in raw_names if str(x).strip()}
+        try:
+            since_ms = int(req.get("sinceMs") or 0)
+        except (TypeError, ValueError):
+            since_ms = 0
+        include_legacy = bool(req.get("includeLegacyPromoted", True))
+
+        analytics_map: dict[str, dict[str, Any]] = {}
+        if self.clips_root.is_dir():
+            for day_dir in sorted(self.clips_root.iterdir()):
+                if not day_dir.is_dir() or day_dir.name.startswith("."):
+                    continue
+                for sc in day_dir.glob(f"*{ca.ANALYTICS_SUFFIX}"):
+                    mp4_name = sc.name[: -len(ca.ANALYTICS_SUFFIX)] + ".mp4"
+                    if want_names is not None and mp4_name not in want_names:
+                        continue
+                    try:
+                        doc = json.loads(sc.read_text(encoding="utf-8"))
+                    except Exception:
+                        continue
+                    if not isinstance(doc, dict):
+                        continue
+                    an_ms = int(doc.get("analyzedAtMs") or 0)
+                    if want_names is None and since_ms > 0 and an_ms <= since_ms:
+                        continue
+                    analytics_map[mp4_name] = ca.compact_for_phone(doc)
+
+        legacy_clips: list[dict[str, Any]] = []
+        if include_legacy and self.clips_index_path.is_file():
+            with self._clips_index_lock:
+                lines = self.clips_index_path.read_text(encoding="utf-8").splitlines()
+            seen_legacy: dict[str, dict[str, Any]] = {}
+            for line in lines:
+                if not line.strip():
+                    continue
+                try:
+                    obj = json.loads(line)
+                except Exception:
+                    continue
+                if not isinstance(obj, dict) or not obj.get("legacyArchive"):
+                    continue
+                lid = str(obj.get("legacyClipId") or obj.get("fileName") or "").strip()
+                if not lid:
+                    continue
+                seen_legacy[lid] = obj
+            for obj in seen_legacy.values():
+                fn = str(obj.get("fileName") or "").strip()
+                lu = str(obj.get("lanUrl") or "").strip()
+                an = analytics_map.get(fn)
+                if an is None and fn and lu:
+                    mp4_p, _, _ = self._resolve_clip_file(lu, fn)
+                    if mp4_p is not None:
+                        loaded = ca.load_clip_analytics(mp4_p, verify_fresh=False)
+                        if loaded:
+                            an = ca.compact_for_phone(loaded)
+                legacy_clips.append({
+                    "legacyClipId": str(obj.get("legacyClipId") or fn),
+                    "exId": str(obj.get("exId") or ""),
+                    "date": str(obj.get("date") or ""),
+                    "weightLb": obj.get("weightLb"),
+                    "weightUnknown": bool(obj.get("weightUnknown")),
+                    "loggedReps": obj.get("loggedReps"),
+                    "setKind": str(obj.get("setKind") or "n"),
+                    "lanUrl": lu,
+                    "fileName": fn,
+                    "camera": str(obj.get("camera") or "Phone Cam"),
+                    "durationSec": obj.get("durationSec"),
+                    "startMs": obj.get("startMs"),
+                    "endMs": obj.get("endMs"),
+                    "bytes": obj.get("bytes"),
+                    **({"analytics": an} if an else {}),
+                })
+
+        return {
+            "ok": True,
+            "serverMs": int(time.time() * 1000),
+            "count": len(analytics_map),
+            "analytics": analytics_map,
+            "legacyClips": legacy_clips,
+        }, 200
+
+    def recompute_clip_analytics(self, lan_url: str = "", file_name: str = "") -> tuple[dict[str, Any], int]:
+        """Compute `<clip>.analytics.json` on demand for a single saved clip."""
+        target, err_msg, err_code = self._resolve_clip_file(lan_url, file_name)
+        if target is None:
+            return {"ok": False, "error": err_msg}, err_code
+        doc = self._compute_clip_analytics_bg(target, target.parent.name)
+        if not doc:
+            return {"ok": False, "error": "Analytics extraction returned empty"}, 500
+        return {"ok": True, "fileName": target.name, "analytics": ca.compact_for_phone(doc)}, 200
+
     def delete_clip(self, lan_url: str = "", file_name: str = "") -> dict[str, Any]:
         """Delete a saved MP4 from local `clips_root`, Google Drive mirror, and `index.jsonl` (preserves raw tapes)."""
         base_resolved = self.clips_root.resolve()
@@ -13592,6 +13810,7 @@ class ArmoryCamService:
                         local_deleted = True
                     except OSError:
                         pass
+                    ca.delete_clip_analytics(resolved, drive_backup_dir=backup_dir or None)
                 if backup_resolved is not None and len(rel.parts) >= 2 and re.fullmatch(r"\d{4}-\d{2}-\d{2}", rel.parts[-2]):
                     d_file = (backup_resolved / rel.parts[-2] / rel.parts[-1]).resolve()
                     try:
@@ -21078,6 +21297,36 @@ def create_app(service: ArmoryCamService) -> Flask:
         if not isinstance(body, dict):
             return jsonify({"ok": False, "error": "Invalid suggest_rep_windows payload"}), 400
         payload, status_code = service.suggest_rep_windows(body)
+        return jsonify(payload), status_code
+
+    @app.route("/api/clips/analytics/sync", methods=["GET", "POST"])
+    def api_clips_analytics_sync() -> Response:
+        if request.method == "POST":
+            body = request.get_json(silent=True) or {}
+            if not isinstance(body, dict):
+                return jsonify({"ok": False, "error": "Invalid analytics sync payload"}), 400
+        else:
+            body = {
+                "sinceMs": request.args.get("sinceMs"),
+                "includeLegacyPromoted": request.args.get("includeLegacyPromoted", "1") not in ("0", "false", "False"),
+            }
+            raw_fn = request.args.get("fileNames")
+            if raw_fn:
+                body["fileNames"] = [x.strip() for x in raw_fn.split(",") if x.strip()]
+        payload, status_code = service.sync_clip_analytics(body)
+        resp = jsonify(payload)
+        resp.headers["Cache-Control"] = "no-store"
+        return resp, status_code
+
+    @app.post("/api/clips/analytics/recompute")
+    def api_clips_analytics_recompute() -> Response:
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return jsonify({"ok": False, "error": "Invalid recompute payload"}), 400
+        payload, status_code = service.recompute_clip_analytics(
+            lan_url=str(body.get("lanUrl") or ""),
+            file_name=str(body.get("fileName") or ""),
+        )
         return jsonify(payload), status_code
 
     @app.post("/api/clip/cancel")

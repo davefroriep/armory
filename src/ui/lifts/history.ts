@@ -125,6 +125,7 @@ export function workoutScreen(root: HTMLElement, args: string[]): () => void {
           <div id="hrline"></div>
           ${s.note ? `<section class="card"><p class="note-p">${esc(s.note)}</p></section>` : ''}
           ${exHtml}
+          <a class="btn primary big" href="#/strength/compare/session/${esc(s.id)}">⇄ Compare vs Previous</a>
           <button class="btn big" data-act="repeat">Do this workout again</button>
           <a class="btn big" href="#/strength/session/${s.id}">Edit sets</a>
         </main>`;

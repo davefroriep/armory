@@ -79,6 +79,11 @@ export function progressScreen(root: HTMLElement): () => void {
 
       root.innerHTML = `<header class="bar"><a class="icon-btn" href="#/strength" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></a><h1>Progress</h1></header>
         <main class="page has-tabs">
+          ${sessions.length >= 1 ? `<a class="custom-wk cmp-entry" href="#/strength/compare">
+            <span class="cw-ico" aria-hidden="true">⇄</span>
+            <span class="cw-txt"><b>Compare Lifts &amp; Workouts</b><small>Set-by-set load, rep speed, rest density &amp; synced video</small></span>
+            <em class="cw-cta">Open ›</em>
+          </a>` : ''}
           <section class="card">
             <div class="cm-h"><button class="stp" data-wk="-1" aria-label="Previous week">‹</button><b>${wkLabel}</b><button class="stp" data-wk="1" aria-label="Next week" ${off >= 0 ? 'disabled' : ''}>›</button></div>
             <div class="stats three flat"><div><small>WORKOUTS</small><b>${inWk.length}</b></div><div><small>SETS</small><b>${sets}</b></div><div><small>VOLUME</small><b>${fmtVolume(vol, unit).replace(` ${unit}`, '')}</b></div></div>
