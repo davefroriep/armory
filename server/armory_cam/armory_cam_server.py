@@ -166,7 +166,7 @@ try:
         write_workout_runtime_state,
     )
     from .ipc_mesh import MESH
-    from .service_common import DaemonThreadedWSGIServer, is_loopback_request
+    from .service_common import DaemonThreadedWSGIServer, effective_client_ip, is_loopback_request
 except ImportError:
     from file_locks import (  # type: ignore[no-redef]
         atomic_replace_with_retry,
@@ -178,7 +178,7 @@ except ImportError:
         write_workout_runtime_state,
     )
     from ipc_mesh import MESH  # type: ignore[no-redef]
-    from service_common import DaemonThreadedWSGIServer, is_loopback_request  # type: ignore[no-redef]
+    from service_common import DaemonThreadedWSGIServer, effective_client_ip, is_loopback_request  # type: ignore[no-redef]
 
 try:
     from .denon_remote_ui import DENON_REMOTE_HTML
@@ -3149,7 +3149,9 @@ class WallboardRelay:
     def bump_injected_state(self) -> None:
         now_ms = int(time.time() * 1000)
         with self.cond:
-            if self.mode != "standby" and self.latest_json:
+            if self.mode == "standby":
+                self.latest_json = ""
+            elif self.latest_json:
                 try:
                     parsed = json.loads(self.latest_json)
                     if isinstance(parsed, dict):
@@ -4158,6 +4160,7 @@ class ArmoryCamService:
         self._config_lock = config_file_lock(self.root)
         self._config_mtime_ns: int = 0
         self._clicker_mtime_ns: int = 0
+        self._shows_mtime_ns: int = 0
         self._hub_flags_cache: tuple[float, dict[str, Any]] = (0.0, {})
         self.armed_clip_path = self.root / "server_armed_clip.json"
         self.house_audio_cfg = HouseAudioConfig()
@@ -4222,7 +4225,9 @@ class ArmoryCamService:
             allow_hardware_audio=self._allow_voice_hw,
             root_dir=self.root,
             house_audio_router=(
-                self._mesh_route_voice_pcm if _is_split_voice else self.house_audio.try_route_voice_pcm
+                (self._mesh_route_voice_pcm if self._allow_voice_hw else None)
+                if _is_split_voice
+                else self.house_audio.try_route_voice_pcm
             ),
             local_command_handler=(
                 self._mesh_handle_local_voice_command if _is_split_voice else self._handle_local_voice_command
@@ -4761,8 +4766,12 @@ class ArmoryCamService:
         if "config.json" in restored:
             with self.lock:
                 self.load_or_init_config()
-                if self._started:
+                if self._started and self.role in ("all", "recorder"):
                     self._restart_capture_workers()
+            if self.role != "all":
+                for peer in ("voice", "clips", "recorder", "hub"):
+                    if peer != self.role:
+                        MESH.fire_and_forget_post(peer, "/internal/config/reload", {"from": self.role})
         if "shows.json" in restored or "tts_secrets.json" in restored:
             try:
                 self.shows._load_or_init()
@@ -5190,10 +5199,17 @@ class ArmoryCamService:
         )
         return bool(isinstance(res, dict) and res.get("forwarded"))
 
+    @staticmethod
+    def _clean_wake_tail(transcript: str, wake_word: str) -> str:
+        stripped = strip_wake_word(transcript, wake_word)
+        if stripped == str(transcript or "").strip() and wake_word.strip().lower() != "hey jarvis":
+            stripped = strip_wake_word(transcript, "hey jarvis")
+        return " ".join(re.sub(r"[^a-z0-9\s]+", " ", stripped.lower()).split())
+
     def _mesh_handle_local_voice_command(self, transcript: str) -> dict[str, Any] | None:
         self.room_audio.mark_activity(hold_sec=60.0)
         wake = self.voice.cfg.wake_word
-        ck_tail = " ".join(re.sub(r"[^a-z0-9\s]+", " ", strip_wake_word(transcript, wake).lower()).split())
+        ck_tail = self._clean_wake_tail(transcript, wake)
         if ck_tail and re.match(
             r"^(?:please\s+)?(?:sleep(?:\s+the)?\s+(?:armory\s+)?(?:clicker|button)|put(?:\s+the)?\s+(?:armory\s+)?(?:clicker|button)\s+to\s+sleep|(?:armory\s+)?(?:clicker|button)\s+(?:to\s+)?sleep|(?:turn|power|shut)\s+off(?:\s+the)?\s+(?:armory\s+)?(?:clicker|button)|(?:turn|power|shut)(?:\s+the)?\s+(?:armory\s+)?(?:clicker|button)\s+(?:off|down))(?:\s+(?:now|please))?$",
             ck_tail,
@@ -5207,12 +5223,49 @@ class ArmoryCamService:
                 "speech": "Clicker sleeping",
                 "ackText": "✓ Clicker sleeping",
             }
+        diag_cmd = parse_diagnostic_voice_command(transcript, wake_word=wake)
+        if diag_cmd:
+            diag_mode = str(diag_cmd.get("mode") or "quick")
+            last_meta = self.voice.last_local_meta() if hasattr(self.voice, "last_local_meta") else {}
+            heard_source = str(last_meta.get("source") or "")
+            if diag_mode == "full":
+                return {
+                    "handled": True,
+                    "ok": True,
+                    "alwaysReadback": True,
+                    "allowRepeat": True,
+                    "target": "diagnostics",
+                    "action": "full",
+                    "speech": "Running quick diagnostics",
+                    "ackText": "🩺 Running quick diagnostics…",
+                    "followUpFn": lambda src=heard_source: self._build_voice_diagnostic_report(
+                        mode="full",
+                        source=src,
+                        live_probe=True,
+                    ),
+                }
+            rep = self._build_voice_diagnostic_report(mode="quick", source=heard_source, live_probe=False)
+            return {
+                "handled": True,
+                "ok": bool(rep.get("ok", True)),
+                "alwaysReadback": True,
+                "allowRepeat": True,
+                "target": "diagnostics",
+                "action": "quick",
+                "speech": str(rep.get("speech") or "Loud and clear."),
+                "ackText": str(rep.get("ackText") or "🩺 Voice test OK"),
+                "result": rep,
+            }
         cam_cmd = parse_camera_voice_command(transcript, wake_word=wake)
         if cam_cmd:
+            with self.voice.lock:
+                phone_session_live = bool(
+                    self.voice.sse_clients > 0 and (self.voice.context_active or self.voice.wallboard_active)
+                )
             res = MESH.post_json(
                 "clips",
                 "/internal/clips/voice-cam-cmd",
-                {"transcript": transcript, "wakeWord": wake},
+                {"transcript": transcript, "wakeWord": wake, "phoneSessionLive": phone_session_live},
                 timeout=15.0,
                 default=None,
             )
@@ -5514,6 +5567,8 @@ class ArmoryCamService:
         return ok
 
     def _restart_capture_workers(self) -> None:
+        if self.role not in ("all", "recorder"):
+            return
         phys_by_slug = {c.slug: c for c in self._physical_cameras()}
         need_cams = self._cameras_needed_locked()
         want_backup = (not need_cams) and bool(self.backup247_enabled)
@@ -5917,7 +5972,9 @@ class ArmoryCamService:
                     self.log.info("Wallboard ADB auto-sleep: %s (%s)", res.get("message", res), self.adb.last_action)
                     force_clear = "workout_no_progress_timeout" in str(self.adb.last_action or "")
                     if self.wallboard.clear_stale_active(wb_cfg.idle_sleep_sec, force=force_clear):
-                        self.voice.set_wallboard_active(False)
+                        self._set_voice_wallboard_active(False)
+                        if self.role == "hub":
+                            write_workout_runtime_state(self.root, workout_active=False, mode="standby")
                         self._clear_denon_workout_audio_key(revert_cardio=True)
             except Exception as exc:
                 self.log.debug("ADB timer loop error: %s", exc)
@@ -6500,7 +6557,7 @@ class ArmoryCamService:
             MESH.fire_and_forget_post("voice", "/internal/voice/mark-activity", {"holdSec": float(hold_sec)})
 
     def _sync_recorder_state_for_clips(self) -> set[str]:
-        """Refresh config + active session + live capturing camera slugs from `recorder` when running in `clips` role."""
+        """Refresh config + active session + live ring segments & capturing camera slugs from `recorder`."""
         self._refresh_config_if_changed()
         if self.role in ("all", "recorder"):
             with self.lock:
@@ -6511,11 +6568,33 @@ class ArmoryCamService:
                 }
         res = MESH.get_json("recorder", "/internal/recorder/state", timeout=0.45, default=None)
         if isinstance(res, dict) and res.get("ok"):
+            raw_ring = res.get("liveRingSegments")
+            hydrated_ring: dict[str, list[SegmentInfo]] = {}
+            if isinstance(raw_ring, dict):
+                for r_slug, items in raw_ring.items():
+                    if not isinstance(items, list):
+                        continue
+                    seg_list: list[SegmentInfo] = []
+                    for it in items:
+                        if not isinstance(it, dict) or not it.get("path"):
+                            continue
+                        seg_list.append(
+                            SegmentInfo(
+                                path=Path(str(it["path"])),
+                                start_ms=int(it.get("startMs") or 0),
+                                end_ms=int(it.get("endMs") or 0),
+                                energy=float(it.get("energy") or 0.0),
+                                camera=str(it.get("camera") or r_slug),
+                            )
+                        )
+                    hydrated_ring[str(r_slug)] = seg_list
             with self.lock:
                 self.recording = bool(res.get("recording"))
                 self.paused = bool(res.get("paused"))
                 self.active_session_id = res.get("activeSessionId") or None
                 self.active_session_name = str(res.get("activeSessionName") or "")
+                if hydrated_ring:
+                    self.ring_segments = hydrated_ring
             return {str(s) for s in (res.get("capturingSlugs") or []) if s}
         # Fallback to active_session.json on disk if recorder is mid-restart
         sp = self._active_session_state_path()
@@ -8771,6 +8850,8 @@ class ArmoryCamService:
 
     def list_tapes(self, source_filter: str = "all") -> dict[str, Any]:
         """List rolling workout & 24/7 motion tapes grouped by local calendar day + live pre-roll ring buffer."""
+        if self.role in ("clips", "hub"):
+            self._sync_recorder_state_for_clips()
         sf = self._normalize_source_filter(source_filter)
         with self.lock:
             cams = list(self.cameras)
@@ -11132,11 +11213,17 @@ class ArmoryCamService:
         ex_name: str | None = None,
     ) -> float | None:
         """Fallback lookup of logged reps from live wallboard state when client omits `loggedReps`."""
-        try:
-            raw = self.wallboard.current_state_json()
-            state = json.loads(raw) if raw else {}
-        except Exception:
-            return None
+        state: dict[str, Any] = {}
+        if self.role == "clips":
+            hub_wb = MESH.get_json("hub", "/internal/hub/wallboard-state", timeout=0.35, default=None)
+            if isinstance(hub_wb, dict) and isinstance(hub_wb.get("state"), dict):
+                state = hub_wb["state"]
+        if not state:
+            try:
+                raw = self.wallboard.current_state_json()
+                state = json.loads(raw) if raw else {}
+            except Exception:
+                return None
         lift = state.get("lift") if isinstance(state, dict) else None
         if not isinstance(lift, dict):
             return None
@@ -11763,15 +11850,27 @@ class ArmoryCamService:
 
         clean_req_sid = safe_slug(session_id, "") if session_id else ""
         if clean_req_sid:
+            if self.role == "clips":
+                self._sync_recorder_state_for_clips()
             with self.lock:
                 needs_resume = (not self.recording) or self.paused or (self.active_session_id != clean_req_sid)
             if needs_resume:
-                with self.wallboard.cond:
-                    wb_active_now = bool(self.wallboard.workout_active)
-                has_session_dir = (self.tapes_root / clean_req_sid / "session.json").is_file()
-                if has_session_dir or wb_active_now:
-                    self.resume_session(session_id)
-                    self.log.warning("auto_clip_recent auto-resumed standby workout session sid=%s", session_id)
+                if self.role == "clips":
+                    wb_active_now = bool(
+                        self._get_mesh_hub_flags().get("workoutActive") or is_workout_active_on_disk(self.root)
+                    )
+                    has_session_dir = (self.tapes_root / clean_req_sid / "session.json").is_file()
+                    if has_session_dir or wb_active_now:
+                        MESH.post_json("recorder", "/internal/recorder/resume", {"sessionId": session_id}, timeout=1.5)
+                        self._sync_recorder_state_for_clips()
+                        self.log.warning("auto_clip_recent requested recorder resume for standby workout sid=%s", session_id)
+                else:
+                    with self.wallboard.cond:
+                        wb_active_now = bool(self.wallboard.workout_active)
+                    has_session_dir = (self.tapes_root / clean_req_sid / "session.json").is_file()
+                    if has_session_dir or wb_active_now:
+                        self.resume_session(session_id)
+                        self.log.warning("auto_clip_recent auto-resumed standby workout session sid=%s", session_id)
 
         clean_set_id = (set_id or "").strip()
         trash_key = (session_id, clean_set_id) if (session_id and clean_set_id) else None
@@ -15928,12 +16027,24 @@ class ArmoryCamService:
         except Exception:
             return {"workoutActive": False}
 
+    def _set_voice_wallboard_active(self, active: bool) -> None:
+        if self.role == "hub":
+            MESH.fire_and_forget_post("voice", "/internal/voice/wallboard-active", {"active": bool(active)})
+        else:
+            self.voice.set_wallboard_active(bool(active))
+
+    def _bump_wallboard_state(self) -> None:
+        if self.role == "voice":
+            MESH.fire_and_forget_post("hub", "/internal/hub/bump-wallboard", {})
+        else:
+            self.wallboard.bump_injected_state()
+
     def _wake_wallboard_sync(self, force: bool = True) -> dict[str, Any]:
         with self.lock:
             cfg = WallboardConfig.from_dict(self.wallboard_cfg.to_dict())
             url = self.effective_wallboard_url()
         if self.wallboard.clear_stale_active(cfg.idle_sleep_sec):
-            self.voice.set_wallboard_active(False)
+            self._set_voice_wallboard_active(False)
         return self.adb.wake_and_launch(cfg, url, force=force)
 
     def _ensure_wallboard_sync(self) -> dict[str, Any]:
@@ -15941,7 +16052,7 @@ class ArmoryCamService:
             cfg = WallboardConfig.from_dict(self.wallboard_cfg.to_dict())
             url = self.effective_wallboard_url()
         if self.wallboard.clear_stale_active(cfg.idle_sleep_sec):
-            self.voice.set_wallboard_active(False)
+            self._set_voice_wallboard_active(False)
         return self.adb.ensure_awake_and_launched(cfg, url)
 
     def _ensure_gym_lights_on(self) -> dict[str, Any]:
@@ -16429,7 +16540,22 @@ class ArmoryCamService:
             return None
         wake = self.voice.cfg.wake_word
         workout_active = bool(self.voice.context_active or self.voice.wallboard_active)
-        show_running = bool(self.shows.is_active())
+        if self.role == "voice":
+            shows_p = self.root / "shows.json"
+            try:
+                if shows_p.is_file():
+                    st_ns = shows_p.stat().st_mtime_ns
+                    if st_ns != self._shows_mtime_ns:
+                        self.shows._load_or_init()
+                        self._shows_mtime_ns = st_ns
+            except Exception:
+                pass
+            hub_fl = self._get_mesh_hub_flags()
+            show_running = bool(hub_fl.get("showActive"))
+            has_replay = bool(hub_fl.get("replayActive"))
+        else:
+            show_running = bool(self.shows.is_active())
+            has_replay = bool(self.wallboard.has_active_replay())
         show_match = self.shows.match_voice_command(txt, wake_word=wake, workout_active=bool(self.voice.context_active))
         if show_match:
             act = str(show_match.get("action") or "fire")
@@ -16439,8 +16565,8 @@ class ArmoryCamService:
             return f"show:{act}:{sid}:{show_match.get('on', '')}"
         if show_running:
             return None
-        ck_tail = " ".join(re.sub(r"[^a-z0-9\s]+", " ", strip_wake_word(txt, wake).lower()).split())
-        if ck_tail in ("cancel", "cancel that", "cancel it") and self.wallboard.has_active_replay():
+        ck_tail = self._clean_wake_tail(txt, wake)
+        if ck_tail in ("cancel", "cancel that", "cancel it") and has_replay:
             return "wallboard:close_replay"
         if ck_tail and re.match(
             r"^(?:please\s+)?(?:launch|open|show|pull\s+up|bring\s+up|start)(?:\s+the)?\s+(?:armory\s+|workout\s+|lift(?:ing)?\s+)?remote(?:\s+(?:control|app|page|screen|ui))?(?:\s+(?:now|please))?$",
@@ -16537,9 +16663,7 @@ class ArmoryCamService:
         if show_running:
             return None
 
-        ck_tail = " ".join(
-            re.sub(r"[^a-z0-9\s]+", " ", strip_wake_word(transcript, self.voice.cfg.wake_word).lower()).split()
-        )
+        ck_tail = self._clean_wake_tail(transcript, self.voice.cfg.wake_word)
         if ck_tail in ("cancel", "cancel that", "cancel it") and self.wallboard.has_active_replay():
             self.wallboard.set_replay(None, dismiss=True)
             return {
@@ -16779,6 +16903,15 @@ class ArmoryCamService:
         cam_online = 0
         cam_standby = 0
         cam_offline_names: list[str] = []
+        rec_cams_map: dict[str, dict[str, Any]] | None = None
+        if self.role not in ("all", "recorder"):
+            rec_st = MESH.get_json("recorder", "/internal/recorder/state", timeout=0.75, default=None)
+            if isinstance(rec_st, dict) and isinstance(rec_st.get("cameras"), list):
+                rec_cams_map = {
+                    str(rc.get("slug")): rc
+                    for rc in rec_st["cameras"]
+                    if isinstance(rc, dict) and rc.get("slug")
+                }
         with self.lock:
             cams_needed = self._cameras_needed_locked()
             for c in self.cameras:
@@ -16789,7 +16922,15 @@ class ArmoryCamService:
                     continue
                 phys_seen.add(s_slug)
                 cam_total += 1
-                if self._is_source_connected_locked(s_slug):
+                if rec_cams_map is not None and s_slug in rec_cams_map:
+                    rc_obj = rec_cams_map[s_slug]
+                    if rc_obj.get("connected"):
+                        cam_online += 1
+                    elif rc_obj.get("standby"):
+                        cam_standby += 1
+                    else:
+                        cam_offline_names.append(c.name)
+                elif self._is_source_connected_locked(s_slug):
                     cam_online += 1
                 elif (not self.motion_record_247) and (not cams_needed):
                     cam_standby += 1
@@ -16821,17 +16962,35 @@ class ArmoryCamService:
                         dual_mic_note = "right clicker mic offline"
 
         # 3. Line-In AEC reference & Denon AVR health
-        voice_st = self.voice.status_dict() if hasattr(self.voice, "status_dict") else {}
+        if self.role == "hub":
+            vx_mesh = MESH.get_json("voice", "/internal/voice/state", timeout=0.6, default={}) or {}
+            voice_st = vx_mesh.get("voice") if isinstance(vx_mesh.get("voice"), dict) else {}
+            vx_listening = bool(voice_st.get("listening"))
+        else:
+            voice_st = self.voice.status_dict() if hasattr(self.voice, "status_dict") else {}
+            vx_listening = bool(getattr(self.voice, "listening", False))
         ref_veto = voice_st.get("refVeto") if isinstance(voice_st, dict) else {}
         aec_issue = bool(
-            getattr(self.voice, "listening", False)
+            vx_listening
             and isinstance(ref_veto, dict)
             and ref_veto.get("enabled")
             and not ref_veto.get("ready")
         )
 
         do_denon_live = bool(live_probe and self._voice_autostart)
-        ha_st = self.house_audio.status_dict(live_probe=do_denon_live) if hasattr(self.house_audio, "status_dict") else {}
+        hub_diag: dict[str, Any] | None = None
+        if self.role == "voice":
+            hub_diag = MESH.get_json(
+                "hub",
+                "/internal/hub/diag-state",
+                params={"live": 1 if do_denon_live else 0},
+                timeout=1.6 if do_denon_live else 0.6,
+                default=None,
+            )
+        if isinstance(hub_diag, dict) and isinstance(hub_diag.get("houseAudio"), dict):
+            ha_st = hub_diag["houseAudio"]
+        else:
+            ha_st = self.house_audio.status_dict(live_probe=do_denon_live) if hasattr(self.house_audio, "status_dict") else {}
         denon_st = ha_st.get("denon") if isinstance(ha_st, dict) else {}
         denon_ok = denon_st.get("ok") if isinstance(denon_st, dict) else None
         denon_err = str(denon_st.get("error") or "").strip().lower() if isinstance(denon_st, dict) else ""
@@ -16857,7 +17016,10 @@ class ArmoryCamService:
         cardio_total = 0
         cardio_offline_names: list[str] = []
         if mode == "full" and hasattr(self, "cardio_nodes"):
-            c_nodes = (self.cardio_nodes.status_dict() or {}).get("nodes") or {}
+            if isinstance(hub_diag, dict) and isinstance(hub_diag.get("cardioNodes"), dict):
+                c_nodes = hub_diag["cardioNodes"].get("nodes") or {}
+            else:
+                c_nodes = (self.cardio_nodes.status_dict() or {}).get("nodes") or {}
             pretty_node = {"air": "AirBike", "spin": "Spin", "tread": "Treadmill"}
             for nid, info in c_nodes.items():
                 if not isinstance(info, dict):
@@ -17199,7 +17361,7 @@ class ArmoryCamService:
             nxt["lastCfgSyncMs"] = now_ms
             self._clicker_state = nxt
         self._save_clicker_state(nxt)
-        self.wallboard.bump_injected_state()
+        self._bump_wallboard_state()
         self.log.info("Synced ArmoryClicker config %s (%s)", payload, clean_ip)
         return True
 
@@ -17556,12 +17718,12 @@ class ArmoryCamService:
                 ip=str(nxt.get("ip") or "192.168.1.34"),
                 reported_rev=str(nxt.get("rev") or ""),
             )
-        self.wallboard.bump_injected_state()
+        self._bump_wallboard_state()
         return True
 
     def get_clicker_wallboard_state(self, now_ms: int | None = None) -> dict[str, Any]:
         cur_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
-        if self.role == "hub" and self.clicker_state_path.is_file():
+        if self.role != "all" and self.clicker_state_path.is_file():
             try:
                 st_ns = self.clicker_state_path.stat().st_mtime_ns
                 if st_ns != self._clicker_mtime_ns:
@@ -18299,7 +18461,25 @@ class ArmoryCamService:
 
     def play_house_audio_test(self, params: dict[str, Any]) -> dict[str, Any]:
         """Execute an explicit House Audio / Mode Test Bench cue with direct S330 fallback support."""
+        if self.role == "voice":
+            res_hub = MESH.post_json("hub", "/internal/hub/test-play", params, timeout=10.0, default=None)
+            if isinstance(res_hub, dict) and res_hub.get("ok"):
+                return res_hub
+
         def _play_s330(pcm: np.ndarray, sr: int, kind: str) -> bool:
+            if self.role == "hub":
+                arr = np.asarray(pcm, dtype=np.float32).reshape(-1)
+                if arr.size == 0 or sr <= 0:
+                    return False
+                res_vx = MESH.post_bytes_json(
+                    "voice",
+                    "/internal/voice/play-pcm",
+                    arr.tobytes(),
+                    params={"sr": int(sr), "kind": str(kind)},
+                    timeout=8.0,
+                    default=None,
+                )
+                return bool(isinstance(res_vx, dict) and res_vx.get("ok"))
             return self.voice._play_pcm_blocking(
                 pcm, sr, lead_ms=160, tail_ms=120, target_peak=0.84, kind=kind, allow_router=False
             )
@@ -18726,7 +18906,7 @@ def create_app(service: ArmoryCamService) -> Flask:
         state_obj = body.get("state") if isinstance(body.get("state"), dict) else None
         workout_active = bool(body.get("workoutActive", False))
         source_url = str(body.get("sourceUrl") or "")
-        remote_ts, ts_detail = service.is_remote_tailscale_client(request.remote_addr)
+        remote_ts, ts_detail = service.is_remote_tailscale_client(effective_client_ip())
         if workout_active and remote_ts:
             return jsonify(
                 {
@@ -18783,7 +18963,7 @@ def create_app(service: ArmoryCamService) -> Flask:
             cfg = WallboardConfig.from_dict(service.wallboard_cfg.to_dict())
             url = service.effective_wallboard_url()
         if not force:
-            remote_ts, ts_detail = service.is_remote_tailscale_client(request.remote_addr)
+            remote_ts, ts_detail = service.is_remote_tailscale_client(effective_client_ip())
             if remote_ts:
                 service.log.info("Wallboard ADB auto-wake suppressed (%s)", ts_detail)
                 return jsonify(
@@ -18841,6 +19021,8 @@ def create_app(service: ArmoryCamService) -> Flask:
             return jsonify({"ok": False, "error": "Invalid replay payload"}), 400
         if bool(body.get("clear", False)):
             service.wallboard.set_replay(None)
+            if service.role == "hub":
+                MESH.fire_and_forget_post("voice", "/internal/voice/notify", {"action": "invalidateFlags"})
             return jsonify({"ok": True, "replay": None})
         rep_url = str(body.get("url") or "").strip()
         if not rep_url:
@@ -18860,8 +19042,10 @@ def create_app(service: ArmoryCamService) -> Flask:
             "trimEndSec": t1,
         }
         saved = service.wallboard.set_replay(replay_obj)
+        if service.role == "hub":
+            MESH.fire_and_forget_post("voice", "/internal/voice/notify", {"action": "invalidateFlags"})
         if bool(body.get("wake", True)):
-            remote_ts, _ = service.is_remote_tailscale_client(request.remote_addr)
+            remote_ts, _ = service.is_remote_tailscale_client(effective_client_ip())
             if not remote_ts:
                 with service.lock:
                     wcfg = WallboardConfig.from_dict(service.wallboard_cfg.to_dict())
@@ -21128,7 +21312,7 @@ def create_app(service: ArmoryCamService) -> Flask:
         excl = bool(body["excludeMainTv"]) if isinstance(body, dict) and "excludeMainTv" in body else None
         ua = str(request.headers.get("User-Agent") or "").strip()[:80]
         ref = str(request.headers.get("Referer") or "").strip()[:60]
-        caller = f"{request.remote_addr or '?'} | {ua}" + (f" | ref={ref}" if ref else "")
+        caller = f"{effective_client_ip() or '?'} | {ua}" + (f" | ref={ref}" if ref else "")
         res = service.shows.fire_show(show_id, async_run=True, exclude_main_tv=excl, source="http", caller=caller)
         return jsonify(res), (200 if res.get("ok") else 400)
 
@@ -21615,6 +21799,16 @@ def create_app(service: ArmoryCamService) -> Flask:
         with service.lock:
             ret_days = service.retention_days
         audio_avail = service.room_audio.has_audio(start_ms, end_ms)
+        if not audio_avail and service.role == "recorder":
+            vx_aud = MESH.get_json(
+                "voice",
+                "/internal/voice/has-audio",
+                params={"startMs": start_ms, "endMs": end_ms},
+                timeout=0.35,
+                default=None,
+            )
+            if isinstance(vx_aud, dict) and vx_aud.get("hasAudio"):
+                audio_avail = True
         resp = jsonify({"ok": True, "retentionDays": ret_days, "cameras": cams, "audioAvailable": audio_avail})
         resp.headers["Cache-Control"] = "no-store"
         return resp
@@ -22076,6 +22270,20 @@ def create_app(service: ArmoryCamService) -> Flask:
             asid = service.active_session_id
             aname = service.active_session_name
             lp_ms = int(service._last_poll_ok_ms)
+            live_ring = {
+                r_slug: [
+                    {
+                        "path": str(seg.path),
+                        "startMs": int(seg.start_ms),
+                        "endMs": int(seg.end_ms),
+                        "energy": float(seg.energy),
+                        "camera": str(seg.camera),
+                    }
+                    for seg in segs[-64:]
+                ]
+                for r_slug, segs in service.ring_segments.items()
+                if segs
+            }
         return jsonify(
             {
                 "ok": True,
@@ -22085,11 +22293,19 @@ def create_app(service: ArmoryCamService) -> Flask:
                 "activeSessionName": aname,
                 "lastPollOkMs": lp_ms,
                 "capturingSlugs": cap_slugs,
+                "liveRingSegments": live_ring,
                 "cameras": cams,
                 "backup247": service.backup247_status(),
                 "preview": service.preview_drive_info(),
             }
         )
+
+    @app.post("/internal/recorder/resume")
+    def internal_recorder_resume() -> Response:
+        body = request.get_json(silent=True) or {}
+        sid = str(body.get("sessionId") or "").strip() or None
+        service.resume_session(sid)
+        return jsonify({"ok": True, "recording": bool(service.recording), "activeSessionId": service.active_session_id})
 
     @app.post("/internal/recorder/touch")
     def internal_recorder_touch() -> Response:
@@ -22142,6 +22358,28 @@ def create_app(service: ArmoryCamService) -> Flask:
         service.room_audio.mark_activity(hold_sec=hold)
         return jsonify({"ok": True})
 
+    @app.get("/internal/voice/has-audio")
+    def internal_voice_has_audio() -> Response:
+        try:
+            s_ms = int(request.args.get("startMs") or 0)
+            e_ms = int(request.args.get("endMs") or 0)
+        except (TypeError, ValueError):
+            return jsonify({"ok": False, "hasAudio": False}), 400
+        return jsonify({"ok": True, "hasAudio": bool(e_ms > s_ms and service.room_audio.has_audio(s_ms, e_ms))})
+
+    @app.post("/internal/voice/play-pcm")
+    def internal_voice_play_pcm() -> Response:
+        sr = int(request.args.get("sr") or 24000)
+        kind = str(request.args.get("kind") or "tts")
+        raw = request.get_data(cache=False)
+        if not raw or len(raw) % 4 != 0 or sr <= 0:
+            return jsonify({"ok": False, "reason": "empty"})
+        mono_pcm = np.frombuffer(raw, dtype=np.float32)
+        ok = service.voice._play_pcm_blocking(
+            mono_pcm, sr, lead_ms=160, tail_ms=120, target_peak=0.84, kind=kind, allow_router=False
+        )
+        return jsonify({"ok": bool(ok)})
+
     @app.post("/internal/voice/extract-audio")
     def internal_voice_extract_audio() -> Response:
         body = request.get_json(silent=True) or {}
@@ -22174,6 +22412,16 @@ def create_app(service: ArmoryCamService) -> Flask:
             service.voice.stop_s330_playback()
         elif act == "clickerSleep":
             service.trigger_clicker_sleep_async(reason=str(body.get("reason") or "workout_finished"))
+        elif act == "invalidateFlags":
+            service._hub_flags_cache = (0.0, {})
+        elif act == "pushTestPcm":
+            sr = int(body.get("sr") or 16000)
+            dur_sec = max(0.5, min(10.0, float(body.get("durationSec") or 4.0)))
+            end_s = float(body.get("endEpochSec") or time.time())
+            t_arr = np.linspace(0.0, dur_sec, int(sr * dur_sec), endpoint=False, dtype=np.float32)
+            pcm = (0.25 * np.sin(2.0 * np.pi * 440.0 * t_arr)).astype(np.float32)
+            service.room_audio.mark_activity(hold_sec=60.0)
+            service.room_audio.push_pcm(pcm, sr, end_s)
         return jsonify({"ok": True})
 
     @app.get("/internal/clips/state")
@@ -22242,6 +22490,23 @@ def create_app(service: ArmoryCamService) -> Flask:
         if act == "commit_done":
             armed = service.active_server_armed_clip()
             if armed is not None:
+                phone_session_live = bool(body.get("phoneSessionLive", False))
+                if not phone_session_live:
+                    clips = service.cut_server_armed_or_recent_clip(mode="armed", camera=cam)
+                    ok = bool(clips)
+                    speech = "Clip saved" if ok else "Could not save clip"
+                    return jsonify(
+                        {
+                            "handled": True,
+                            "alwaysReadback": True,
+                            "ok": ok,
+                            "target": "camera",
+                            "action": act,
+                            "speech": speech,
+                            "ackText": "✓ Clip saved on OptiPlex" if ok else "✗ No matching video segments",
+                            "clips": clips,
+                        }
+                    )
                 service._schedule_armed_clip_fallback(
                     armed_at_ms=int(armed["armedAtMs"]),
                     camera=armed.get("camera"),
@@ -22296,6 +22561,37 @@ def create_app(service: ArmoryCamService) -> Flask:
         ok = service._forward_voice_to_wallboard_source(txt)
         return jsonify({"ok": True, "forwarded": bool(ok)})
 
+    @app.get("/internal/hub/wallboard-state")
+    def internal_hub_wallboard_state() -> Response:
+        try:
+            raw = service.wallboard.current_state_json()
+            state_obj = json.loads(raw) if raw else {}
+        except Exception:
+            state_obj = {}
+        return jsonify({"ok": True, "state": state_obj})
+
+    @app.post("/internal/hub/bump-wallboard")
+    def internal_hub_bump_wallboard() -> Response:
+        service.wallboard.bump_injected_state()
+        return jsonify({"ok": True})
+
+    @app.get("/internal/hub/diag-state")
+    def internal_hub_diag_state() -> Response:
+        live = str(request.args.get("live") or "0").strip() in ("1", "true", "yes")
+        return jsonify(
+            {
+                "ok": True,
+                "houseAudio": service.house_audio.status_dict(live_probe=live),
+                "cardioNodes": service.cardio_nodes.status_dict(),
+            }
+        )
+
+    @app.post("/internal/hub/test-play")
+    def internal_hub_test_play() -> Response:
+        body = request.get_json(silent=True) or {}
+        res = service.play_house_audio_test(body if isinstance(body, dict) else {})
+        return jsonify(res if isinstance(res, dict) else {"ok": False})
+
     @app.post("/internal/hub/voice-local-cmd")
     def internal_hub_voice_local_cmd() -> Response:
         body = request.get_json(silent=True) or {}
@@ -22305,8 +22601,15 @@ def create_app(service: ArmoryCamService) -> Flask:
                 service.voice.context_active = bool(body["contextActive"])
             if "wallboardActive" in body:
                 service.voice.wallboard_active = bool(body["wallboardActive"])
+            if isinstance(body.get("wakeWord"), str) and body["wakeWord"].strip():
+                service.voice.cfg.wake_word = body["wakeWord"].strip()
+            if isinstance(body.get("lastMeta"), dict):
+                service.voice._last_local_meta = dict(body["lastMeta"])
         res = service._handle_local_voice_command(txt)
-        return jsonify(res if isinstance(res, dict) else {"handled": False})
+        if isinstance(res, dict):
+            clean_res = {k: v for k, v in res.items() if not callable(v)}
+            return jsonify(clean_res)
+        return jsonify({"handled": False})
 
     @app.post("/internal/hub/denon-preset")
     def internal_hub_denon_preset() -> Response:

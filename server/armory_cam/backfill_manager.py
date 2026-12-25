@@ -27,7 +27,12 @@ from flask import Response, jsonify, request
 DEFAULT_AUTO_THRESHOLD = 10
 DEFAULT_LAN_BASE = "http://192.168.1.152:8766"
 _SLUG_RE = re.compile(r"^[A-Za-z0-9._-]{4,64}$")
-_STATE_LOCK = threading.RLock()
+def _state_file_lock(root: Path):
+    try:
+        from .file_locks import InterProcessFileLock
+    except ImportError:
+        from file_locks import InterProcessFileLock  # type: ignore[no-redef]
+    return InterProcessFileLock(Path(root) / "audits" / ".backfill_state.lock", timeout_sec=15.0)
 
 
 def _now_iso() -> str:
@@ -80,7 +85,7 @@ def _default_trust_state() -> dict[str, Any]:
 
 
 def load_trust_state(root: Path) -> dict[str, Any]:
-    with _STATE_LOCK:
+    with _state_file_lock(root):
         raw = _read_json(trust_state_path(root), None)
         base = _default_trust_state()
         if isinstance(raw, dict):
@@ -102,7 +107,7 @@ def load_trust_state(root: Path) -> dict[str, Any]:
 
 
 def save_trust_state(root: Path, state: dict[str, Any]) -> dict[str, Any]:
-    with _STATE_LOCK:
+    with _state_file_lock(root):
         state["updatedAt"] = _now_iso()
         if isinstance(state.get("history"), list) and len(state["history"]) > 40:
             state["history"] = state["history"][-40:]
@@ -117,7 +122,7 @@ def set_trust_mode(
     reset_streak: bool = False,
     reason: str = "",
 ) -> dict[str, Any]:
-    with _STATE_LOCK:
+    with _state_file_lock(root):
         st = load_trust_state(root)
         if mode in ("review", "auto"):
             st["mode"] = mode
@@ -239,7 +244,7 @@ def record_backfill_decision(
         "fileName": file_name,
     }
 
-    with _STATE_LOCK:
+    with _state_file_lock(root):
         fb_p = feedback_log_path(root)
         fb_p.parent.mkdir(parents=True, exist_ok=True)
         with fb_p.open("a", encoding="utf-8") as fh:
@@ -303,7 +308,7 @@ def _load_pending_doc(root: Path) -> dict[str, Any]:
 def enqueue_phone_attachments(root: Path, entries: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     if not entries:
         return []
-    with _STATE_LOCK:
+    with _state_file_lock(root):
         doc = _load_pending_doc(root)
         by_id: dict[str, dict[str, Any]] = {}
         order: list[str] = []
@@ -338,7 +343,7 @@ def enqueue_phone_unattach(
     set_id: str,
     video_items: Sequence[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    with _STATE_LOCK:
+    with _state_file_lock(root):
         doc = _load_pending_doc(root)
         unattach = list(doc["unattach"])
         existing_ids = {str(u.get("videoId") or "") for u in unattach if u.get("status") == "pending"}
@@ -390,7 +395,7 @@ def _load_drive_urls_by_filename(clips_root: Path | None) -> dict[str, str]:
 
 
 def list_pending_phone_attachments(root: Path, *, clips_root: Path | None = None) -> dict[str, Any]:
-    with _STATE_LOCK:
+    with _state_file_lock(root):
         doc = _load_pending_doc(root)
         drive_map = _load_drive_urls_by_filename(clips_root or (Path(root) / "clips"))
         atts = []
@@ -415,7 +420,7 @@ def ack_phone_attachments(
     id_set = {str(x).strip() for x in ids if str(x).strip()}
     un_set = {str(x).strip() for x in unattach_ids if str(x).strip()}
     now_ms = int(time.time() * 1000)
-    with _STATE_LOCK:
+    with _state_file_lock(root):
         doc = _load_pending_doc(root)
         acked_att = 0
         acked_un = 0
@@ -552,7 +557,7 @@ def approve_backfill_set(
     if not audit_json.is_file():
         return {"ok": False, "error": f"Clip audit {slug} not found", "status": 404}
 
-    with _STATE_LOCK:
+    with _state_file_lock(root):
         report = _read_json(audit_json, None)
         if not isinstance(report, dict):
             return {"ok": False, "error": "Invalid audit JSON", "status": 500}
@@ -719,7 +724,7 @@ def reject_backfill_set(
     if not audit_json.is_file():
         return {"ok": False, "error": f"Clip audit {slug} not found", "status": 404}
 
-    with _STATE_LOCK:
+    with _state_file_lock(root):
         report = _read_json(audit_json, None)
         if not isinstance(report, dict):
             return {"ok": False, "error": "Invalid audit JSON", "status": 500}
@@ -782,7 +787,7 @@ def criticize_backfill_set(
     if not audit_json.is_file():
         return {"ok": False, "error": f"Clip audit {slug} not found", "status": 404}
 
-    with _STATE_LOCK:
+    with _state_file_lock(root):
         report = _read_json(audit_json, None)
         if not isinstance(report, dict):
             return {"ok": False, "error": "Invalid audit JSON", "status": 500}

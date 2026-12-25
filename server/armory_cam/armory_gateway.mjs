@@ -135,11 +135,34 @@ function isLongLivedStreamPath(rawUrl) {
   );
 }
 
+function isLoopbackAddr(addr) {
+  const s = String(addr || "").trim();
+  return s === "127.0.0.1" || s === "::1" || s === "::ffff:127.0.0.1";
+}
+
+function resolveTrustedClientIp(req) {
+  const remoteIp = String(req.socket?.remoteAddress || "127.0.0.1").trim();
+  if (isLoopbackAddr(remoteIp)) {
+    const priorXff = String(req.headers["x-forwarded-for"] || "").trim();
+    if (priorXff) {
+      const hops = priorXff
+        .split(",")
+        .map((h) => h.trim())
+        .filter(Boolean);
+      if (hops.length > 0) return hops[hops.length - 1];
+    }
+  }
+  return remoteIp;
+}
+
 function buildProxyHeaders(req) {
   const headers = { ...req.headers };
+  delete headers["x-armory-client-ip"];
   const remoteIp = req.socket?.remoteAddress || "127.0.0.1";
+  const trustedClientIp = resolveTrustedClientIp(req);
   const priorXff = headers["x-forwarded-for"];
   headers["x-forwarded-for"] = priorXff ? `${priorXff}, ${remoteIp}` : remoteIp;
+  headers["x-armory-client-ip"] = trustedClientIp;
   if (req.headers.host) headers["x-forwarded-host"] = req.headers.host;
   headers["x-forwarded-proto"] = "http";
   return headers;
@@ -446,4 +469,14 @@ if (import.meta.url === `file:///${process.argv[1]?.replace(/\\/g, "/")}` || pro
   };
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
+  const supPid = Number(process.env.ARMORY_SUPERVISOR_PID || 0);
+  if (supPid > 0) {
+    setInterval(() => {
+      try {
+        process.kill(supPid, 0);
+      } catch {
+        shutdown();
+      }
+    }, 1500).unref();
+  }
 }

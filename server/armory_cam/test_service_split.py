@@ -421,6 +421,306 @@ class TestDiscreteSupervisorCluster(unittest.TestCase):
         self.assertEqual(hr_cmd.get("x-armory-service"), "voice")
         self.assertFalse(json.loads(raw_rcmd.decode("utf-8")).get("connected", True))
 
+    def test_04c_tailscale_away_guard_and_client_ip_forwarding(self) -> None:
+        gw = self.ports["gateway"]
+        # Proxied Tailscale peer IP (100.101.102.103) arriving via local lan_gateway X-Forwarded-For
+        # must propagate to service_hub.py and trigger away-guard auto-wake suppression!
+        c_ts, _, raw_ts = _http_req(
+            gw,
+            "POST",
+            "/api/wallboard/state",
+            body={"workoutActive": True, "state": {"mode": "lift", "title": "Away Lift"}},
+            headers={"X-Forwarded-For": "100.101.102.103", "X-Armory-Client-Ip": "192.168.1.50"},
+        )
+        self.assertEqual(c_ts, 200)
+        ts_doc = json.loads(raw_ts.decode("utf-8"))
+        self.assertTrue(ts_doc.get("suppressedAutoWake"), f"Tailscale away-guard bypassed behind gateway: {ts_doc}")
+
+    def test_04d_voice_diagnostics_camera_arm_commit_and_replay_cancel(self) -> None:
+        gw = self.ports["gateway"]
+        hub_p = self.ports["hub"]
+        clips_p = self.ports["clips"]
+
+        # 1. Full diagnostics over /internal/hub/voice-local-cmd MUST NOT crash with 500 callable serialization!
+        c_fdiag, _, raw_fdiag = _http_req(
+            hub_p,
+            "POST",
+            "/internal/hub/voice-local-cmd",
+            body={"transcript": "Hey Jarvis, run full diagnostics", "contextActive": False, "wallboardActive": False},
+        )
+        self.assertEqual(c_fdiag, 200)
+        fdiag_doc = json.loads(raw_fdiag.decode("utf-8"))
+        self.assertTrue(fdiag_doc.get("handled"))
+
+        # 2. Quick diagnostics with Clicker source preserves "on the clicker" and via voice inject returns localHandled
+        c_qdiag, _, raw_qdiag = _http_req(
+            hub_p,
+            "POST",
+            "/internal/hub/voice-local-cmd",
+            body={
+                "transcript": "Hey Jarvis, voice test",
+                "contextActive": False,
+                "wallboardActive": False,
+                "lastMeta": {"source": "armoryclicker"},
+            },
+        )
+        self.assertEqual(c_qdiag, 200)
+        qdiag_doc = json.loads(raw_qdiag.decode("utf-8"))
+        self.assertIn("on the clicker", qdiag_doc.get("speech", ""))
+
+        # Set production wake word ("hey jarvis") on Voice and verify full diagnostics + replay cancel end-to-end
+        _http_req(gw, "POST", "/api/voice/config", body={"wakeWord": "hey jarvis"})
+
+        c_inj_diag, _, raw_inj_diag = _http_req(
+            gw,
+            "POST",
+            "/api/voice/inject",
+            body={"transcript": "Hey Jarvis, run full diagnostics", "fromOww": True},
+        )
+        self.assertEqual(c_inj_diag, 200)
+        self.assertTrue(json.loads(raw_inj_diag.decode("utf-8")).get("entry", {}).get("localHandled"))
+
+        # 3. Armed server clip + "Hey Jarvis, done" with no phone session live immediately handles commit_done
+        c_arm, _, raw_arm = _http_req(
+            clips_p,
+            "POST",
+            "/internal/clips/voice-cam-cmd",
+            body={"transcript": "Hey Jarvis, guest record rack cam", "wakeWord": "hey jarvis", "phoneSessionLive": False},
+        )
+        self.assertEqual(c_arm, 200)
+        self.assertTrue(json.loads(raw_arm.decode("utf-8")).get("handled"))
+
+        c_done, _, raw_done = _http_req(
+            clips_p,
+            "POST",
+            "/internal/clips/voice-cam-cmd",
+            body={"transcript": "Hey Jarvis, done", "wakeWord": "hey jarvis", "phoneSessionLive": False},
+        )
+        self.assertEqual(c_done, 200)
+        done_doc = json.loads(raw_done.decode("utf-8"))
+        self.assertTrue(done_doc.get("handled"), f"commit_done with no phone session should handle immediately: {done_doc}")
+        self.assertEqual(done_doc.get("action"), "commit_done")
+
+        # 4. Active Wallboard replay on Hub closed via "Hey Jarvis, cancel" on Voice
+        c_rep, _, _ = _http_req(
+            gw,
+            "POST",
+            "/api/wallboard/replay",
+            body={"url": "/clips/test.mp4", "title": "Squat Replay", "wake": False},
+        )
+        self.assertEqual(c_rep, 200)
+        c_inj_can, _, raw_can = _http_req(
+            gw,
+            "POST",
+            "/api/voice/inject",
+            body={"transcript": "Hey Jarvis, cancel", "fromOww": True},
+        )
+        self.assertEqual(c_inj_can, 200)
+        self.assertTrue(json.loads(raw_can.decode("utf-8")).get("entry", {}).get("localHandled"))
+
+    def test_04e_auto_clip_recent_delegates_resume_to_recorder_and_reads_hub_wallboard(self) -> None:
+        gw = self.ports["gateway"]
+        clips_p = self.ports["clips"]
+        rec_p = self.ports["recorder"]
+
+        # Start and pause session on Recorder, push live lift sets to Hub Wallboard
+        _http_req(gw, "POST", "/api/session/start", body={"sessionId": "resume_test", "name": "Upper 1"})
+        _http_req(gw, "POST", "/api/session/pause", body={"sessionId": "resume_test"})
+        _http_req(
+            gw,
+            "POST",
+            "/api/wallboard/state",
+            body={
+                "workoutActive": True,
+                "state": {
+                    "mode": "lift",
+                    "lift": {
+                        "allExercises": [
+                            {"exName": "Barbell Bench Press", "sets": [{"id": "set_b1", "r": 8}]}
+                        ]
+                    },
+                },
+            },
+        )
+
+        # Trigger auto_clip_recent on Clips -> must resume Recorder via IPC without spawning capture workers in Clips!
+        c_ac, h_ac, _ = _http_req(
+            gw,
+            "POST",
+            "/api/clip/auto-recent",
+            body={
+                "sessionId": "resume_test",
+                "exName": "Barbell Bench Press",
+                "setId": "set_b1",
+                "setAtMs": int(time.time() * 1000),
+                "cameras": ["Rack Cam"],
+                "trackPolicy": {"primary": "pose_v2", "fallback": "motion"},
+            },
+        )
+        self.assertEqual(c_ac, 200)
+        self.assertEqual(h_ac.get("x-armory-service"), "clips")
+
+        _, _, raw_rec = _http_req(rec_p, "GET", "/internal/recorder/state")
+        rec_doc = json.loads(raw_rec.decode("utf-8"))
+        self.assertTrue(rec_doc.get("recording"))
+        self.assertFalse(rec_doc.get("paused"))
+
+        _, _, raw_clips_rec = _http_req(clips_p, "GET", "/internal/recorder/state")
+        clips_rec_doc = json.loads(raw_clips_rec.decode("utf-8"))
+        self.assertEqual(clips_rec_doc.get("capturingSlugs"), [])
+
+        _http_req(gw, "POST", "/api/session/stop", body={"sessionId": "resume_test"})
+        _http_req(gw, "POST", "/api/wallboard/sleep", body={"reason": "workout_finished"})
+
+    def test_04f_clicker_telemetry_pushes_live_wallboard_sse_frame(self) -> None:
+        gw = self.ports["gateway"]
+        conn = http.client.HTTPConnection("127.0.0.1", gw, timeout=4.0)
+        try:
+            conn.request("GET", "/wallboard/events")
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 200)
+            # Drain initial snapshot SSE frame
+            initial_line = resp.readline().decode("utf-8", errors="replace")
+            self.assertTrue(initial_line.startswith("data:"))
+            _ = resp.readline()
+
+            # Update Clicker battery on Voice -> Hub Wallboard SSE must emit updated battPct without phone push!
+            _http_req(
+                gw,
+                "POST",
+                "/api/clicker/telemetry",
+                body={"event": "heartbeat", "batt_pct": 93, "batt_v": 4.11, "ip": "192.168.1.35"},
+            )
+            pushed_line = resp.readline().decode("utf-8", errors="replace")
+            self.assertIn('"battPct": 93', pushed_line.replace('"battPct":93', '"battPct": 93'))
+        finally:
+            conn.close()
+
+    def test_04g_cross_process_clip_cut_and_live_ram_ring_audio_mux(self) -> None:
+        from datetime import datetime
+        import shutil
+
+        ff_bin = r"C:\Users\davef\Tools\ffmpeg\bin\ffmpeg.exe"
+        fp_bin = r"C:\Users\davef\Tools\ffmpeg\bin\ffprobe.exe"
+        if not Path(ff_bin).is_file():
+            ff_bin = shutil.which("ffmpeg") or ""
+            fp_bin = shutil.which("ffprobe") or ""
+        if not ff_bin or not fp_bin:
+            self.skipTest("ffmpeg/ffprobe not available")
+
+        gw = self.ports["gateway"]
+        voice_p = self.ports["voice"]
+
+        # Align segment start timestamp to exact whole second (seg_YYYYMMDD_HHMMSS.ts)
+        base_sec = int(time.time()) - 6
+        start_ms = base_sec * 1000
+        end_ms = start_ms + 4000
+        seg_dt = datetime.fromtimestamp(base_sec)
+        ring_dir = self.cam_root / "ring" / "rack_cam"
+        ring_dir.mkdir(parents=True, exist_ok=True)
+        seg_path = ring_dir / f"seg_{seg_dt.strftime('%Y%m%d_%H%M%S')}.ts"
+
+        subprocess.run(
+            [
+                ff_bin,
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=size=320x240:rate=24",
+                "-t",
+                "4.5",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-pix_fmt",
+                "yuv420p",
+                "-f",
+                "mpegts",
+                str(seg_path),
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=True,
+        )
+
+        # Push 5s of pure RAM-ring PCM into service_voice.py (zero .m4a flushed to disk!)
+        _http_req(
+            voice_p,
+            "POST",
+            "/internal/voice/notify",
+            body={"action": "pushTestPcm", "sr": 16000, "durationSec": 5.0, "endEpochSec": base_sec + 4.5},
+        )
+
+        # Recorder /api/tape/angles must detect audioAvailable=True across processes from Voice's RAM ring!
+        c_ang, h_ang, raw_ang = _http_req(
+            gw,
+            "GET",
+            f"/api/tape/angles?startMs={start_ms}&endMs={end_ms}",
+        )
+        self.assertEqual(c_ang, 200)
+        self.assertEqual(h_ang.get("x-armory-service"), "recorder")
+        self.assertTrue(json.loads(raw_ang.decode("utf-8")).get("audioAvailable"))
+
+        # Cut clip with includeAudio=True through gateway -> Clips cuts Recorder's .ts & muxes Voice's RAM-ring audio!
+        c_cut, h_cut, raw_cut = _http_req(
+            gw,
+            "POST",
+            "/api/clip",
+            body={
+                "camera": "Rack Cam",
+                "exName": "Low Bar Squat",
+                "startMs": start_ms,
+                "endMs": end_ms,
+                "includeAudio": True,
+            },
+            timeout=20.0,
+        )
+        self.assertEqual(c_cut, 200, f"Cross-process clip cut failed: {raw_cut!r}")
+        self.assertEqual(h_cut.get("x-armory-service"), "clips")
+        cut_doc = json.loads(raw_cut.decode("utf-8"))
+        self.assertTrue(cut_doc.get("ok"))
+        lan_url = str(cut_doc.get("lanUrl") or (cut_doc.get("clips") or [{}])[0].get("lanUrl") or "")
+        self.assertTrue(lan_url.startswith("/clips/"), f"Unexpected lanUrl: {cut_doc}")
+
+        mp4_rel = lan_url[len("/clips/") :]
+        mp4_path = self.cam_root / "clips" / mp4_rel
+        self.assertTrue(mp4_path.is_file())
+
+        def _stream_types(p: Path) -> set[str]:
+            pr = subprocess.run(
+                [fp_bin, "-v", "error", "-show_entries", "stream=codec_type", "-of", "json", str(p)],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            pdoc = json.loads(pr.stdout)
+            return {str(s.get("codec_type")) for s in (pdoc.get("streams") or [])}
+
+        self.assertEqual(_stream_types(mp4_path), {"video", "audio"})
+
+        # Strip audio via POST /api/clip/audio -> video only, then re-add from Voice RAM ring -> video + audio!
+        c_mute, _, _ = _http_req(
+            gw,
+            "POST",
+            "/api/clip/audio",
+            body={"lanUrl": lan_url, "includeAudio": False},
+            timeout=15.0,
+        )
+        self.assertEqual(c_mute, 200)
+        self.assertEqual(_stream_types(mp4_path), {"video"})
+
+        c_unmute, _, _ = _http_req(
+            gw,
+            "POST",
+            "/api/clip/audio",
+            body={"lanUrl": lan_url, "includeAudio": True},
+            timeout=15.0,
+        )
+        self.assertEqual(c_unmute, 200)
+        self.assertEqual(_stream_types(mp4_path), {"video", "audio"})
+
     def test_05_fault_isolation_and_supervisor_self_heal(self) -> None:
         gw = self.ports["gateway"]
         _, _, raw_h = _http_req(gw, "GET", "/api/services/health")

@@ -29,10 +29,11 @@ def create_photo_vault_app(archive_root: Path | None = None, *, prewarm: bool | 
     app = Flask("armory-photo-vault")
     app.config["MAX_CONTENT_LENGTH"] = 64 * 1024 * 1024
     eff_prewarm = (os.environ.get("ARMORY_PHOTO_PREWARM", "1") != "0") if prewarm is None else bool(prewarm)
+    eager_siglip = os.environ.get("ARMORY_PHOTO_PREWARM_SIGLIP", "0") == "1"
     install_common_middleware(
         app,
         "photo_vault",
-        extra_health_fn=lambda: {"gpuDisabled": True, "prewarm": eff_prewarm},
+        extra_health_fn=lambda: {"gpuDisabled": True, "prewarm": eff_prewarm, "lazySiglip": not eager_siglip},
     )
     if archive_root is not None:
         register_photo_vault_routes(app, archive_root=archive_root, prewarm=eff_prewarm)

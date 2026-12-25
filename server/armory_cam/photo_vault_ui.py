@@ -3284,12 +3284,24 @@ def register_photo_vault_routes(
             summary_cache["data"] = dict(summ)
         return summ
 
-    if prewarm:
+    siglip_warm_started = False
+    siglip_warm_lock = threading.Lock()
+
+    def _ensure_siglip_warm_async() -> None:
+        nonlocal siglip_warm_started
+        with siglip_warm_lock:
+            if siglip_warm_started:
+                return
+            siglip_warm_started = True
         try:
             _, pai, _, _ = _load_photo_modules()
             pai.warm_siglip_text_async(archive_root)
         except Exception:
             pass
+
+    if prewarm:
+        if os.environ.get("ARMORY_PHOTO_PREWARM_SIGLIP", "0") == "1":
+            _ensure_siglip_warm_async()
         try:
             import phone_sync_backfill as psb  # type: ignore
 
@@ -3300,6 +3312,8 @@ def register_photo_vault_routes(
 
     @app.get("/photo-search")
     def photo_search_page() -> Response:
+        if prewarm:
+            _ensure_siglip_warm_async()
         return Response(PHOTO_SEARCH_HTML, mimetype="text/html; charset=utf-8")
 
     @app.get("/api/photo-vault/summary")

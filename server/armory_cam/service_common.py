@@ -86,6 +86,15 @@ def is_loopback_request() -> bool:
     return addr in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
 
 
+def effective_client_ip() -> str:
+    """Return real client IP behind `armory_gateway.mjs` while refusing untrusted external spoofing."""
+    if is_loopback_request():
+        gw_ip = (request.headers.get("X-Armory-Client-Ip") or "").strip()
+        if gw_ip:
+            return gw_ip
+    return (request.remote_addr or "").strip()
+
+
 def parse_http_range(range_header: str | None, file_size: int) -> tuple[int, int] | None | str:
     if not range_header:
         return None
@@ -303,6 +312,38 @@ def run_wsgi_service(
                 signal.signal(sig_obj, _shutdown)
             except (OSError, ValueError):
                 pass
+
+    sup_pid_str = os.environ.get("ARMORY_SUPERVISOR_PID", "").strip()
+    if sup_pid_str.isdigit() and int(sup_pid_str) > 0:
+        sup_pid = int(sup_pid_str)
+
+        def _watch_supervisor_proc() -> None:
+            if os.name == "nt":
+                import ctypes
+
+                k32 = ctypes.windll.kernel32
+                k32.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+                k32.OpenProcess.restype = ctypes.c_void_p
+                k32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+                k32.WaitForSingleObject.restype = ctypes.c_ulong
+                k32.CloseHandle.argtypes = [ctypes.c_void_p]
+                h_proc = k32.OpenProcess(0x00100000, 0, sup_pid)  # SYNCHRONIZE
+                if not h_proc:
+                    return
+                try:
+                    k32.WaitForSingleObject(h_proc, 0xFFFFFFFF)
+                finally:
+                    k32.CloseHandle(h_proc)
+            else:
+                while os.getppid() == sup_pid:
+                    time.sleep(1.5)
+            log.info("[%s] Supervisor pid=%d exited; shutting down worker cleanly...", service_name, sup_pid)
+            try:
+                server.shutdown()
+            except Exception:
+                pass
+
+        threading.Thread(target=_watch_supervisor_proc, name=f"{service_name}-sup-watch", daemon=True).start()
 
     log.info("[%s] Listening on http://%s:%d (root=%s, pid=%d)", service_name, host, eff_port, eff_root, os.getpid())
     try:

@@ -219,7 +219,7 @@ function superviseWorker(spec) {
 
     const child = spawn(spec.cmd, spec.args, {
       cwd: __dirname,
-      env: { ...baseEnv, ...spec.env },
+      env: { ...baseEnv, ...spec.env, ARMORY_SUPERVISOR_PID: String(process.pid) },
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
     });
