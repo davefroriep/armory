@@ -237,12 +237,20 @@ export async function fetchFullActivities(oldest: string, newest: string): Promi
   return res.json();
 }
 
+/** Fetches a single Intervals.icu activity by ID (used when pulling repaired workouts back to the phone). */
+export async function fetchActivity(activityId: string): Promise<IntervalsActivityFull> {
+  const res = await call(`/activity/${encodeURIComponent(activityId)}`);
+  return res.json();
+}
+
 export interface IntervalsActivityStreams {
   time: number[];
   watts?: (number | null)[];
   cadence?: (number | null)[];
   heartrate?: (number | null)[];
   distance?: (number | null)[];
+  velocity_smooth?: (number | null)[];
+  altitude?: (number | null)[];
 }
 
 export async function fetchActivityStreams(

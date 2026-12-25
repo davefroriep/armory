@@ -3,9 +3,11 @@ import { fmtPace, paceSecPerMile } from '../domain/gps';
 import { routeFromSamples, routeSvg } from '../domain/route';
 import { computeRuckMileSplits, computeRuckVertGainFt } from '../domain/ruckHud';
 import { RPE_STEPS, rpeLabel } from '../domain/rpe';
+import { hasKey } from '../intervals/api';
 import { getMeta, getSamples, metaSaved, putMeta } from '../store/db';
 import { getSettings } from '../store/settings';
 import { EQUIPMENT_LABEL } from '../types';
+import { pullCardioFromIntervals } from '../workout/repair';
 import { buildCardioShareModel, type CardioShareModel } from '../workout/share';
 import { discard, syncWorkout } from '../workout/sync';
 import { openCardioShareCard, paintCardioShareCanvas } from './cardioShare';
@@ -135,6 +137,15 @@ export function cardioWorkoutScreen(root: HTMLElement, args: string[]): () => vo
         ${splitsHtml}
         ${zoneBars}`;
 
+      const canResync = !!m.activityId && hasKey();
+      const actionRowHtml = shareModel && canResync
+        ? `<div class="sum-sec-row"><button class="btn" type="button" data-act="share">Share card</button><button class="btn" type="button" data-act="resync">Re-sync Intervals</button></div>`
+        : shareModel
+          ? `<button class="btn big" type="button" data-act="share">Share workout card</button>`
+          : canResync
+            ? `<button class="btn big" type="button" data-act="resync">Re-sync from Intervals.icu</button>`
+            : '';
+
       root.innerHTML = `${topbar({ back: backTo, title: titleLbl, share: !!shareModel })}
         <main class="page summary">
           ${shareModel
@@ -149,7 +160,7 @@ export function cardioWorkoutScreen(root: HTMLElement, args: string[]): () => vo
           ${syncHtml}
           <h2 class="sec">EFFORT RATING (RPE)</h2>
           <section class="rpe" id="rpe">${RPE_STEPS.map((r) => `<button data-rpe="${r.value}" class="rpe-${r.value}${m.rpe === r.value ? ' on' : ''}">${r.label}</button>`).join('')}</section>
-          ${shareModel ? `<button class="btn big" type="button" data-act="share">Share workout card</button>` : ''}
+          ${actionRowHtml}
           <button class="btn danger big" type="button" data-act="del">Delete workout</button>
           ${revFooter()}
         </main>`;
@@ -180,11 +191,11 @@ export function cardioWorkoutScreen(root: HTMLElement, args: string[]): () => vo
       const actBtn = t.closest<HTMLButtonElement>('[data-act]');
       const act = actBtn?.dataset.act;
       if (!rpe && !act) return;
-      const m = await getMeta(id);
-      if (dead || !m) return;
-      if (rpe) {
-        busy = true;
-        try {
+      busy = true;
+      try {
+        const m = await getMeta(id);
+        if (dead || !m) return;
+        if (rpe) {
           m.rpe = Number(rpe.dataset.rpe);
           m.patched = false;
           m.upload = 'pending';
@@ -195,39 +206,62 @@ export function cardioWorkoutScreen(root: HTMLElement, args: string[]): () => vo
           if (dead) return;
           toast(`Saved RPE ${m.rpe}/10`);
           void paint();
-        } finally {
-          busy = false;
+          return;
         }
-        return;
-      }
-      if (act === 'retry') {
-        busy = true;
-        if (actBtn) {
-          actBtn.disabled = true;
-          actBtn.textContent = 'Uploading…';
+        if (act === 'retry') {
+          if (actBtn) {
+            actBtn.disabled = true;
+            actBtn.textContent = 'Uploading…';
+          }
+          try {
+            const res = await syncWorkout(m);
+            if (dead) return;
+            toast(res.upload === 'done' ? 'Synced to Intervals.icu' : (res.lastError || 'Sync failed'));
+            void paint();
+          } finally {
+            if (!dead && actBtn?.isConnected) {
+              actBtn.disabled = false;
+              actBtn.textContent = 'Retry upload';
+            }
+          }
+          return;
         }
-        try {
-          const res = await syncWorkout(m);
-          if (dead) return;
-          toast(res.upload === 'done' ? 'Synced to Intervals.icu' : (res.lastError || 'Sync failed'));
-          void paint();
-        } finally {
-          busy = false;
-          if (!dead && actBtn?.isConnected) {
-            actBtn.disabled = false;
-            actBtn.textContent = 'Retry upload';
+        if (act === 'resync' && m.activityId) {
+          const origText = actBtn?.textContent ?? 'Re-sync Intervals';
+          if (actBtn) {
+            actBtn.disabled = true;
+            actBtn.textContent = 'Syncing…';
+          }
+          try {
+            const out = await pullCardioFromIntervals({ workoutId: m.id, activityId: m.activityId });
+            if (dead) return;
+            if (out) {
+              toast('Updated from Intervals.icu');
+              void paint();
+            } else {
+              toast('Nothing new returned from Intervals.icu');
+            }
+          } catch (err) {
+            if (!dead) toast((err as Error)?.message || 'Intervals.icu sync failed');
+          } finally {
+            if (!dead && actBtn?.isConnected) {
+              actBtn.disabled = false;
+              actBtn.textContent = origText;
+            }
+          }
+          return;
+        }
+        if (act === 'del') {
+          const backTo = m.programId === 'ruck' ? '#/calendar' : m.equipment === 'strength' ? '#/strength/history' : (m.equipment === 'airbike' || m.equipment === 'spin' || m.equipment === 'treadmill') ? `#/${m.equipment}` : '#/';
+          if (await confirmSheet('Delete workout?', 'Removes this workout and its 1 Hz samples from your phone. Any Intervals.icu copy stays.', 'Delete', true)) {
+            await discard(id);
+            if (dead) return;
+            toast('Workout deleted');
+            location.hash = backTo;
           }
         }
-        return;
-      }
-      if (act === 'del') {
-        const backTo = m.programId === 'ruck' ? '#/calendar' : m.equipment === 'strength' ? '#/strength/history' : (m.equipment === 'airbike' || m.equipment === 'spin' || m.equipment === 'treadmill') ? `#/${m.equipment}` : '#/';
-        if (await confirmSheet('Delete workout?', 'Removes this workout and its 1 Hz samples from your phone. Any Intervals.icu copy stays.', 'Delete', true)) {
-          await discard(id);
-          if (dead) return;
-          toast('Workout deleted');
-          location.hash = backTo;
-        }
+      } finally {
+        busy = false;
       }
     };
     root.addEventListener('click', onClick);

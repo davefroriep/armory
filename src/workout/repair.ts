@@ -1,7 +1,13 @@
 import { acsmTreadmillKcalPerMin } from '../ble/telemetry';
+import {
+  fetchActivity,
+  fetchActivityStreams,
+  type IntervalsActivityFull,
+  type IntervalsActivityStreams,
+} from '../intervals/api';
 import { allMeta, getMeta, getSamples, putMeta, replaceSamples } from '../store/db';
 import { getSettings, updateSettings } from '../store/settings';
-import type { Sample } from '../types';
+import type { Sample, WorkoutMeta } from '../types';
 
 export interface CardioSmoothRange {
   /** Inclusive start timestamp `t` (seconds) to smooth. */
@@ -306,4 +312,271 @@ export async function repairDec25AirbikeHrLocal(): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+export interface CoachPullIntervals {
+  /** Local Armory Fit workout ID (e.g. "my3ii3bdejhh"). Optional if matching by `oldActivityId`. */
+  workoutId?: string;
+  /** Existing local `meta.activityId` to match when `workoutId` is omitted. */
+  oldActivityId?: string;
+  /** Intervals.icu activity ID to pull clean 1 Hz streams & stats from. */
+  activityId: string;
+  /** Optional explicit replacement for `meta.notes`. */
+  notes?: string;
+  /** Optional `[from, to]` substring replacement applied to `meta.notes`. */
+  notesReplace?: [string, string];
+  /** Optional explicit override for `meta.name`. */
+  name?: string;
+  /** Optional explicit override for `meta.rpe` (3–10). */
+  rpe?: number;
+}
+
+/**
+ * Merges 1 Hz Intervals.icu streams (`time`, `watts`, `cadence`, `heartrate`, `distance`,
+ * `velocity_smooth`, `altitude`) onto an existing local Sample array, preserving local-only
+ * fields (`tr` target RPM, indoor treadmill `inc` grade, and GPS `lat`/`lon`/`alt`) where present.
+ */
+export function mergeIntervalsStreamsIntoSamples(
+  existing: readonly Sample[],
+  streams: IntervalsActivityStreams,
+  meta: Pick<WorkoutMeta, 'equipment' | 'outdoor'>,
+  weightKg = 88.5,
+): Sample[] {
+  const timeArr = Array.isArray(streams?.time) ? streams.time : [];
+  if (!timeArr.length) return [];
+
+  const bySec = new Map<number, Sample>();
+  for (const s of existing) bySec.set(Math.round(s.t), s);
+
+  const hasW = Array.isArray(streams.watts) && streams.watts.length > 0;
+  const hasCad = Array.isArray(streams.cadence) && streams.cadence.length > 0;
+  const hasHr = Array.isArray(streams.heartrate) && streams.heartrate.length > 0;
+  const hasDist = Array.isArray(streams.distance) && streams.distance.length > 0;
+  const hasVel = Array.isArray(streams.velocity_smooth) && streams.velocity_smooth.length > 0;
+  const hasAlt = Array.isArray(streams.altitude) && streams.altitude.length > 0;
+
+  const isTreadmill = meta.equipment === 'treadmill';
+  const isBike = meta.equipment === 'airbike' || meta.equipment === 'spin';
+
+  const out: Sample[] = [];
+  let accDist = 0;
+  let accKcal = 0;
+  let prevT: number | null = null;
+
+  for (let i = 0; i < timeArr.length; i++) {
+    const rawT = timeArr[i];
+    if (typeof rawT !== 'number' || !Number.isFinite(rawT)) continue;
+    const t = Math.max(0, Math.round(rawT));
+    const dt = prevT == null ? 1 : Math.max(1, t - prevT);
+    prevT = t;
+
+    const old = bySec.get(t);
+
+    const wRaw = hasW ? streams.watts![i] : null;
+    const w = wRaw != null && Number.isFinite(wRaw) ? Math.max(0, wRaw) : (hasW ? 0 : (old?.w ?? 0));
+
+    let cad = old?.cad ?? 0;
+    if (hasCad) {
+      const cRaw = streams.cadence![i];
+      if (cRaw != null && Number.isFinite(cRaw) && cRaw >= 0) {
+        // TCX RunCadence is stored in strides/min (half steps/min); preserve spm scale on treadmill runs.
+        cad = isTreadmill && cRaw > 0 && cRaw < 110 && (old?.cad ?? 0) > 120
+          ? Math.round(cRaw * 2)
+          : cRaw;
+      } else {
+        cad = 0;
+      }
+    }
+
+    let hr = old?.hr ?? 0;
+    if (hasHr) {
+      const hRaw = streams.heartrate![i];
+      hr = hRaw != null && Number.isFinite(hRaw) && hRaw > 30 ? Math.round(hRaw) : 0;
+    }
+
+    let spd: number | undefined = old?.spd;
+    if (isTreadmill) {
+      const vRaw = hasVel ? streams.velocity_smooth![i] : null;
+      if (vRaw != null && Number.isFinite(vRaw) && vRaw >= 0) {
+        spd = Number((vRaw * 3.6).toFixed(2));
+      } else if (hasDist && i > 0) {
+        const dNow = streams.distance![i];
+        const dPrev = streams.distance![i - 1];
+        if (dNow != null && dPrev != null && Number.isFinite(dNow) && Number.isFinite(dPrev)) {
+          spd = Number((Math.max(0, dNow - dPrev) / dt * 3.6).toFixed(2));
+        }
+      }
+    }
+
+    const inc: number | undefined = old?.inc;
+
+    const dRaw = hasDist ? streams.distance![i] : null;
+    if (dRaw != null && Number.isFinite(dRaw) && dRaw >= 0) {
+      accDist = Math.max(accDist, dRaw);
+    } else if (isTreadmill && spd != null && spd > 0.2) {
+      accDist += (spd / 3.6) * dt;
+    } else if (old && Number.isFinite(old.dist)) {
+      accDist = Math.max(accDist, old.dist);
+    }
+
+    if (isBike) {
+      accKcal += (w / 1000) * dt;
+    } else if (isTreadmill) {
+      accKcal += acsmTreadmillKcalPerMin(spd ?? 0, inc ?? 0, weightKg) * (dt / 60);
+    } else if (old && Number.isFinite(old.kcal)) {
+      accKcal = Math.max(accKcal, old.kcal);
+    }
+
+    const altRaw = hasAlt ? streams.altitude![i] : null;
+    const alt = old?.alt !== undefined
+      ? old.alt
+      : (meta.outdoor && altRaw != null && Number.isFinite(altRaw) ? Number(altRaw.toFixed(1)) : undefined);
+
+    out.push({
+      t,
+      w,
+      cad,
+      hr,
+      dist: accDist,
+      kcal: accKcal,
+      tr: old?.tr ?? 0,
+      ...(spd !== undefined ? { spd } : {}),
+      ...(inc !== undefined ? { inc } : {}),
+      ...(old?.lat !== undefined && old?.lon !== undefined ? { lat: old.lat, lon: old.lon } : {}),
+      ...(alt !== undefined ? { alt } : {}),
+    });
+  }
+
+  return out;
+}
+
+/** Recomputes `WorkoutMeta` summary aggregates from a 1 Hz sample stream and optional Intervals.icu metadata. */
+export function recomputeCardioMetaFromSamples(
+  meta: WorkoutMeta,
+  samples: readonly Sample[],
+  opts: {
+    activityId?: string;
+    act?: IntervalsActivityFull | null;
+    name?: string;
+    rpe?: number;
+    notes?: string;
+    notesReplace?: [string, string];
+  } = {},
+): WorkoutMeta {
+  const next: WorkoutMeta = { ...meta };
+  if (samples.length > 0) {
+    let wSum = 0;
+    let maxW = 0;
+    let kj = 0;
+    let hrSum = 0;
+    let hrCnt = 0;
+    let maxHr = 0;
+    for (const s of samples) {
+      wSum += s.w;
+      kj += s.w / 1000;
+      if (s.w > maxW) maxW = s.w;
+      if (s.hr > 30) {
+        hrSum += s.hr;
+        hrCnt++;
+        if (s.hr > maxHr) maxHr = s.hr;
+      }
+    }
+    next.seconds = samples.length;
+    next.kj = kj;
+    next.avgW = wSum / samples.length;
+    next.maxW = maxW;
+    if (hrCnt > 0) {
+      next.avgHr = hrSum / hrCnt;
+      next.maxHr = maxHr;
+    }
+    const lastDist = samples[samples.length - 1].dist;
+    if (next.distanceM != null || next.equipment === 'treadmill' || next.outdoor) {
+      next.distanceM = Math.round(lastDist * 10) / 10;
+    }
+  }
+  if (opts.activityId) {
+    next.activityId = opts.activityId;
+    next.upload = 'done';
+    next.patched = true;
+    next.lastError = null;
+  }
+  if (typeof opts.name === 'string' && opts.name.trim()) {
+    next.name = opts.name.trim();
+  } else if (opts.act?.name && !next.name) {
+    next.name = opts.act.name;
+  }
+  if (typeof opts.rpe === 'number' && Number.isFinite(opts.rpe) && opts.rpe >= 3 && opts.rpe <= 10) {
+    next.rpe = Math.round(opts.rpe);
+  } else if (typeof opts.act?.icu_rpe === 'number' && opts.act.icu_rpe >= 3 && opts.act.icu_rpe <= 10) {
+    next.rpe = Math.round(opts.act.icu_rpe);
+  }
+  if (typeof opts.notes === 'string') {
+    next.notes = opts.notes;
+  } else if (opts.notesReplace && next.notes) {
+    const [from, to] = opts.notesReplace;
+    if (from) next.notes = next.notes.split(from).join(to);
+  }
+  return next;
+}
+
+/**
+ * Pulls clean 1 Hz streams & metadata from an Intervals.icu activity into the matching local
+ * Armory Fit cardio workout (IndexedDB `workouts_meta` + `workout_samples`), marks the activityId
+ * consumed in `queue.consumedIds`, and invalidates the cached Intervals analytics list.
+ */
+export async function pullCardioFromIntervals(spec: CoachPullIntervals): Promise<{ meta: WorkoutMeta; samples: Sample[] } | null> {
+  const actId = (spec.activityId || '').trim();
+  if (!actId) return null;
+
+  let meta: WorkoutMeta | undefined;
+  if (spec.workoutId) meta = await getMeta(spec.workoutId);
+  if (!meta && spec.oldActivityId) {
+    const all = await allMeta();
+    meta = all.find((m) => m.activityId === spec.oldActivityId);
+  }
+  if (!meta) {
+    const all = await allMeta();
+    meta = all.find((m) => m.activityId === actId);
+  }
+  if (!meta) return null;
+
+  const [act, streams, existing] = await Promise.all([
+    fetchActivity(actId).catch(() => null),
+    fetchActivityStreams(actId, ['time', 'watts', 'cadence', 'heartrate', 'distance', 'velocity_smooth', 'altitude']),
+    getSamples(meta.id),
+  ]);
+  if (!streams.time.length) {
+    throw new Error(`Intervals.icu activity ${actId} returned no 1 Hz time stream`);
+  }
+
+  const wt = getSettings().weightKg ?? 88.5;
+  const merged = mergeIntervalsStreamsIntoSamples(existing, streams, meta, wt);
+  if (!merged.length) return null;
+
+  await replaceSamples(meta.id, merged);
+  const nextMeta = recomputeCardioMetaFromSamples(meta, merged, {
+    activityId: actId,
+    act,
+    name: spec.name,
+    rpe: spec.rpe,
+    notes: spec.notes,
+    notesReplace: spec.notesReplace,
+  });
+  await putMeta(nextMeta, true);
+
+  const cur = getSettings();
+  const prevConsumed = cur.queue.consumedIds ?? [];
+  if (!prevConsumed.includes(actId)) {
+    updateSettings({
+      queue: { ...cur.queue, consumedIds: [...prevConsumed, actId].slice(-40) },
+    });
+  }
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.removeItem('armory.intervals.analytics.v1');
+    } catch {
+      // ignore storage errors
+    }
+  }
+  return { meta: nextMeta, samples: merged };
 }

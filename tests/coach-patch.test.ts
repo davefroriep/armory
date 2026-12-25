@@ -2,11 +2,27 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { PHASE1_DISNEY_10K_PLAN, PHASE1_PLAN, applyPlanOverrides } from '../src/domain/plan';
-import { applyCoachPatches, type CoachAttachVideo, type CoachPatchDeps, type CoachPatchFeed, type CoachRepairCardio } from '../src/store/coachPatch';
+import {
+  applyCoachPatches,
+  applyLiftSessionPatch,
+  parseAppBuild,
+  type CoachAttachVideo,
+  type CoachPatchDeps,
+  type CoachPatchFeed,
+  type CoachPatchLiftSession,
+  type CoachPullIntervals,
+  type CoachRepairCardio,
+} from '../src/store/coachPatch';
 import { DEFAULTS, type Settings } from '../src/store/settings';
-import type { Routine } from '../src/lifts/types';
-import type { Sample } from '../src/types';
-import { DEC_25_AIRBIKE_HR_RANGES, smoothCardioHr, smoothCardioSamples } from '../src/workout/repair';
+import type { LiftSession, Routine } from '../src/lifts/types';
+import type { Sample, WorkoutMeta } from '../src/types';
+import {
+  DEC_25_AIRBIKE_HR_RANGES,
+  mergeIntervalsStreamsIntoSamples,
+  recomputeCardioMetaFromSamples,
+  smoothCardioHr,
+  smoothCardioSamples,
+} from '../src/workout/repair';
 
 function makeHarness(initial?: Partial<Settings>) {
   let state: Settings = {
@@ -21,6 +37,9 @@ function makeHarness(initial?: Partial<Settings>) {
   const cams = new Map<string, string[]>();
   const attached: CoachAttachVideo[] = [];
   const repaired: CoachRepairCardio[] = [];
+  const pulled: CoachPullIntervals[] = [];
+  const deletedCardio: string[] = [];
+  const liftPatches: CoachPatchLiftSession[] = [];
   const deps: CoachPatchDeps = {
     getSettings: () => state,
     updateSettings: (patch) => {
@@ -29,12 +48,16 @@ function makeHarness(initial?: Partial<Settings>) {
     },
     todayYmd: () => '2026-11-25',
     nowMs: () => 1_795_600_000_000,
+    appBuild: () => 255,
     upsertRoutine: async (r) => { routines.set(r.id, r); },
     updateExerciseCams: async (exId, list) => { cams.set(exId, list); },
     attachVideo: async (v) => { attached.push(v); },
     repairCardio: async (spec) => { repaired.push(spec); },
+    pullFromIntervals: async (spec) => { pulled.push(spec); },
+    deleteCardio: async (wid) => { deletedCardio.push(wid); },
+    patchLiftSession: async (spec) => { liftPatches.push(spec); },
   };
-  return { deps, getState: () => state, routines, cams, attached, repaired };
+  return { deps, getState: () => state, routines, cams, attached, repaired, pulled, deletedCardio, liftPatches };
 }
 
 describe('Remote Coach Patch Sync (zero-APK config & programming)', () => {
@@ -324,5 +347,201 @@ describe('Remote Coach Patch Sync (zero-APK config & programming)', () => {
     expect(resolved.steps[41].slots[0].programId).toBe('tread-disney-10k');
     expect(resolved.steps[32].slots[0].name).toContain('Lower 2');
     expect(resolved.steps[34].slots[0].programId).toBe('v5x3');
+  });
+
+  it('defers minBuild patches without marking seen and retries failed pullFromIntervals cleanly when back online', async () => {
+    expect(parseAppBuild('v0.255')).toBe(255);
+    expect(parseAppBuild('v1.310-beta')).toBe(310);
+
+    const h = makeHarness();
+    let online = false;
+    const feed: CoachPatchFeed = {
+      schema: 1,
+      patches: [
+        {
+          id: 'future-build-patch',
+          minBuild: 260,
+          programTargets: { n4x4: 60 },
+        },
+        {
+          id: '2026-12-26-pull-z5',
+          minBuild: 255,
+          label: 'Pulled clean Z5 from Intervals.icu',
+          pullFromIntervals: [{ workoutId: 'my3ii3bdejhh', activityId: 'i227811058' }],
+          programTargets: { n4x4: 59 },
+        },
+        {
+          id: '2026-12-26-cleanup-and-lift',
+          deleteCardio: ['dup_cardio_1'],
+          patchLiftSessions: [{ sessionId: 'sess_done_1', rpe: 8 }],
+        },
+      ],
+    };
+
+    const offlineDeps: CoachPatchDeps = {
+      ...h.deps,
+      pullFromIntervals: async (spec) => {
+        if (!online) throw new Error('Network error (offline?)');
+        // Simulate real pullCardioFromIntervals appending to consumedIds mid-apply
+        const cur = h.deps.getSettings();
+        h.deps.updateSettings({
+          queue: { ...cur.queue, consumedIds: [...cur.queue.consumedIds, spec.activityId] },
+        });
+        h.pulled.push(spec);
+      },
+    };
+
+    // Pass 1 (offline): future-build deferred, pull patch deferred on network error, cleanup patch applied
+    const r1 = await applyCoachPatches(feed, offlineDeps);
+    expect(r1.deferredMinBuild).toBe(1);
+    expect(r1.deferredFailed).toBe(1);
+    expect(r1.applied.map((p) => p.id)).toEqual(['2026-12-26-cleanup-and-lift']);
+    expect(h.deletedCardio).toEqual(['dup_cardio_1']);
+    expect(h.liftPatches).toHaveLength(1);
+    expect(h.getState().appliedCoachPatches).not.toContain('future-build-patch');
+    expect(h.getState().appliedCoachPatches).not.toContain('2026-12-26-pull-z5');
+
+    // Pass 2 (back online, still build 255): pull patch succeeds and preserves consumedIds alongside programTargets
+    online = true;
+    const r2 = await applyCoachPatches(feed, offlineDeps);
+    expect(r2.applied.map((p) => p.id)).toEqual(['2026-12-26-pull-z5']);
+    expect(h.pulled).toHaveLength(1);
+    expect(h.getState().programTargets.n4x4).toBe(59);
+    expect(h.getState().queue.consumedIds).toContain('i227811058');
+    expect(h.getState().appliedCoachPatches).toContain('2026-12-26-pull-z5');
+    expect(h.getState().appliedCoachPatches).not.toContain('future-build-patch');
+
+    // Pass 3 (after APK update to build 260): future-build patch now applies automatically!
+    const r3 = await applyCoachPatches(feed, { ...offlineDeps, appBuild: () => 260 });
+    expect(r3.applied.map((p) => p.id)).toEqual(['future-build-patch']);
+    expect(h.getState().programTargets.n4x4).toBe(60);
+  });
+
+  it('mergeIntervalsStreamsIntoSamples & recomputeCardioMetaFromSamples preserve local tr/inc/GPS while replacing HR/watts/speed', () => {
+    const existingBike: Sample[] = [
+      { t: 0, w: 260, cad: 58, hr: 0, dist: 0, kcal: 0, tr: 59 },
+      { t: 1, w: 270, cad: 59, hr: 162, dist: 8, kcal: 0.27, tr: 59 },
+      { t: 2, w: 280, cad: 60, hr: 162, dist: 16, kcal: 0.55, tr: 59 },
+    ];
+    const bikeStreams = {
+      time: [0, 1, 2],
+      watts: [265, 275, 285],
+      cadence: [58, 59, 60],
+      heartrate: [169, 169, 170],
+      distance: [0, 8.2, 16.5],
+    };
+    const mergedBike = mergeIntervalsStreamsIntoSamples(existingBike, bikeStreams, { equipment: 'airbike' }, 88.5);
+    expect(mergedBike).toHaveLength(3);
+    expect(mergedBike.map((s) => s.hr)).toEqual([169, 169, 170]);
+    expect(mergedBike.map((s) => s.w)).toEqual([265, 275, 285]);
+    expect(mergedBike.map((s) => s.tr)).toEqual([59, 59, 59]);
+    expect(mergedBike[2].dist).toBe(16.5);
+
+    const bikeMeta: WorkoutMeta = {
+      id: 'my3ii3bdejhh',
+      equipment: 'airbike',
+      programId: 'n4x4',
+      name: 'AirBike Z5 — Norwegian 4×4',
+      startEpochMs: 1_798_234_685_000,
+      status: 'saved',
+      seconds: 3,
+      kj: 0.5,
+      avgW: 200,
+      maxW: 270,
+      avgHr: 150,
+      maxHr: 162,
+      rpe: 7,
+      eventId: null,
+      upload: 'done',
+      patched: true,
+      activityId: 'i227808687',
+      lastError: null,
+      notes: 'Reps 265W@165',
+    };
+    const nextMeta = recomputeCardioMetaFromSamples(bikeMeta, mergedBike, { activityId: 'i227811058' });
+    expect(nextMeta.activityId).toBe('i227811058');
+    expect(nextMeta.avgW).toBeCloseTo(275, 5);
+    expect(nextMeta.maxW).toBe(285);
+    expect(nextMeta.avgHr).toBeCloseTo((169 + 169 + 170) / 3, 5);
+    expect(nextMeta.maxHr).toBe(170);
+    expect(nextMeta.notes).toBe('Reps 265W@165');
+
+    // Treadmill run preserves indoor `inc` grade and converts m/s velocity_smooth -> km/h
+    const existingRun: Sample[] = [
+      { t: 0, w: 0, cad: 164, hr: 140, dist: 0, kcal: 0, tr: 0, spd: 0, inc: 1.0 },
+      { t: 1, w: 0, cad: 166, hr: 142, dist: 0, kcal: 0, tr: 0, spd: 0, inc: 1.0 },
+    ];
+    const runStreams = {
+      time: [0, 1],
+      heartrate: [141, 143],
+      cadence: [82, 83], // half-cadence TCX strides/min
+      distance: [2.46, 4.92],
+      velocity_smooth: [2.459, 2.459], // 5.5 mph in m/s
+    };
+    const mergedRun = mergeIntervalsStreamsIntoSamples(existingRun, runStreams, { equipment: 'treadmill' }, 88.5);
+    expect(mergedRun[0].inc).toBe(1.0);
+    expect(mergedRun[0].spd).toBeCloseTo(8.85, 1);
+    expect(mergedRun[0].cad).toBe(164); // restored full spm
+    expect(mergedRun[1].kcal).toBeGreaterThan(0);
+  });
+
+  it('applyLiftSessionPatch edits finished Strength sessions safely and refuses active sessions', () => {
+    const base: LiftSession = {
+      id: 'sess_upper_1',
+      name: 'Upper 1',
+      routineId: 'day-upper-1',
+      eventId: null,
+      startMs: 1_798_000_000_000,
+      endMs: 1_798_003_600_000,
+      status: 'done',
+      rpe: 6,
+      bwKg: 88.5,
+      exs: [
+        {
+          uid: 'ex_1',
+          exId: 'paused-squat',
+          sets: [
+            { id: 's1', w: 100, r: 5, done: true, kind: 'n' },
+            { id: 's2', w: 100, r: 5, done: true, kind: 'n' },
+            { id: 's3', w: 100, r: 0, done: false, kind: 'n' },
+          ],
+        },
+        {
+          uid: 'ex_2',
+          exId: 'cable-crunch',
+          sets: [{ id: 's4', w: 30, r: 12, done: true, kind: 'n' }],
+        },
+      ],
+    };
+
+    // Never mutates active workout
+    expect(applyLiftSessionPatch({ ...base, status: 'active' }, { sessionId: base.id, rpe: 9 })).toBeNull();
+
+    const patched = applyLiftSessionPatch(base, {
+      sessionId: base.id,
+      rpe: 7,
+      exs: [
+        {
+          exId: 'paused-squat',
+          newExId: 'low-bar-squat',
+          sets: [
+            { setIndex: 0, wLb: 315, r: 5 },
+            { setId: 's3', delete: true },
+          ],
+          appendSets: [{ wLb: 315, r: 10, done: true }],
+        },
+        { uid: 'ex_2', delete: true },
+      ],
+    })!;
+
+    expect(patched.rpe).toBe(7);
+    expect(patched.exs).toHaveLength(1);
+    expect(patched.exs[0].exId).toBe('low-bar-squat');
+    expect(patched.exs[0].sets).toHaveLength(3);
+    expect(patched.exs[0].sets[0].w).toBeCloseTo(315 / 2.20462262, 2);
+    expect(patched.exs[0].sets[2].r).toBe(10);
+    // Input session untouched
+    expect(base.exs).toHaveLength(2);
+    expect(base.exs[0].exId).toBe('paused-squat');
   });
 });

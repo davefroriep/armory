@@ -1,5 +1,15 @@
 [
   {
+    "tag": "v0.255",
+    "date": "2026-12-25",
+    "title": "Zero-APK Workout Sync (Re-sync from Intervals.icu & Strength Patches)",
+    "changes": [
+      "Added universal pullFromIntervals, patchLiftSessions, deleteCardio, and minBuild support to remote coach-patch sync so future cardio fixes (HR, watts, speed, trims) and finished Strength edits apply automatically over 5G/Wi-Fi without rebuilding an APK.",
+      "Added a 1-tap Re-sync Intervals button on every saved cardio workout screen to pull repaired 1 Hz streams and stats straight from Intervals.icu onto your phone while keeping local targets, incline grades, and GPS intact.",
+      "Protected network-dependent patches so offline failures retry automatically on next app open without losing the patch."
+    ]
+  },
+  {
     "tag": "v0.254",
     "date": "2026-12-25",
     "title": "Normalized Dec 25 AirBike Z5 Polar HR & Remote HR Repair Support",

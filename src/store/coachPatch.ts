@@ -2,11 +2,168 @@ import type { ExtraWorkout, PlanStepOverride } from '../domain/plan';
 import { clampProgramTarget, programById } from '../domain/programs';
 import { normalizeCamList } from '../lifts/logic';
 import { lifts } from '../lifts/store';
-import type { ExRow, LiftSet, Routine, VideoMeta } from '../lifts/types';
+import type { ExRow, LiftSession, LiftSet, Routine, SetKind, VideoMeta } from '../lifts/types';
+import { REV } from '../rev';
 import { toast } from '../ui/lifts/kit';
-import { smoothCardioHr, smoothCardioSamples, type CardioRepairSpec } from '../workout/repair';
-import { getMeta, getSamples, putMeta, replaceSamples } from './db';
+import {
+  pullCardioFromIntervals,
+  smoothCardioHr,
+  smoothCardioSamples,
+  type CoachPullIntervals,
+  type CardioRepairSpec,
+} from '../workout/repair';
+import { deleteWorkout, getMeta, getSamples, putMeta, replaceSamples } from './db';
 import { DEFAULT_COACH_SYNC_URL, getSettings, updateSettings, type Settings } from './settings';
+
+const LB_PER_KG = 2.20462262;
+
+/** Parses the integer build number from `REV` (e.g. `"v0.255"` -> `255`). */
+export function parseAppBuild(rev = REV): number {
+  const m = /^v\d+\.(\d+)/.exec((rev || '').trim());
+  return m ? Number(m[1]) : 0;
+}
+
+export interface CoachPatchLiftSet {
+  /** Match an existing set by `id` or 0-based `setIndex` inside the exercise. */
+  setId?: string;
+  setIndex?: number;
+  /** Weight in lb (converted to canonical kg) or kg. `null` clears weight. */
+  wLb?: number | null;
+  wKg?: number | null;
+  /** Reps (or seconds for time exercises). `null` clears reps. */
+  r?: number | null;
+  done?: boolean;
+  kind?: SetKind;
+  rpe?: number | null;
+  /** Remove this set from the exercise. */
+  delete?: boolean;
+}
+
+export interface CoachPatchLiftEx {
+  /** Match an existing exercise in `session.exs` by `uid`, `exId`, or 0-based `exIndex`. */
+  uid?: string;
+  exId?: string;
+  exIndex?: number;
+  /** Retag this exercise to another library `exId`. */
+  newExId?: string;
+  /** Remove this exercise from the session. */
+  delete?: boolean;
+  /** Patch or delete individual sets inside this exercise. */
+  sets?: CoachPatchLiftSet[];
+  /** Append new sets to the end of this exercise. */
+  appendSets?: { wLb?: number | null; wKg?: number | null; r?: number | null; done?: boolean; kind?: SetKind; rpe?: number }[];
+}
+
+export interface CoachPatchLiftSession {
+  sessionId: string;
+  /** Delete this completed Strength session from the phone. */
+  delete?: boolean;
+  name?: string;
+  startMs?: number;
+  endMs?: number | null;
+  rpe?: number | null;
+  note?: string | null;
+  exs?: CoachPatchLiftEx[];
+}
+
+/**
+ * Pure helper applying a `CoachPatchLiftSession` onto a finished `LiftSession` without
+ * mutating the input. Never modifies an `'active'` in-progress workout.
+ */
+export function applyLiftSessionPatch(session: LiftSession, patch: CoachPatchLiftSession): LiftSession | null {
+  if (!session || session.status === 'active') return null;
+  const next: LiftSession = {
+    ...session,
+    exs: session.exs.map((ex) => ({ ...ex, sets: ex.sets.map((st) => ({ ...st })) })),
+  };
+  if (typeof patch.name === 'string' && patch.name.trim()) next.name = patch.name.trim();
+  if (typeof patch.startMs === 'number' && Number.isFinite(patch.startMs) && patch.startMs > 0) next.startMs = patch.startMs;
+  if (patch.endMs !== undefined) next.endMs = patch.endMs;
+  if (patch.rpe !== undefined) {
+    next.rpe = patch.rpe == null ? null : Math.max(3, Math.min(10, Math.round(patch.rpe)));
+  }
+  if (patch.note !== undefined) {
+    if (patch.note == null || !patch.note.trim()) delete next.note;
+    else next.note = patch.note.trim();
+  }
+
+  const resolveWeightKg = (p: { wLb?: number | null; wKg?: number | null }): number | null | undefined => {
+    if (p.wKg !== undefined) return p.wKg == null ? null : Math.max(0, Number(p.wKg));
+    if (p.wLb !== undefined) return p.wLb == null ? null : Math.max(0, Math.round((p.wLb / LB_PER_KG) * 1000) / 1000);
+    return undefined;
+  };
+
+  if (Array.isArray(patch.exs)) {
+    const deleteExUids = new Set<string>();
+    for (const exPatch of patch.exs) {
+      let targetIdx = -1;
+      if (exPatch.uid) targetIdx = next.exs.findIndex((e) => e.uid === exPatch.uid);
+      else if (typeof exPatch.exIndex === 'number' && exPatch.exIndex >= 0 && exPatch.exIndex < next.exs.length) targetIdx = exPatch.exIndex;
+      else if (exPatch.exId) targetIdx = next.exs.findIndex((e) => e.exId === exPatch.exId);
+      if (targetIdx < 0) continue;
+
+      const target = next.exs[targetIdx];
+      if (exPatch.delete) {
+        deleteExUids.add(target.uid);
+        continue;
+      }
+      if (typeof exPatch.newExId === 'string' && exPatch.newExId.trim()) {
+        target.exId = exPatch.newExId.trim();
+      }
+      if (Array.isArray(exPatch.sets)) {
+        const delSetIds = new Set<string>();
+        for (const sp of exPatch.sets) {
+          let sIdx = -1;
+          if (sp.setId) sIdx = target.sets.findIndex((st) => st.id === sp.setId);
+          else if (typeof sp.setIndex === 'number' && sp.setIndex >= 0 && sp.setIndex < target.sets.length) sIdx = sp.setIndex;
+          if (sIdx < 0) continue;
+          const st = target.sets[sIdx];
+          if (sp.delete) {
+            delSetIds.add(st.id);
+            continue;
+          }
+          const wKg = resolveWeightKg(sp);
+          if (wKg !== undefined) {
+            st.w = wKg;
+            st.wAuto = false;
+          }
+          if (sp.r !== undefined) {
+            st.r = sp.r == null ? null : Math.max(0, Math.round(sp.r));
+            st.rAuto = false;
+          }
+          if (typeof sp.done === 'boolean') st.done = sp.done;
+          if (sp.kind) st.kind = sp.kind;
+          if (sp.rpe !== undefined) {
+            if (sp.rpe == null) delete st.rpe;
+            else st.rpe = Math.max(3, Math.min(10, Math.round(sp.rpe)));
+          }
+        }
+        if (delSetIds.size > 0) {
+          target.sets = target.sets.filter((st) => !delSetIds.has(st.id));
+        }
+      }
+      if (Array.isArray(exPatch.appendSets)) {
+        for (let ai = 0; ai < exPatch.appendSets.length; ai++) {
+          const ap = exPatch.appendSets[ai];
+          const wKg = resolveWeightKg(ap) ?? null;
+          const newSet: LiftSet = {
+            id: `cp_${target.uid}_${Date.now().toString(36)}_${ai}`,
+            w: wKg,
+            r: ap.r == null ? null : Math.max(0, Math.round(ap.r)),
+            done: ap.done ?? true,
+            kind: ap.kind ?? 'n',
+            ...(typeof ap.rpe === 'number' ? { rpe: Math.max(3, Math.min(10, Math.round(ap.rpe))) } : {}),
+          };
+          target.sets.push(newSet);
+        }
+      }
+    }
+    if (deleteExUids.size > 0) {
+      next.exs = next.exs.filter((e) => !deleteExUids.has(e.uid));
+    }
+  }
+  return next;
+}
 
 export type CoachPatchableSettings = Partial<Pick<
   Settings,
@@ -32,12 +189,15 @@ export interface CoachAttachVideo {
 }
 
 export type CoachRepairCardio = CardioRepairSpec;
+export type { CoachPullIntervals };
 
 export interface CoachPatch {
   /** Globally unique patch id (e.g. "2026-11-25-z5-targets-v1"). Applied at most once per device. */
   id: string;
   /** Short human-readable summary shown in the 1-line confirmation toast. */
   label?: string;
+  /** Minimum APK build number required to apply this patch; older builds leave it untouched for retry after update. */
+  minBuild?: number;
   /** Optional YYYY-MM-DD expiration date; patches past this date are marked skipped without applying. */
   expiresAfter?: string;
   /** Optional RollingPlan id; when set, `planStepOverrides` only apply if `queue.planId` matches. */
@@ -56,8 +216,14 @@ export interface CoachPatch {
   planStepOverrides?: Record<number, PlanStepOverride>;
   /** Attach recovered or server-cut Gym Cam clips onto existing sets by `(sessionId, setId)`. */
   attachVideos?: CoachAttachVideo[];
-  /** Smooth dropped/zeroed speed & incline windows inside saved cardio workouts (`workouts_meta` + `workout_samples`). */
+  /** Smooth dropped/zeroed speed, incline, or HR windows inside saved cardio workouts (`workouts_meta` + `workout_samples`). */
   repairCardio?: CoachRepairCardio[];
+  /** Pull clean repaired 1 Hz streams & summary stats from Intervals.icu into saved local cardio workouts. */
+  pullFromIntervals?: CoachPullIntervals[];
+  /** Delete accidental or duplicate saved cardio workouts by `workoutId`. */
+  deleteCardio?: string[];
+  /** Modify or delete completed Strength workouts (`lift_sessions`) without an APK rebuild. */
+  patchLiftSessions?: CoachPatchLiftSession[];
 }
 
 export interface CoachPatchFeed {
@@ -70,15 +236,21 @@ export interface CoachPatchDeps {
   updateSettings: (patch: Partial<Settings>) => Settings;
   todayYmd: () => string;
   nowMs: () => number;
+  appBuild?: () => number;
   upsertRoutine: (r: Routine) => Promise<void>;
   updateExerciseCams: (exId: string, cams: string[]) => Promise<void>;
   attachVideo?: (v: CoachAttachVideo) => Promise<void>;
   repairCardio?: (spec: CoachRepairCardio) => Promise<void>;
+  pullFromIntervals?: (spec: CoachPullIntervals) => Promise<void>;
+  deleteCardio?: (workoutId: string) => Promise<void>;
+  patchLiftSession?: (spec: CoachPatchLiftSession) => Promise<void>;
 }
 
 export interface CoachApplyResult {
   applied: CoachPatch[];
   skippedExpired: number;
+  deferredMinBuild?: number;
+  deferredFailed?: number;
   latestLabel: string | null;
 }
 
@@ -104,6 +276,7 @@ const defaultDeps: CoachPatchDeps = {
   updateSettings,
   todayYmd: () => localYmd(),
   nowMs: () => Date.now(),
+  appBuild: () => parseAppBuild(),
   upsertRoutine: async (r) => {
     await lifts.ready;
     await lifts.saveRoutine(r);
@@ -198,6 +371,23 @@ const defaultDeps: CoachPatchDeps = {
     }
     await putMeta(nextMeta, true);
   },
+  pullFromIntervals: async (spec) => {
+    await pullCardioFromIntervals(spec);
+  },
+  deleteCardio: async (workoutId) => {
+    await deleteWorkout(workoutId);
+  },
+  patchLiftSession: async (spec) => {
+    await lifts.ready;
+    const existing = lifts.sessions.get(spec.sessionId);
+    if (!existing || existing.status === 'active') return;
+    if (spec.delete) {
+      await lifts.deleteSession(spec.sessionId);
+      return;
+    }
+    const updated = applyLiftSessionPatch(existing, spec);
+    if (updated) lifts.saveSession(updated, true);
+  },
 };
 
 function pickAllowedSettings(raw?: CoachPatchableSettings): Partial<Settings> {
@@ -236,8 +426,11 @@ export async function applyCoachPatches(
     return { applied: [], skippedExpired: 0, latestLabel: null };
   }
   const today = deps.todayYmd();
+  const appBuild = deps.appBuild ? deps.appBuild() : parseAppBuild();
   const applied: CoachPatch[] = [];
   let skippedExpired = 0;
+  let deferredMinBuild = 0;
+  let deferredFailed = 0;
 
   const cur0 = deps.getSettings();
   const seen = new Set(cur0.appliedCoachPatches ?? []);
@@ -252,11 +445,34 @@ export async function applyCoachPatches(
     const id = typeof p?.id === 'string' ? p.id.trim() : '';
     if (!id || seen.has(id)) continue;
 
+    if (typeof p.minBuild === 'number' && Number.isFinite(p.minBuild) && p.minBuild > appBuild) {
+      deferredMinBuild++;
+      continue;
+    }
+
     if (typeof p.expiresAfter === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(p.expiresAfter) && today > p.expiresAfter) {
       seen.add(id);
       mutatedSeen = true;
       skippedExpired++;
       continue;
+    }
+
+    // Run network-dependent pulls first so an offline failure leaves `seen` untouched for retry.
+    if (Array.isArray(p.pullFromIntervals) && p.pullFromIntervals.length > 0 && deps.pullFromIntervals) {
+      let failed = false;
+      for (const pull of p.pullFromIntervals) {
+        if (!pull?.activityId) continue;
+        try {
+          await deps.pullFromIntervals(pull);
+        } catch {
+          failed = true;
+          break;
+        }
+      }
+      if (failed) {
+        deferredFailed++;
+        continue;
+      }
     }
 
     if (p.programTargets && typeof p.programTargets === 'object') {
@@ -329,6 +545,21 @@ export async function applyCoachPatches(
       }
     }
 
+    if (Array.isArray(p.deleteCardio) && deps.deleteCardio) {
+      for (const wid of p.deleteCardio) {
+        if (typeof wid === 'string' && wid.trim()) {
+          await deps.deleteCardio(wid.trim());
+        }
+      }
+    }
+
+    if (Array.isArray(p.patchLiftSessions) && deps.patchLiftSession) {
+      for (const lp of p.patchLiftSessions) {
+        if (!lp?.sessionId) continue;
+        await deps.patchLiftSession(lp);
+      }
+    }
+
     seen.add(id);
     mutatedSeen = true;
     applied.push(p);
@@ -336,9 +567,14 @@ export async function applyCoachPatches(
 
   const now = deps.nowMs();
   if (mutatedSettings || mutatedSeen) {
+    const latestConsumed = deps.getSettings().queue?.consumedIds ?? [];
+    const mergedQueue = {
+      ...nextQueue,
+      consumedIds: Array.from(new Set([...(nextQueue.consumedIds ?? []), ...latestConsumed])).slice(-40),
+    };
     deps.updateSettings({
       ...settingsDelta,
-      ...(mutatedSettings ? { programTargets: nextTargets, planStepOverrides: nextOverrides, queue: nextQueue } : {}),
+      ...(mutatedSettings ? { programTargets: nextTargets, planStepOverrides: nextOverrides, queue: mergedQueue } : {}),
       appliedCoachPatches: Array.from(seen),
       coachSyncLastMs: now,
     });
@@ -349,7 +585,7 @@ export async function applyCoachPatches(
   const latestLabel = applied.length
     ? (applied[applied.length - 1].label?.trim() || `Applied ${applied.length} coach update${applied.length > 1 ? 's' : ''}`)
     : null;
-  return { applied, skippedExpired, latestLabel };
+  return { applied, skippedExpired, deferredMinBuild, deferredFailed, latestLabel };
 }
 
 /**

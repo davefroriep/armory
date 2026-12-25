@@ -439,6 +439,11 @@
   - Evidence: 7/7 test_yt_music.py unit tests, extracted JS node --check rc=0, npx tsc --noEmit + 29/29 Vitest (388/388 tests), live :8766 reload online=true with 11 queue items, 2-pass Playwright dogfood (1280x720 + 360x800 zero overflow, edge dwell/bump, 90s timer/reset/pin, polling stop, 500 banner, 0 unexpected errors).
   - Files: server/armory_cam/yt_music.py, server/armory_cam/test_yt_music.py, server/armory_cam/armory_cam_server.py, src/wallboard/page.ts
 
+## sync
+
+- ✅ **D150** (2026-12-25) **Zero-APK workout repair via pullFromIntervals, patchLiftSessions, deleteCardio & minBuild (Option 1)** — Added pullFromIntervals (universal 1 Hz stream pull from Intervals.icu preserving local target RPM, treadmill incline grade, and GPS), patchLiftSessions (finished Strength session edits/deletes, refusing active sessions), deleteCardio, and minBuild defer-without-seen guard to coach-patch.json, plus 1-tap Re-sync Intervals on cardioWorkout.ts with synchronous busy lock
+  - Evidence: 31 test files / 419 tests + 2-pass 360px Playwright dogfood against live 1859-sample i227811058 (0 zeros, 163px side-by-side buttons, triple-click=1 call, HTTP 500 preserves IDB)
+
 ## treadmill
 
 - ✅ **D012** (2026-12-12) **Unified Treadmill Cockpit & Freestyle Run/Rest** — Replaced global bottom work-bump bar on treadmill runs with in-card hold-to-repeat +-0.1 mph, +-0.5% grade, and +-15s time steppers in NOW card (planned speed/grade freeze past bars and carry to remaining same-kind blocks; time edits active block only). Upgraded Free Run / Walk to the same minimalist cockpit with independent Run/Rest memory, 1:00 countdown + +-15s + infinity toggle, and prominent top placement on #/treadmill.
