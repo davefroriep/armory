@@ -1,5 +1,7 @@
 import { execFileSync, spawn } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -7,15 +9,40 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CAM_ROOT = process.env.ARMORY_CAM_ROOT || "S:\\ArmoryCam";
 const LOG_DIR = path.join(CAM_ROOT, "logs");
 const PID_FILE = path.join(LOG_DIR, "supervisor.pid");
+const STOP_FLAG_FILE = path.join(LOG_DIR, "supervisor.stop");
 const STATE_FILE = path.join(LOG_DIR, "supervisor_state.json");
 const SUP_LOG = path.join(LOG_DIR, "supervisor.log");
 const MAX_LOG_BYTES = 5 * 1024 * 1024;
 const LOW_TIER_DELAY_MS = Number(process.env.ARMORY_LOW_TIER_DELAY_MS ?? 2500);
+const REQUESTED_CONTROL_PORT = Number(process.env.ARMORY_SUPERVISOR_PORT ?? 8771);
+const SUPERVISOR_SECRET = crypto.randomBytes(24).toString("hex");
+
+// Exit codes consumed by start_armory_cam.ps1 supervisor crash-recovery loop:
+//   0  = explicit clean stop (with supervisor.stop flag)
+//   1  = unexpected error / crash (launcher backs off & restarts)
+//   75 = explicit supervisor reload (launcher restarts immediately with 0s delay)
+//   78 = duplicate launch detected on control port (launcher exits cleanly if external owner is healthy)
+const EX_RELOAD = 75;
+const EX_ALREADY_RUNNING = 78;
 
 const PYTHON_BIN =
   process.env.ARMORY_PYTHON_BIN ||
   (fs.existsSync("C:\\Python314\\python.exe") ? "C:\\Python314\\python.exe" : "python");
 const FFMPEG_DIR = "C:\\Users\\davef\\Tools\\ffmpeg\\bin";
+
+const WORKER_PORTS = {
+  gateway: Number(process.env.ARMORY_GATEWAY_PORT || 8766),
+  voice: Number(process.env.ARMORY_VOICE_PORT || 8768),
+  clips: Number(process.env.ARMORY_CLIPS_PORT || 8769),
+  recorder: Number(process.env.ARMORY_RECORDER_PORT || 8770),
+  hub: Number(process.env.ARMORY_HUB_PORT || 8772),
+  legacy: Number(process.env.ARMORY_LEGACY_PORT || 8773),
+  photo_vault: Number(process.env.ARMORY_PHOTO_VAULT_PORT || 8774),
+  shares: Number(process.env.ARMORY_SHARES_PORT || 8775),
+};
+
+const WORKOUT_PROTECTED_TARGETS = new Set(["gateway", "voice", "recorder", "clips", "hub"]);
+const TIER3_TARGETS = ["legacy", "photo_vault", "shares"];
 
 fs.mkdirSync(LOG_DIR, { recursive: true });
 
@@ -37,41 +64,53 @@ function logSup(msg) {
   } catch {}
 }
 
-function isSupervisorPidAlive(pid) {
-  if (!pid || pid === process.pid) return false;
-  try {
-    process.kill(pid, 0);
-  } catch {
-    return false;
-  }
-  if (process.platform !== "win32") return true;
-  try {
-    const out = execFileSync(
-      "powershell.exe",
-      [
-        "-NoProfile",
-        "-Command",
-        `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" -ErrorAction SilentlyContinue).CommandLine`,
-      ],
-      { encoding: "utf8", windowsHide: true, timeout: 4000 }
-    );
-    return /armory_supervisor\.mjs/i.test(out || "");
-  } catch {
-    return false;
-  }
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-// Single-instance guard so logon + manual trigger never double-spawn hardware services
-try {
-  if (fs.existsSync(PID_FILE)) {
-    const existingPid = Number(fs.readFileSync(PID_FILE, "utf8").trim());
-    if (isSupervisorPidAlive(existingPid)) {
-      logSup(`Supervisor already active (pid=${existingPid}); exiting duplicate launch cleanly.`);
-      process.exit(0);
+function isLoopbackAddr(addr) {
+  const s = String(addr || "").trim();
+  return s === "127.0.0.1" || s === "::1" || s === "::ffff:127.0.0.1";
+}
+
+function loopbackHttpJson(port, method, urlPath, bodyObj = null, timeoutMs = 1500, extraHeaders = {}) {
+  return new Promise((resolve) => {
+    const rawBody = bodyObj !== null ? Buffer.from(JSON.stringify(bodyObj), "utf8") : null;
+    const headers = { Accept: "application/json", ...extraHeaders };
+    if (rawBody) {
+      headers["Content-Type"] = "application/json";
+      headers["Content-Length"] = String(rawBody.length);
     }
-  }
-} catch {}
-fs.writeFileSync(PID_FILE, String(process.pid), "utf8");
+    const req = http.request(
+      {
+        hostname: "127.0.0.1",
+        port,
+        path: urlPath,
+        method,
+        headers,
+        timeout: timeoutMs,
+      },
+      (res) => {
+        let buf = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => {
+          if (buf.length < 32768) buf += chunk;
+        });
+        res.on("end", () => {
+          let parsed = null;
+          try {
+            parsed = JSON.parse(buf);
+          } catch {}
+          resolve({ status: res.statusCode || 0, data: parsed });
+        });
+      }
+    );
+    req.on("timeout", () => req.destroy(new Error("timeout")));
+    req.on("error", () => resolve({ status: 0, data: null }));
+    if (rawBody) req.write(rawBody);
+    req.end();
+  });
+}
 
 const baseEnv = {
   ...process.env,
@@ -93,7 +132,7 @@ const WORKER_SPECS = [
     cmd: process.execPath,
     args: [path.join(__dirname, "armory_gateway.mjs")],
     delayMs: 0,
-    env: {},
+    env: { ARMORY_SUPERVISOR_SECRET: SUPERVISOR_SECRET },
   },
   {
     name: "recorder",
@@ -160,6 +199,19 @@ const WORKER_SPECS = [
   },
 ];
 
+const ALL_WORKER_NAMES = WORKER_SPECS.map((s) => s.name);
+// Restart backends first and front-door gateway last during full cluster restarts
+const CLUSTER_RESTART_ORDER = [
+  "recorder",
+  "voice",
+  "hub",
+  "clips",
+  "shares",
+  "legacy",
+  "photo_vault",
+  "gateway",
+];
+
 const disabledSet = new Set(
   String(process.env.ARMORY_DISABLED_SERVICES || "")
     .split(",")
@@ -168,12 +220,16 @@ const disabledSet = new Set(
 );
 
 let shuttingDown = false;
+let boundControlPort = REQUESTED_CONTROL_PORT;
 const activeChildren = new Map();
+const workerControllers = new Map();
 const workerStates = {};
+let controlQueue = Promise.resolve();
 
 function persistSupervisorState() {
   const payload = {
     supervisorPid: process.pid,
+    controlPort: boundControlPort,
     updatedAt: new Date().toISOString(),
     camRoot: CAM_ROOT,
     workers: workerStates,
@@ -189,6 +245,99 @@ function persistSupervisorState() {
   }
 }
 
+function killChildTreeSync(child) {
+  if (!child) return;
+  try {
+    child.kill("SIGTERM");
+  } catch {}
+  if (process.platform === "win32" && child.pid) {
+    try {
+      execFileSync("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], {
+        windowsHide: true,
+        stdio: "ignore",
+        timeout: 4000,
+      });
+    } catch {}
+  }
+}
+
+async function requestWorkerPrepareShutdown(name, timeoutMs = 4000) {
+  const port = WORKER_PORTS[name];
+  if (!port) return false;
+  const extraHeaders =
+    name === "gateway" ? { "X-Armory-Supervisor-Secret": SUPERVISOR_SECRET } : {};
+  const res = await loopbackHttpJson(
+    port,
+    "POST",
+    "/internal/prepare-shutdown",
+    { reason: "supervisor_control" },
+    timeoutMs,
+    extraHeaders
+  );
+  return res.status === 200 && Boolean(res.data?.ok);
+}
+
+async function detectWorkoutActivity() {
+  const reasons = [];
+  const nowMs = Date.now();
+  const maxAgeMs = 7200 * 1000;
+
+  try {
+    const sessPath = path.join(CAM_ROOT, "active_session.json");
+    if (fs.existsSync(sessPath)) {
+      const doc = JSON.parse(fs.readFileSync(sessPath, "utf8"));
+      if (doc && doc.recording) {
+        const upd = Number(doc.updatedAtMs || doc.startedAtMs || 0);
+        if (upd <= 0 || nowMs - upd <= maxAgeMs) {
+          reasons.push(
+            `disk:active_session(${doc.sessionId || "recording"}${doc.paused ? ",paused" : ""})`
+          );
+        }
+      }
+    }
+  } catch {}
+
+  try {
+    const rtPath = path.join(CAM_ROOT, "workout_runtime.json");
+    if (fs.existsSync(rtPath)) {
+      const doc = JSON.parse(fs.readFileSync(rtPath, "utf8"));
+      if (doc && (doc.workoutActive || doc.recording)) {
+        const upd = Number(doc.updatedAtMs || 0);
+        if (upd > 0 && nowMs - upd <= maxAgeMs) {
+          reasons.push(`disk:workout_runtime(${doc.mode || "active"})`);
+        }
+      }
+    }
+  } catch {}
+
+  const [recProbe, hubProbe, clipsProbe] = await Promise.all([
+    disabledSet.has("recorder")
+      ? Promise.resolve(null)
+      : loopbackHttpJson(WORKER_PORTS.recorder, "GET", "/internal/recorder/state", null, 450),
+    disabledSet.has("hub")
+      ? Promise.resolve(null)
+      : loopbackHttpJson(WORKER_PORTS.hub, "GET", "/internal/hub/voice-flags", null, 450),
+    disabledSet.has("clips")
+      ? Promise.resolve(null)
+      : loopbackHttpJson(WORKER_PORTS.clips, "GET", "/internal/clips/state", null, 450),
+  ]);
+
+  if (recProbe?.status === 200 && recProbe.data?.recording) {
+    reasons.push(`recorder:recording(${recProbe.data.activeSessionId || "session"})`);
+  }
+  if (hubProbe?.status === 200 && hubProbe.data?.workoutActive) {
+    reasons.push("hub:wallboardWorkoutActive");
+  }
+  if (clipsProbe?.status === 200 && clipsProbe.data?.armedClip) {
+    reasons.push(`clips:armedClip(${clipsProbe.data.armedClip.camera || "armed"})`);
+  }
+
+  return {
+    active: reasons.length > 0,
+    reasons,
+  };
+}
+
 function superviseWorker(spec) {
   if (disabledSet.has(spec.name)) {
     workerStates[spec.name] = { status: "disabled", tier: spec.tier };
@@ -199,6 +348,10 @@ function superviseWorker(spec) {
   const outLogPath = path.join(LOG_DIR, `${spec.name}_stdout.log`);
   let backoffMs = 2000;
   let restarts = 0;
+  let adminRestarts = 0;
+  let currentChild = null;
+  let retryTimer = null;
+  let startupTimer = null;
 
   workerStates[spec.name] = {
     status: "pending",
@@ -206,24 +359,42 @@ function superviseWorker(spec) {
     priority: spec.priority,
     pid: null,
     restarts: 0,
+    adminRestarts: 0,
     startedAt: null,
     lastExitCode: null,
   };
   persistSupervisorState();
 
   function launch() {
-    if (shuttingDown) return;
+    if (shuttingDown) return null;
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+    if (startupTimer) {
+      clearTimeout(startupTimer);
+      startupTimer = null;
+    }
     rotateLogIfNeeded(outLogPath);
     const outStream = fs.createWriteStream(outLogPath, { flags: "a" });
+    outStream.on("error", (err) => {
+      logSup(`Log stream error for ${spec.name}: ${err.message}`);
+    });
     const startedMs = Date.now();
 
     const child = spawn(spec.cmd, spec.args, {
       cwd: __dirname,
-      env: { ...baseEnv, ...spec.env, ARMORY_SUPERVISOR_PID: String(process.pid) },
+      env: {
+        ...baseEnv,
+        ...spec.env,
+        ARMORY_SUPERVISOR_PID: String(process.pid),
+        ARMORY_SUPERVISOR_PORT: String(boundControlPort),
+      },
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
     });
 
+    currentChild = child;
     activeChildren.set(spec.name, child);
     workerStates[spec.name] = {
       status: "running",
@@ -231,6 +402,7 @@ function superviseWorker(spec) {
       priority: spec.priority,
       pid: child.pid || null,
       restarts,
+      adminRestarts,
       startedAt: new Date(startedMs).toISOString(),
       lastExitCode: workerStates[spec.name]?.lastExitCode ?? null,
     };
@@ -241,12 +413,19 @@ function superviseWorker(spec) {
     child.stderr.pipe(outStream, { end: false });
 
     child.on("exit", (code, signal) => {
-      activeChildren.delete(spec.name);
+      if (activeChildren.get(spec.name) === child) {
+        activeChildren.delete(spec.name);
+      }
+      if (currentChild === child) {
+        currentChild = null;
+      }
       try {
         outStream.end();
       } catch {}
       const uptimeSec = (Date.now() - startedMs) / 1000;
-      if (shuttingDown) return;
+      if (shuttingDown || child._intentionalStop) {
+        return;
+      }
 
       restarts += 1;
       if (uptimeSec >= 60) {
@@ -258,6 +437,7 @@ function superviseWorker(spec) {
         priority: spec.priority,
         pid: null,
         restarts,
+        adminRestarts,
         startedAt: null,
         lastExitCode: code,
         lastSignal: signal,
@@ -267,55 +447,404 @@ function superviseWorker(spec) {
       logSup(
         `Worker ${spec.name} exited (code=${code}, signal=${signal}, uptime=${uptimeSec.toFixed(1)}s); restarting in ${backoffMs}ms...`
       );
-      setTimeout(launch, backoffMs);
+      retryTimer = setTimeout(launch, backoffMs);
       backoffMs = Math.min(30_000, backoffMs * 2);
     });
 
     child.on("error", (err) => {
       logSup(`Spawn error for ${spec.name}: ${err.message}`);
     });
+
+    return child;
   }
 
+  async function stopControlled(reason = "admin_restart") {
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+    if (startupTimer) {
+      clearTimeout(startupTimer);
+      startupTimer = null;
+    }
+    const oldChild = currentChild;
+    const previousPid = oldChild?.pid || null;
+    if (!oldChild) {
+      return { previousPid: null, drainedCleanly: true };
+    }
+    oldChild._intentionalStop = true;
+    workerStates[spec.name] = {
+      ...workerStates[spec.name],
+      status: "draining",
+    };
+    persistSupervisorState();
+
+    const alreadyExited = oldChild.exitCode !== null || oldChild.signalCode !== null;
+    const exitPromise = alreadyExited
+      ? Promise.resolve(true)
+      : new Promise((resolve) => oldChild.once("exit", () => resolve(true)));
+
+    let drainedCleanly = false;
+    if (!alreadyExited) {
+      drainedCleanly = await requestWorkerPrepareShutdown(spec.name, 4000);
+      await Promise.race([exitPromise, sleep(2000)]);
+    }
+
+    if (oldChild.exitCode === null && oldChild.signalCode === null) {
+      killChildTreeSync(oldChild);
+      await Promise.race([exitPromise, sleep(2000)]);
+    }
+    logSup(
+      `Stopped ${spec.name} (${reason}, pid=${previousPid}, drainedCleanly=${drainedCleanly})`
+    );
+    return { previousPid, drainedCleanly };
+  }
+
+  async function restartControlled() {
+    const { previousPid, drainedCleanly } = await stopControlled("targeted_restart");
+    backoffMs = 2000;
+    adminRestarts += 1;
+    const newChild = launch();
+    return {
+      service: spec.name,
+      previousPid,
+      newPid: newChild?.pid || null,
+      drainedCleanly,
+      adminRestarts,
+    };
+  }
+
+  workerControllers.set(spec.name, {
+    spec,
+    stopControlled,
+    restartControlled,
+  });
+
   if (spec.delayMs > 0) {
-    setTimeout(launch, spec.delayMs);
+    startupTimer = setTimeout(launch, spec.delayMs);
   } else {
     launch();
   }
 }
 
-function shutdownAll(reason) {
-  if (shuttingDown) return;
-  shuttingDown = true;
-  logSup(`Shutting down all Armory services (${reason})...`);
-  for (const [name, child] of activeChildren.entries()) {
-    try {
-      child.kill("SIGTERM");
-    } catch {}
-    if (process.platform === "win32" && child.pid) {
-      try {
-        execFileSync("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], {
-          windowsHide: true,
-          stdio: "ignore",
-          timeout: 4000,
-        });
-      } catch {}
+function expandServiceTargets(rawInput) {
+  const tokens = [];
+  const items = Array.isArray(rawInput) ? rawInput : [rawInput];
+  for (const item of items) {
+    for (const part of String(item || "").split(",")) {
+      const clean = part.trim().toLowerCase();
+      if (clean) tokens.push(clean);
     }
-    logSup(`Stopped ${name} (pid=${child.pid})`);
   }
-  activeChildren.clear();
+  if (tokens.length === 0) tokens.push("all");
+
+  const resolved = [];
+  const seen = new Set();
+  const unknown = [];
+  const disabled = [];
+
+  function addTarget(name) {
+    if (disabledSet.has(name)) {
+      if (!disabled.includes(name)) disabled.push(name);
+      return;
+    }
+    if (!seen.has(name)) {
+      seen.add(name);
+      resolved.push(name);
+    }
+  }
+
+  for (const tok of tokens) {
+    if (tok === "all" || tok === "cluster") {
+      for (const name of CLUSTER_RESTART_ORDER) {
+        if (!disabledSet.has(name)) addTarget(name);
+      }
+    } else if (tok === "tier3") {
+      for (const name of TIER3_TARGETS) {
+        if (!disabledSet.has(name)) addTarget(name);
+      }
+    } else if (ALL_WORKER_NAMES.includes(tok)) {
+      addTarget(tok);
+    } else {
+      unknown.push(tok);
+    }
+  }
+
+  return { targets: resolved, unknown, disabled };
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    let raw = "";
+    req.setEncoding("utf8");
+    req.on("data", (chunk) => {
+      raw += chunk;
+      if (raw.length > 65536) {
+        reject(new Error("Payload too large"));
+        req.destroy();
+      }
+    });
+    req.on("end", () => {
+      if (!raw.trim()) {
+        resolve({});
+        return;
+      }
+      try {
+        resolve(JSON.parse(raw));
+      } catch (err) {
+        reject(new Error(`Invalid JSON: ${err.message}`));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+function sendJson(res, code, payload) {
+  res.writeHead(code, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+  });
+  res.end(JSON.stringify(payload));
+}
+
+function removeOwnPidFile() {
   try {
     if (fs.existsSync(PID_FILE) && Number(fs.readFileSync(PID_FILE, "utf8").trim()) === process.pid) {
       fs.unlinkSync(PID_FILE);
     }
   } catch {}
-  process.exit(0);
 }
 
-process.on("SIGINT", () => shutdownAll("SIGINT"));
-process.on("SIGTERM", () => shutdownAll("SIGTERM"));
-process.on("SIGBREAK", () => shutdownAll("SIGBREAK"));
+let controlServer = null;
 
-logSup(`Armory Supervisor starting (pid=${process.pid}, root=${CAM_ROOT})`);
-for (const spec of WORKER_SPECS) {
-  superviseWorker(spec);
+async function shutdownAllGraceful(reason, exitCode = 0, writeStopFlag = false) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  if (writeStopFlag) {
+    try {
+      fs.writeFileSync(
+        STOP_FLAG_FILE,
+        JSON.stringify({ reason, pid: process.pid, stoppedAt: new Date().toISOString() }),
+        "utf8"
+      );
+    } catch {}
+  }
+  logSup(`Shutting down all Armory services (${reason}, exitCode=${exitCode}, stopFlag=${writeStopFlag})...`);
+
+  const controllers = Array.from(workerControllers.values());
+  await Promise.allSettled(controllers.map((c) => c.stopControlled(reason)));
+
+  for (const [name, child] of activeChildren.entries()) {
+    killChildTreeSync(child);
+    logSup(`Force-stopped remaining worker ${name} (pid=${child.pid})`);
+  }
+  activeChildren.clear();
+  try {
+    controlServer?.close();
+  } catch {}
+  removeOwnPidFile();
+  process.exit(exitCode);
 }
+
+function shutdownAllSync(reason, exitCode = 1) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  logSup(`Immediate synchronous shutdown (${reason}, exitCode=${exitCode})...`);
+  for (const [name, child] of activeChildren.entries()) {
+    child._intentionalStop = true;
+    killChildTreeSync(child);
+    logSup(`Stopped ${name} (pid=${child.pid})`);
+  }
+  activeChildren.clear();
+  try {
+    controlServer?.close();
+  } catch {}
+  removeOwnPidFile();
+  process.exit(exitCode);
+}
+
+controlServer = http.createServer(async (req, res) => {
+  if (!isLoopbackAddr(req.socket?.remoteAddress)) {
+    sendJson(res, 403, { ok: false, error: "Loopback only" });
+    return;
+  }
+
+  const pathname = String(req.url || "/").split("?")[0];
+
+  try {
+    if (pathname === "/internal/supervisor/status" && req.method === "GET") {
+      const workout = await detectWorkoutActivity();
+      sendJson(res, 200, {
+        ok: true,
+        service: "supervisor",
+        supervisorPid: process.pid,
+        controlPort: boundControlPort,
+        camRoot: CAM_ROOT,
+        uptimeSec: Math.round(process.uptime() * 10) / 10,
+        workout,
+        workers: workerStates,
+      });
+      return;
+    }
+
+    if (pathname === "/internal/supervisor/restart" && req.method === "POST") {
+      const body = await readJsonBody(req);
+      const force = Boolean(body?.force);
+      const { targets, unknown, disabled } = expandServiceTargets(body?.services ?? body?.service ?? "all");
+
+      if (unknown.length > 0) {
+        sendJson(res, 400, {
+          ok: false,
+          error: `Unknown service target(s): ${unknown.join(", ")}. Valid targets: ${ALL_WORKER_NAMES.join(", ")}, tier3, all`,
+        });
+        return;
+      }
+      if (targets.length === 0) {
+        sendJson(res, 400, {
+          ok: false,
+          error: `Requested service(s) are disabled: ${disabled.join(", ")}`,
+        });
+        return;
+      }
+
+      const protectedTargets = targets.filter((t) => WORKOUT_PROTECTED_TARGETS.has(t));
+      const workout = await detectWorkoutActivity();
+      if (protectedTargets.length > 0 && workout.active && !force) {
+        const msg =
+          `Refusing to restart workout-critical service(s) [${protectedTargets.join(", ")}] ` +
+          `while workout/recording is active (${workout.reasons.join("; ")}). Pass -Force to override.`;
+        logSup(`BLOCKED restart [${targets.join(", ")}]: ${msg}`);
+        sendJson(res, 409, {
+          ok: false,
+          blockedByWorkout: true,
+          blockedTargets: protectedTargets,
+          workout,
+          error: msg,
+        });
+        return;
+      }
+
+      const runRestartBatch = () =>
+        (async () => {
+          logSup(
+            `Executing targeted restart for [${targets.join(", ")}] (force=${force}, workoutActive=${workout.active})`
+          );
+          const restarted = {};
+          for (const svcName of targets) {
+            const ctrl = workerControllers.get(svcName);
+            if (!ctrl) continue;
+            restarted[svcName] = await ctrl.restartControlled();
+          }
+          return restarted;
+        })();
+
+      const nextTask = controlQueue.then(runRestartBatch, runRestartBatch);
+      controlQueue = nextTask.catch(() => {});
+      const restarted = await nextTask;
+
+      sendJson(res, 200, {
+        ok: true,
+        supervisorPid: process.pid,
+        targets,
+        force,
+        workout,
+        restarted,
+      });
+      return;
+    }
+
+    if (pathname === "/internal/supervisor/shutdown" && req.method === "POST") {
+      const body = await readJsonBody(req);
+      const force = Boolean(body?.force);
+      const stopLauncher = body?.stopLauncher !== false;
+      const reason = String(body?.reason || (stopLauncher ? "cli_stop" : "cli_reload"));
+
+      const workout = await detectWorkoutActivity();
+      if (workout.active && !force) {
+        const msg =
+          `Refusing to ${stopLauncher ? "stop" : "reload"} Armory supervisor while workout/recording is active ` +
+          `(${workout.reasons.join("; ")}). Pass -Force to override.`;
+        logSup(`BLOCKED supervisor ${stopLauncher ? "stop" : "reload"}: ${msg}`);
+        sendJson(res, 409, {
+          ok: false,
+          blockedByWorkout: true,
+          workout,
+          error: msg,
+        });
+        return;
+      }
+
+      sendJson(res, 200, {
+        ok: true,
+        supervisorPid: process.pid,
+        stopping: true,
+        stopLauncher,
+        reason,
+      });
+      setTimeout(() => {
+        shutdownAllGraceful(reason, stopLauncher ? 0 : EX_RELOAD, stopLauncher).catch(() => {
+          shutdownAllSync(reason, stopLauncher ? 0 : EX_RELOAD);
+        });
+      }, 60);
+      return;
+    }
+
+    sendJson(res, 404, { ok: false, error: "Not found" });
+  } catch (err) {
+    sendJson(res, 400, { ok: false, error: err?.message || String(err) });
+  }
+});
+
+process.on("SIGINT", () => {
+  shutdownAllGraceful("SIGINT", 0, false).catch(() => shutdownAllSync("SIGINT", 0));
+});
+process.on("SIGTERM", () => {
+  shutdownAllGraceful("SIGTERM", 0, false).catch(() => shutdownAllSync("SIGTERM", 0));
+});
+process.on("SIGBREAK", () => {
+  shutdownAllGraceful("SIGBREAK", 0, false).catch(() => shutdownAllSync("SIGBREAK", 0));
+});
+process.on("unhandledRejection", (reason) => {
+  logSup(`Unhandled promise rejection: ${reason?.stack || reason}`);
+});
+process.on("uncaughtException", (err) => {
+  logSup(`FATAL uncaughtException: ${err?.stack || err}`);
+  shutdownAllSync("uncaughtException", 1);
+});
+
+controlServer.on("error", async (err) => {
+  if (err && err.code === "EADDRINUSE" && REQUESTED_CONTROL_PORT > 0) {
+    const probe = await loopbackHttpJson(
+      REQUESTED_CONTROL_PORT,
+      "GET",
+      "/internal/supervisor/status",
+      null,
+      1500
+    );
+    if (probe.status === 200 && probe.data?.service === "supervisor") {
+      logSup(
+        `Supervisor already active on 127.0.0.1:${REQUESTED_CONTROL_PORT} (pid=${probe.data.supervisorPid}); exiting duplicate launch cleanly.`
+      );
+      process.exit(EX_ALREADY_RUNNING);
+      return;
+    }
+  }
+  logSup(`Fatal control server listen error on 127.0.0.1:${REQUESTED_CONTROL_PORT}: ${err?.message || err}`);
+  process.exit(1);
+});
+
+// Atomic kernel-level single-instance bind BEFORE writing supervisor.pid or spawning any hardware worker
+controlServer.listen({ host: "127.0.0.1", port: REQUESTED_CONTROL_PORT, exclusive: true }, () => {
+  const addr = controlServer.address();
+  if (addr && typeof addr === "object" && addr.port) {
+    boundControlPort = addr.port;
+  }
+  fs.writeFileSync(PID_FILE, String(process.pid), "utf8");
+  persistSupervisorState();
+  logSup(
+    `Armory Supervisor starting (pid=${process.pid}, control=127.0.0.1:${boundControlPort}, root=${CAM_ROOT})`
+  );
+  for (const spec of WORKER_SPECS) {
+    superviseWorker(spec);
+  }
+});

@@ -40,13 +40,13 @@ class LoopbackMeshClient:
         body_bytes: bytes | None = None,
         content_type: str = "application/json",
         timeout: float = 1.5,
-    ) -> tuple[int, bytes] | None:
+    ) -> tuple[int, dict[str, str], bytes] | None:
         port = get_service_port(service)
         key = (service, port)
         conns = self._conns()
         headers = {
             "Connection": "keep-alive",
-            "Accept": "application/json",
+            "Accept": "application/json, application/octet-stream",
         }
         if body_bytes is not None:
             headers["Content-Type"] = content_type
@@ -64,8 +64,9 @@ class LoopbackMeshClient:
                         conn.sock.settimeout(timeout)
                 conn.request(method, path, body=body_bytes, headers=headers)
                 resp = conn.getresponse()
+                resp_hdrs = {str(k).lower(): str(v) for k, v in resp.getheaders()}
                 raw = resp.read()
-                return (int(resp.status), raw)
+                return (int(resp.status), resp_hdrs, raw)
             except (
                 http.client.HTTPException,
                 ConnectionError,
@@ -99,7 +100,7 @@ class LoopbackMeshClient:
         res = self._request_raw(service, "GET", full_path, timeout=timeout)
         if res is None:
             return default
-        status, raw = res
+        status, _hdrs, raw = res
         if status < 200 or status >= 300:
             return default
         try:
@@ -127,7 +128,7 @@ class LoopbackMeshClient:
         )
         if res is None:
             return default
-        status, raw = res
+        status, _hdrs, raw = res
         if status < 200 or status >= 300:
             try:
                 parsed = json.loads(raw.decode("utf-8"))
@@ -140,6 +141,24 @@ class LoopbackMeshClient:
             return json.loads(raw.decode("utf-8"))
         except Exception:
             return default
+
+    def post_json_bytes(
+        self,
+        service: str,
+        path: str,
+        body: dict[str, Any] | None = None,
+        *,
+        timeout: float = 10.0,
+    ) -> tuple[int, dict[str, str], bytes] | None:
+        payload = json.dumps(body or {}).encode("utf-8")
+        return self._request_raw(
+            service,
+            "POST",
+            path,
+            body_bytes=payload,
+            content_type="application/json",
+            timeout=timeout,
+        )
 
     def post_bytes_json(
         self,
@@ -167,7 +186,7 @@ class LoopbackMeshClient:
         )
         if res is None:
             return default
-        status, raw = res
+        status, _hdrs, raw = res
         if status < 200 or status >= 300:
             return default
         try:

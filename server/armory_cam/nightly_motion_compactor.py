@@ -1868,6 +1868,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--root", default="", help="ArmoryCam root (default: S:\\ArmoryCam or ARMORY_CAM_ROOT)")
     parser.add_argument("--raw-root", default="", help="Raw 24/7 backup root (default: config backup247Root)")
     parser.add_argument("--no-delete", action="store_true", help="Keep raw chunks after compaction")
+    parser.add_argument("--emit-progress", action="store_true", help="Emit __COMPACT_PROGRESS__ JSON lines on stdout")
     args = parser.parse_args(argv)
 
     logging.basicConfig(
@@ -1898,6 +1899,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         log = logging.getLogger("armory-compactor")
         for d_str in target_days:
             try:
+                prog_cb = None
+                if args.emit_progress:
+                    def _emit_prog(stage: str, pct: int, _day: str = d_str) -> None:
+                        print(
+                            "__COMPACT_PROGRESS__" + json.dumps({"stage": stage, "pct": int(pct), "day": _day}),
+                            flush=True,
+                        )
+
+                    prog_cb = _emit_prog
                 res = compact_day(
                     svc.root,
                     raw_root,
@@ -1908,6 +1918,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     ffmpeg_bin=svc.ffmpeg,
                     ffprobe_bin=svc.ffprobe,
                     delete_raw=(not args.no_delete) and (d_str < today_str),
+                    progress_cb=prog_cb,
                 )
                 print(json.dumps(res), flush=True)
             except Exception as exc:

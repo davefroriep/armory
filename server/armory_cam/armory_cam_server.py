@@ -19,6 +19,7 @@ import csv
 import ctypes
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
+import faulthandler
 import glob
 import hashlib
 import html
@@ -166,7 +167,13 @@ try:
         write_workout_runtime_state,
     )
     from .ipc_mesh import MESH
-    from .service_common import DaemonThreadedWSGIServer, effective_client_ip, is_loopback_request
+    from .service_common import (
+        DaemonThreadedWSGIServer,
+        disable_service_faulthandler,
+        effective_client_ip,
+        enable_service_faulthandler,
+        is_loopback_request,
+    )
 except ImportError:
     from file_locks import (  # type: ignore[no-redef]
         atomic_replace_with_retry,
@@ -178,7 +185,13 @@ except ImportError:
         write_workout_runtime_state,
     )
     from ipc_mesh import MESH  # type: ignore[no-redef]
-    from service_common import DaemonThreadedWSGIServer, effective_client_ip, is_loopback_request  # type: ignore[no-redef]
+    from service_common import (  # type: ignore[no-redef]
+        DaemonThreadedWSGIServer,
+        disable_service_faulthandler,
+        effective_client_ip,
+        enable_service_faulthandler,
+        is_loopback_request,
+    )
 
 try:
     from .denon_remote_ui import DENON_REMOTE_HTML
@@ -4372,6 +4385,8 @@ class ArmoryCamService:
         self._compact_lock = threading.Lock()
         self._compact_running: bool = False
         self._compact_progress: dict[str, Any] = {"stage": "", "pct": 0, "day": ""}
+        self._compact_proc: subprocess.Popen[str] | None = None
+        self._shutdown_prepared: bool = False
         self._last_frame_mono: dict[str, float] = {}
         self._last_seg_mono: dict[str, float] = {}
         self._cam_watchdog_restarts: dict[str, int] = {}
@@ -4606,20 +4621,111 @@ class ArmoryCamService:
             self.cameras = default_cams
         self._sync_room_audio_raw_root()
 
-    def _refresh_config_if_changed(self) -> bool:
-        if self.role == "all":
-            return False
+    def _apply_post_config_side_effects(
+        self,
+        *,
+        prev_by_slug: dict[str, CameraConfig],
+        prev_drive_dir: str,
+        prev_bump_alert: bool,
+        changed_keys: set[str] | None = None,
+    ) -> None:
+        """Execute post-config side effects strictly on their owning service role (`recorder` vs `clips`)."""
+        run_rec = self.role in ("all", "recorder")
+        run_clips = self.role in ("all", "clips")
+        prev_cam_dicts = [c.to_dict() for c in prev_by_slug.values()]
+        cur_cam_dicts = [c.to_dict() for c in self.cameras]
+        cams_changed = (prev_cam_dicts != cur_cam_dicts) or bool(changed_keys and "cameras" in changed_keys)
+        drive_changed = bool(self.drive_backup_dir and self.drive_backup_dir != prev_drive_dir)
+        drive_touched = drive_changed or bool(changed_keys and "driveBackupDir" in changed_keys)
+        bump_toggled = (self.bump_alert_ntfy != prev_bump_alert) or bool(
+            changed_keys and "bumpAlertNtfy" in changed_keys
+        )
+
+        bump_refresh_slugs: list[str] = []
+        with self.lock:
+            if run_rec:
+                for cam in self.cameras:
+                    media_slug = self._source_slug_for(cam)
+                    if media_slug != cam.slug and not self.ring_segments.get(cam.slug):
+                        src_segs = self.ring_segments.get(media_slug, [])
+                        if src_segs:
+                            self.ring_segments[cam.slug] = [
+                                SegmentInfo(
+                                    path=s.path,
+                                    start_ms=s.start_ms,
+                                    end_ms=s.end_ms,
+                                    energy=0.0,
+                                    camera=cam.name,
+                                )
+                                for s in src_segs
+                            ]
+                for slug, old in prev_by_slug.items():
+                    cur = next((c for c in self.cameras if c.slug == slug), None)
+                    has_enabled_views = bool(
+                        cur and not self._is_virtual(cur) and self._views_for_source(slug, enabled_only=True)
+                    )
+                    if not cur or self._is_virtual(cur) or not has_enabled_views or cur.rtsp_url != old.rtsp_url:
+                        self.live_hub.stop_camera(slug)
+                if self._started:
+                    self._restart_capture_workers()
+                if self.bump_alert_ntfy and (cams_changed or bump_toggled):
+                    for phys in self._physical_cameras():
+                        if not phys.enabled:
+                            continue
+                        old_p = prev_by_slug.get(phys.slug)
+                        ref_missing = not (self.bump_refs_root / f"{phys.slug}.png").is_file()
+                        rtsp_changed = bool(old_p is None or old_p.rtsp_url != phys.rtsp_url)
+                        if ref_missing or rtsp_changed:
+                            bump_refresh_slugs.append(phys.slug)
+                            self._bump_strikes.pop(phys.slug, None)
+            started = bool(self._started)
+
+        if started and run_clips and drive_changed:
+            threading.Thread(target=self.backfill_drive_clips, name="drive-clip-backfill", daemon=True).start()
+        if started and run_rec:
+            if cams_changed:
+                threading.Thread(target=self._purge_orphaned_thumb_dirs, name="thumb-orphan-purge", daemon=True).start()
+            if bump_refresh_slugs:
+                def _refresh_missing_baselines(slugs: list[str] = bump_refresh_slugs) -> None:
+                    for sl in slugs:
+                        self.capture_bump_baseline(sl)
+
+                threading.Thread(target=_refresh_missing_baselines, name="bump-baseline-refresh", daemon=True).start()
+            if cams_changed or drive_touched:
+                self._trigger_preview_refresh_async()
+
+    def reload_config_from_disk(
+        self,
+        *,
+        edited_keys: set[str] | None = None,
+        force: bool = False,
+    ) -> bool:
         try:
             st_ns = self.config_path.stat().st_mtime_ns
         except OSError:
             return False
-        if st_ns == self._config_mtime_ns:
-            return False
         with self.lock:
+            prev_mtime_ns = self._config_mtime_ns
+            if not force and st_ns == prev_mtime_ns:
+                return False
+            prev_by_slug = {c.slug: c for c in self.cameras}
+            prev_drive_dir = self.drive_backup_dir
+            prev_bump_alert = self.bump_alert_ntfy
             self.load_or_init_config()
-            if self._started and self.role == "recorder":
-                self._restart_capture_workers()
-        return True
+            mtime_changed = st_ns != prev_mtime_ns
+        if mtime_changed or edited_keys or force:
+            self._apply_post_config_side_effects(
+                prev_by_slug=prev_by_slug,
+                prev_drive_dir=prev_drive_dir,
+                prev_bump_alert=prev_bump_alert,
+                changed_keys=edited_keys,
+            )
+        return mtime_changed
+
+    def _refresh_config_if_changed(self) -> bool:
+        if self.role == "all":
+            return False
+        return self.reload_config_from_disk(force=False)
 
     def _sync_room_audio_raw_root(self) -> None:
         self.room_audio.set_raw_backup_root(
@@ -4667,9 +4773,13 @@ class ArmoryCamService:
             except OSError:
                 pass
         if self.role != "all":
+            reload_msg = {
+                "from": self.role,
+                "editedKeys": sorted(only_keys) if only_keys else [],
+            }
             for peer in ("voice", "clips", "recorder", "hub"):
                 if peer != self.role:
-                    MESH.fire_and_forget_post(peer, "/internal/config/reload", {"from": self.role})
+                    MESH.fire_and_forget_post(peer, "/internal/config/reload", reload_msg)
         if self._started and self.role in ("all", "hub"):
             self.trigger_optiplex_config_backup_async()
 
@@ -4764,14 +4874,15 @@ class ArmoryCamService:
                 tmp.replace(dst)
                 restored.append(fname)
         if "config.json" in restored:
-            with self.lock:
-                self.load_or_init_config()
-                if self._started and self.role in ("all", "recorder"):
-                    self._restart_capture_workers()
+            self.reload_config_from_disk(force=True)
             if self.role != "all":
                 for peer in ("voice", "clips", "recorder", "hub"):
                     if peer != self.role:
-                        MESH.fire_and_forget_post(peer, "/internal/config/reload", {"from": self.role})
+                        MESH.fire_and_forget_post(
+                            peer,
+                            "/internal/config/reload",
+                            {"from": self.role, "editedKeys": ["cameras", "driveBackupDir", "bumpAlertNtfy"]},
+                        )
         if "shows.json" in restored or "tts_secrets.json" in restored:
             try:
                 self.shows._load_or_init()
@@ -4788,7 +4899,7 @@ class ArmoryCamService:
         clean = str(transcript or "").strip()
         if not clean:
             return False
-        self.room_audio.mark_activity(hold_sec=60.0)
+        self._mark_room_audio_activity(hold_sec=60.0)
         with self.wallboard.cond:
             target_base = self.wallboard.source_url
         if not target_base:
@@ -4937,6 +5048,8 @@ class ArmoryCamService:
     def update_config(self, raw: dict[str, Any]) -> None:
         with self.lock:
             prev_by_slug = {c.slug: c for c in self.cameras}
+            prev_drive_dir = self.drive_backup_dir
+            prev_bump_alert = self.bump_alert_ntfy
             if "retentionDays" in raw:
                 self.retention_days = max(1, min(90, int(raw["retentionDays"])))
                 self.room_audio.retention_days = self.retention_days
@@ -4945,11 +5058,8 @@ class ArmoryCamService:
                 self.room_audio.sync_offset_ms = self.audio_sync_offset_ms
             if "preRollSec" in raw:
                 self.pre_roll_sec = max(30, min(600, int(raw["preRollSec"])))
-            drive_changed = False
             if "driveBackupDir" in raw:
-                next_dir = str(raw.get("driveBackupDir") or "").strip()
-                drive_changed = next_dir != self.drive_backup_dir and bool(next_dir)
-                self.drive_backup_dir = next_dir
+                self.drive_backup_dir = str(raw.get("driveBackupDir") or "").strip()
             if "bumpAlertNtfy" in raw:
                 self.bump_alert_ntfy = bool(raw.get("bumpAlertNtfy"))
             if "motionRecord247" in raw:
@@ -4991,56 +5101,18 @@ class ArmoryCamService:
                 next_cams = self._build_camera_configs(raw["cameras"], prev_by_slug=prev_by_slug)
                 if next_cams:
                     self.cameras = next_cams
-            for cam in self.cameras:
-                media_slug = self._source_slug_for(cam)
-                if media_slug != cam.slug and not self.ring_segments.get(cam.slug):
-                    src_segs = self.ring_segments.get(media_slug, [])
-                    if src_segs:
-                        self.ring_segments[cam.slug] = [
-                            SegmentInfo(
-                                path=s.path,
-                                start_ms=s.start_ms,
-                                end_ms=s.end_ms,
-                                energy=0.0,
-                                camera=cam.name,
-                            )
-                            for s in src_segs
-                        ]
             edited_keys = {
                 ("clicker" if k == "btButton" else k)
                 for k in raw.keys()
                 if isinstance(k, str)
             }
             self.save_config(only_keys=edited_keys if self.role != "all" else None)
-            for slug, old in prev_by_slug.items():
-                cur = next((c for c in self.cameras if c.slug == slug), None)
-                has_enabled_views = bool(cur and not self._is_virtual(cur) and self._views_for_source(slug, enabled_only=True))
-                if not cur or self._is_virtual(cur) or not has_enabled_views or cur.rtsp_url != old.rtsp_url:
-                    self.live_hub.stop_camera(slug)
-            if self._started:
-                self._restart_capture_workers()
-                if drive_changed:
-                    threading.Thread(target=self.backfill_drive_clips, name="drive-clip-backfill", daemon=True).start()
-            bump_refresh_slugs: list[str] = []
-            if self.bump_alert_ntfy and ("cameras" in raw or "bumpAlertNtfy" in raw):
-                for phys in self._physical_cameras():
-                    if not phys.enabled:
-                        continue
-                    old_p = prev_by_slug.get(phys.slug)
-                    ref_missing = not (self.bump_refs_root / f"{phys.slug}.png").is_file()
-                    rtsp_changed = bool(old_p is None or old_p.rtsp_url != phys.rtsp_url)
-                    if ref_missing or rtsp_changed:
-                        bump_refresh_slugs.append(phys.slug)
-                        self._bump_strikes.pop(phys.slug, None)
-        if self._started and "cameras" in raw:
-            threading.Thread(target=self._purge_orphaned_thumb_dirs, name="thumb-orphan-purge", daemon=True).start()
-        if bump_refresh_slugs and self._started:
-            def _refresh_missing_baselines(slugs: list[str] = bump_refresh_slugs) -> None:
-                for sl in slugs:
-                    self.capture_bump_baseline(sl)
-            threading.Thread(target=_refresh_missing_baselines, name="bump-baseline-refresh", daemon=True).start()
-        if self._started and ("cameras" in raw or "driveBackupDir" in raw):
-            self._trigger_preview_refresh_async()
+        self._apply_post_config_side_effects(
+            prev_by_slug=prev_by_slug,
+            prev_drive_dir=prev_drive_dir,
+            prev_bump_alert=prev_bump_alert,
+            changed_keys=edited_keys,
+        )
 
     def _rehydrate_ring_index(self) -> None:
         phys_segs: dict[str, list[SegmentInfo]] = {}
@@ -5072,6 +5144,7 @@ class ArmoryCamService:
             if self._started:
                 return
             self._started = True
+            self._shutdown_prepared = False
             self._preview_started_at_s = time.time()
             self._stop_event.clear()
             new_threads: list[threading.Thread] = []
@@ -5445,10 +5518,47 @@ class ArmoryCamService:
                 return
             delay_sec = 60.0
 
+    def prepare_for_shutdown(self, drain_timeout_sec: float = 3.5) -> None:
+        """Flush RAM audio, drain in-flight clip cuts, persist session state, and release hardware handles cleanly."""
+        if self._shutdown_prepared:
+            return
+        if self.role in ("all", "clips"):
+            with self._clip_dedup_lock:
+                inflight_evs = [ev for ev, _ in self._clip_inflight.values()]
+            if inflight_evs:
+                deadline = time.monotonic() + max(0.2, float(drain_timeout_sec))
+                for ev in inflight_evs:
+                    rem = max(0.05, deadline - time.monotonic())
+                    ev.wait(timeout=rem)
+        if self.role in ("all", "voice"):
+            try:
+                self.room_audio.flush_now(blocking=True)
+            except Exception:
+                pass
+        if self.role in ("all", "recorder"):
+            with self.lock:
+                if self.recording:
+                    try:
+                        self._persist_active_session_locked()
+                    except Exception:
+                        pass
+        self.stop_background()
+
     def stop_background(self) -> None:
+        if self._shutdown_prepared and not self._started:
+            return
+        self._shutdown_prepared = True
         t0 = time.monotonic()
         self.log.info("Shutting down ArmoryCamService background workers...")
         self._stop_event.set()
+        with self._compact_lock:
+            c_proc = self._compact_proc
+            self._compact_proc = None
+        if c_proc is not None and c_proc.poll() is None:
+            try:
+                c_proc.terminate()
+            except Exception:
+                pass
         self.shows.stop_active_show()
         self.cardio_nodes.stop()
         self.espnow_bridge.stop()
@@ -6545,6 +6655,45 @@ class ArmoryCamService:
         if force_long or self._last_long_prune_mono == 0.0 or (now_m - self._last_long_prune_mono) >= 900.0:
             self._last_long_prune_mono = now_m
             self._prune_long_term(now_s)
+
+    def _has_room_audio(self, start_ms: int, end_ms: int) -> bool:
+        """Check local disk `audio_tapes/` and (in split cluster) `service_voice.py`'s live 75s RAM audio ring."""
+        s_ms = int(start_ms)
+        e_ms = int(end_ms)
+        if e_ms <= s_ms:
+            return False
+        if self.room_audio.has_audio(s_ms, e_ms):
+            return True
+        if self.role in ("recorder", "clips", "hub"):
+            vx_aud = MESH.get_json(
+                "voice",
+                "/internal/voice/has-audio",
+                params={"startMs": s_ms, "endMs": e_ms},
+                timeout=0.35,
+                default=None,
+            )
+            if isinstance(vx_aud, dict) and vx_aud.get("hasAudio"):
+                return True
+        return False
+
+    def _refresh_cached_timeline_audio(self, payload: dict[str, Any]) -> dict[str, Any]:
+        out = dict(payload)
+        min_ms = int(out.get("minMs") or 0)
+        max_ms = int(out.get("maxMs") or 0)
+        if not out.get("hasAudio") and max_ms > min_ms and self._has_room_audio(min_ms, max_ms):
+            out["hasAudio"] = True
+        w_evs = out.get("workoutEvents")
+        if isinstance(w_evs, list) and any(isinstance(ev, dict) and not ev.get("audioSource") for ev in w_evs):
+            patched_evs = []
+            for ev in w_evs:
+                if isinstance(ev, dict) and not ev.get("audioSource"):
+                    es = int(ev.get("startMs") or 0)
+                    ee = int(ev.get("endMs") or 0)
+                    if ee > es and self._has_room_audio(es, ee):
+                        ev = {**ev, "audioSource": "powerconf"}
+                patched_evs.append(ev)
+            out["workoutEvents"] = patched_evs
+        return out
 
     def _mark_room_audio_activity(self, hold_sec: float = 45.0) -> None:
         if self.role in ("all", "voice"):
@@ -8489,14 +8638,14 @@ class ArmoryCamService:
                 c_sig, c_entries, c_payload = cached_tl
                 if c_entries and self._timeline_signature(c_entries, canon, thresh, ck) == c_sig:
                     self._timeline_cache.move_to_end(cache_key)
-                    return dict(c_payload)
+                    return self._refresh_cached_timeline_audio(c_payload)
         entries = self._resolve_session_entries(session_id, source_filter) if session_id else []
         tl_sig = self._timeline_signature(entries, canon, thresh, ck) if (session_id and entries) else None
         if tl_sig is not None:
             cached_tl = self._timeline_cache.get(cache_key)
             if cached_tl is not None and cached_tl[0] == tl_sig:
                 self._timeline_cache.move_to_end(cache_key)
-                return dict(cached_tl[2])
+                return self._refresh_cached_timeline_audio(cached_tl[2])
 
         segs = self._list_camera_segments(canon, session_id, source_filter=source_filter)
         if not segs:
@@ -8679,7 +8828,7 @@ class ArmoryCamService:
             "cameraNames": cam_names,
             "cameraActivity": cam_act,
             "hasEmbeddedAudio": has_emb_aud,
-            "hasAudio": bool(has_emb_aud or self.room_audio.has_audio(min_ms, max_ms)),
+            "hasAudio": bool(has_emb_aud or self._has_room_audio(min_ms, max_ms)),
             "savedClips": saved_clips,
             "motionEvents": self._load_motion_events_for_entries(entries),
             "workoutEvents": workout_events,
@@ -8763,7 +8912,7 @@ class ArmoryCamService:
                     trigger_cams.append(pcam.name)
             if seg_count < 2 or min_ms is None or max_ms is None:
                 continue
-            has_aud = bool(self.room_audio.has_audio(min_ms, max_ms))
+            has_aud = bool(self._has_room_audio(min_ms, max_ms))
             blocks.append(
                 {
                     "kind": "workout",
@@ -8964,7 +9113,7 @@ class ArmoryCamService:
                         if kind == "motion"
                         and (Path(s_ent.path) / "session.json").is_file()
                         and '"audioMuxed": true' in (Path(s_ent.path) / "session.json").read_text(encoding="utf-8", errors="ignore")
-                        else self.room_audio.has_audio(min_ms, max_ms)
+                        else self._has_room_audio(min_ms, max_ms)
                     )
                     base_info = {
                         "sessionId": sid,
@@ -9001,7 +9150,7 @@ class ArmoryCamService:
                         if kind == "motion"
                         and (Path(s_ent.path) / "session.json").is_file()
                         and '"audioMuxed": true' in (Path(s_ent.path) / "session.json").read_text(encoding="utf-8", errors="ignore")
-                        else self.room_audio.has_audio(base_info["startMs"], base_info["endMs"])
+                        else self._has_room_audio(base_info["startMs"], base_info["endMs"])
                     )
                 else:
                     base_info["hasAudio"] = bool(base_info.get("hasAudio", False))
@@ -9117,7 +9266,7 @@ class ArmoryCamService:
                 "segmentCount": live_segs,
                 "sizeMb": round(live_bytes / (1024.0 * 1024.0), 1),
                 "cameras": _views_for_sources(live_phys),
-                "hasAudio": self.room_audio.has_audio(live_min, live_max),
+                "hasAudio": self._has_room_audio(live_min, live_max),
             }
 
         return {
@@ -15876,39 +16025,85 @@ class ArmoryCamService:
             self._compact_progress = {"stage": "Starting…", "pct": 2, "day": day_str}
 
         def _worker() -> None:
+            proc: subprocess.Popen[str] | None = None
             try:
-                try:
-                    from .nightly_motion_compactor import compact_day
-                except ImportError:
-                    from nightly_motion_compactor import compact_day
+                if self.role in ("all", "voice"):
+                    self.room_audio.flush_now(blocking=True)
+                else:
+                    MESH.post_json("voice", "/internal/voice/flush-audio", {"blocking": True}, timeout=6.0, default=None)
 
-                self.room_audio.flush_now(blocking=True)
                 with self.lock:
-                    cams = list(self.cameras)
                     raw_root = self.backup247_root
 
-                def _cb(stage: str, pct: int) -> None:
-                    with self._compact_lock:
-                        self._compact_progress = {"stage": stage, "pct": int(pct), "day": day_str}
-
-                compact_day(
-                    self.root,
-                    raw_root,
+                compactor_script = Path(__file__).resolve().with_name("nightly_motion_compactor.py")
+                cmd = [
+                    sys.executable,
+                    str(compactor_script),
+                    "--date",
                     day_str,
-                    cameras=cams,
-                    room_audio=self.room_audio,
-                    thumb_store=self.thumb_store,
-                    ffmpeg_bin=self.ffmpeg,
-                    ffprobe_bin=self.ffprobe,
-                    delete_raw=allow_delete,
-                    progress_cb=_cb,
-                )
+                    "--root",
+                    str(self.root),
+                    "--raw-root",
+                    str(raw_root),
+                    "--emit-progress",
+                ]
+                if not allow_delete:
+                    cmd.append("--no-delete")
+
+                popen_kwargs: dict[str, Any] = {
+                    "stdout": subprocess.PIPE,
+                    "stderr": subprocess.STDOUT,
+                    "text": True,
+                    "encoding": "utf-8",
+                    "errors": "replace",
+                    "cwd": str(compactor_script.parent),
+                }
+                if os.name == "nt":
+                    popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+
+                proc = subprocess.Popen(cmd, **popen_kwargs)
+                with self._compact_lock:
+                    self._compact_proc = proc
+
+                tail_lines: deque[str] = deque(maxlen=12)
+                if proc.stdout is not None:
+                    for raw_ln in proc.stdout:
+                        ln = raw_ln.strip()
+                        if not ln:
+                            continue
+                        if ln.startswith("__COMPACT_PROGRESS__"):
+                            try:
+                                p_obj = json.loads(ln[len("__COMPACT_PROGRESS__") :])
+                                if isinstance(p_obj, dict):
+                                    with self._compact_lock:
+                                        self._compact_progress = {
+                                            "stage": str(p_obj.get("stage") or ""),
+                                            "pct": int(p_obj.get("pct") or 0),
+                                            "day": str(p_obj.get("day") or day_str),
+                                        }
+                            except Exception:
+                                pass
+                        else:
+                            tail_lines.append(ln)
+
+                rc = proc.wait()
+                if rc != 0:
+                    self.log.warning(
+                        "On-demand 24/7 compactor child exited code=%s (%s): %s",
+                        rc,
+                        day_str,
+                        " | ".join(tail_lines),
+                    )
+                    with self._compact_lock:
+                        self._compact_progress = {"stage": f"Error (code {rc})", "pct": 100, "day": day_str}
                 self._tape_dir_cache.pop(f"motion_{day_str}", None)
                 self._timeline_cache.clear()
             except Exception as exc:
                 self.log.exception("On-demand 24/7 compact error (%s): %s", day_str, exc)
             finally:
                 with self._compact_lock:
+                    if self._compact_proc is proc:
+                        self._compact_proc = None
                     self._compact_running = False
 
         threading.Thread(target=_worker, name=f"compact-{day_str}", daemon=True).start()
@@ -16593,7 +16788,7 @@ class ArmoryCamService:
         return None
 
     def _handle_local_voice_command(self, transcript: str) -> dict[str, Any] | None:
-        self.room_audio.mark_activity(hold_sec=60.0)
+        self._mark_room_audio_activity(hold_sec=60.0)
         show_running = bool(self.shows.is_active())
         show_match = self.shows.match_voice_command(
             transcript,
@@ -18484,6 +18679,28 @@ class ArmoryCamService:
                 pcm, sr, lead_ms=160, tail_ms=120, target_peak=0.84, kind=kind, allow_router=False
             )
 
+        def _synth_tts(txt: str) -> tuple[np.ndarray, int] | None:
+            if self.role == "hub":
+                res_tts = MESH.post_json_bytes(
+                    "voice",
+                    "/internal/voice/synthesize-tts",
+                    {"text": str(txt or ""), "voice": params.get("voice")},
+                    timeout=10.0,
+                )
+                if res_tts is None:
+                    return None
+                st_code, hdrs, pcm_bytes = res_tts
+                if st_code != 200 or not pcm_bytes or len(pcm_bytes) % 4 != 0:
+                    return None
+                try:
+                    sr_val = int(hdrs.get("x-audio-sample-rate") or 24000)
+                except (TypeError, ValueError):
+                    sr_val = 24000
+                if sr_val <= 0:
+                    return None
+                return (np.frombuffer(pcm_bytes, dtype=np.float32).copy(), sr_val)
+            return self.voice.synthesize_tts_pcm(txt, voice=params.get("voice"))
+
         return self.house_audio.test_play(
             kind=str(params.get("kind") or "chime"),
             mode=params.get("mode"),
@@ -18493,7 +18710,7 @@ class ArmoryCamService:
             text=str(params.get("text") or "225 for 8, got it"),
             sfx_file=str(params.get("sfxFile") or ""),
             with_denon_duck=bool(params.get("withDenonDuck", False)),
-            synthesize_tts_fn=self.voice.synthesize_tts_pcm,
+            synthesize_tts_fn=_synth_tts,
             play_s330_fn=_play_s330,
         )
 
@@ -21798,17 +22015,7 @@ def create_app(service: ArmoryCamService) -> Flask:
         cams = service.tape_angles_for_window(sid, start_ms, end_ms)
         with service.lock:
             ret_days = service.retention_days
-        audio_avail = service.room_audio.has_audio(start_ms, end_ms)
-        if not audio_avail and service.role == "recorder":
-            vx_aud = MESH.get_json(
-                "voice",
-                "/internal/voice/has-audio",
-                params={"startMs": start_ms, "endMs": end_ms},
-                timeout=0.35,
-                default=None,
-            )
-            if isinstance(vx_aud, dict) and vx_aud.get("hasAudio"):
-                audio_avail = True
+        audio_avail = service._has_room_audio(start_ms, end_ms)
         resp = jsonify({"ok": True, "retentionDays": ret_days, "cameras": cams, "audioAvailable": audio_avail})
         resp.headers["Cache-Control"] = "no-store"
         return resp
@@ -22226,16 +22433,39 @@ def create_app(service: ArmoryCamService) -> Flask:
                 "role": service.role,
                 "pid": os.getpid(),
                 "recording": bool(service.recording),
+                "faulthandlerEnabled": bool(faulthandler.is_enabled()),
             }
         )
 
+    @app.post("/internal/prepare-shutdown")
+    def internal_prepare_shutdown() -> Response:
+        try:
+            service.prepare_for_shutdown()
+        except Exception as exc:
+            service.log.warning("[%s] prepare_for_shutdown error: %s", service.role, exc)
+        srv = app.extensions.get("armory_wsgi_server")
+        if srv is not None:
+            def _stop_srv() -> None:
+                time.sleep(0.08)
+                try:
+                    srv.shutdown()
+                except Exception:
+                    pass
+
+            threading.Thread(target=_stop_srv, name=f"{service.role}-prep-stop", daemon=True).start()
+        return jsonify({"ok": True, "service": service.role, "pid": os.getpid()})
+
     @app.post("/internal/config/reload")
     def internal_config_reload() -> Response:
-        with service.lock:
-            service.load_or_init_config()
-            if service._started and service.role in ("all", "recorder"):
-                service._restart_capture_workers()
-        return jsonify({"ok": True, "role": service.role})
+        body = request.get_json(silent=True) or {}
+        raw_keys = body.get("editedKeys") if isinstance(body, dict) else None
+        edited_keys = (
+            {str(k) for k in raw_keys if isinstance(k, str) and k.strip()}
+            if isinstance(raw_keys, list)
+            else None
+        )
+        reloaded = service.reload_config_from_disk(edited_keys=edited_keys, force=True)
+        return jsonify({"ok": True, "role": service.role, "reloaded": bool(reloaded)})
 
     @app.get("/internal/recorder/state")
     def internal_recorder_state() -> Response:
@@ -22396,6 +22626,30 @@ def create_app(service: ArmoryCamService) -> Flask:
         ok = service.room_audio.extract_window_m4a(s_ms, e_ms, out_p)
         return jsonify({"ok": bool(ok)})
 
+    @app.post("/internal/voice/flush-audio")
+    def internal_voice_flush_audio() -> Response:
+        body = request.get_json(silent=True) or {}
+        blocking = bool(body.get("blocking", True)) if isinstance(body, dict) else True
+        service.room_audio.flush_now(blocking=blocking)
+        return jsonify({"ok": True})
+
+    @app.post("/internal/voice/synthesize-tts")
+    def internal_voice_synthesize_tts() -> Response:
+        body = request.get_json(silent=True) or {}
+        txt = str(body.get("text") or "").strip() if isinstance(body, dict) else ""
+        voice_id = body.get("voice") if isinstance(body, dict) else None
+        voice_arg = str(voice_id).strip() if isinstance(voice_id, str) and voice_id.strip() else None
+        rendered = service.voice.synthesize_tts_pcm(txt, voice=voice_arg)
+        if rendered is None:
+            return Response(status=204)
+        arr = np.asarray(rendered[0], dtype=np.float32).reshape(-1)
+        sr_val = int(rendered[1])
+        if arr.size == 0 or sr_val <= 0:
+            return Response(status=204)
+        resp = Response(arr.tobytes(), status=200, mimetype="application/octet-stream")
+        resp.headers["X-Audio-Sample-Rate"] = str(sr_val)
+        return resp
+
     @app.post("/internal/voice/notify")
     def internal_voice_notify() -> Response:
         body = request.get_json(silent=True) or {}
@@ -22414,6 +22668,8 @@ def create_app(service: ArmoryCamService) -> Flask:
             service.trigger_clicker_sleep_async(reason=str(body.get("reason") or "workout_finished"))
         elif act == "invalidateFlags":
             service._hub_flags_cache = (0.0, {})
+        elif act == "flushAudio":
+            service.room_audio.flush_now(blocking=bool(body.get("blocking", True)))
         elif act == "pushTestPcm":
             sr = int(body.get("sr") or 16000)
             dur_sec = max(0.5, min(10.0, float(body.get("durationSec") or 4.0)))
@@ -22812,6 +23068,7 @@ def parse_diagnostic_voice_command(transcript: str, wake_word: str = "hey jarvis
 
 def run_server(root_dir: Path | None = None, port_override: int | None = None) -> None:
     eff_root = Path(root_dir) if root_dir is not None else default_root_dir()
+    enable_service_faulthandler(eff_root, "server")
     logs_root = eff_root / "logs"
     logs_root.mkdir(parents=True, exist_ok=True)
     log_file = logs_root / "server.log"
@@ -22877,7 +23134,10 @@ def run_server(root_dir: Path | None = None, port_override: int | None = None) -
     try:
         server.serve_forever()
     finally:
-        svc.stop_background()
+        try:
+            svc.stop_background()
+        finally:
+            disable_service_faulthandler()
 
 
 if __name__ == "__main__":

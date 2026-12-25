@@ -145,6 +145,158 @@ class TestFileLocksAndAtomicIndex(unittest.TestCase):
             write_workout_runtime_state(root, workout_active=False, recording=False, mode="standby")
             self.assertFalse(is_workout_active_on_disk(root))
 
+    def test_native_segfault_leaves_faulthandler_python_traceback(self) -> None:
+        crash_snippet = """
+import ctypes
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from service_common import enable_service_faulthandler
+
+def trigger_deliberate_native_fault():
+    ctypes.string_at(0)
+
+enable_service_faulthandler(Path(sys.argv[2]), "crash_probe")
+trigger_deliberate_native_fault()
+"""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            res = subprocess.run(
+                [sys.executable, "-c", crash_snippet, str(THIS_DIR), str(root)],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertNotEqual(res.returncode, 0)
+            fault_log = root / "logs" / "crash_probe_fault.log"
+            self.assertTrue(fault_log.is_file())
+            txt = fault_log.read_text(encoding="utf-8", errors="replace")
+            self.assertIn("faulthandler armed for crash_probe", txt)
+            self.assertIn("trigger_deliberate_native_fault", txt)
+
+    def test_role_scoped_tts_and_config_side_effects_no_hub_leaks(self) -> None:
+        from unittest import mock
+        import numpy as np
+        from armory_cam_server import ArmoryCamService
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            hub_svc = ArmoryCamService(root_dir=root, voice_autostart=False, role="hub")
+            hub_svc._started = True
+
+            # 1. play_house_audio_test on hub MUST synthesize via voice IPC, never hub_svc.voice.synthesize_tts_pcm
+            fake_pcm = (0.2 * np.ones(2400, dtype=np.float32)).tobytes()
+            with (
+                mock.patch.object(
+                    hub_svc.voice,
+                    "synthesize_tts_pcm",
+                    side_effect=AssertionError("hub leaked local TTS synthesis!"),
+                ),
+                mock.patch(
+                    "armory_cam_server.MESH.post_json_bytes",
+                    return_value=(200, {"x-audio-sample-rate": "24000"}, fake_pcm),
+                ) as m_synth,
+                mock.patch(
+                    "armory_cam_server.MESH.post_bytes_json",
+                    return_value={"ok": True},
+                ) as m_play,
+            ):
+                res_tts = hub_svc.play_house_audio_test(
+                    {"kind": "tts", "target": "s330", "text": "225 for 8"}
+                )
+                self.assertTrue(res_tts.get("ok"), f"Hub TTS test-play failed: {res_tts}")
+                m_synth.assert_called_once()
+                m_play.assert_called_once()
+
+            # 2. update_config on hub MUST NOT run recorder/clips side effects locally
+            drive_dir = root / "DriveClips"
+            drive_dir.mkdir(parents=True, exist_ok=True)
+            with (
+                mock.patch("armory_cam_server.MESH.fire_and_forget_post"),
+                mock.patch.object(hub_svc, "trigger_optiplex_config_backup_async"),
+                mock.patch.object(
+                    hub_svc.live_hub,
+                    "stop_camera",
+                    side_effect=AssertionError("hub leaked live_hub.stop_camera"),
+                ),
+                mock.patch.object(
+                    hub_svc,
+                    "backfill_drive_clips",
+                    side_effect=AssertionError("hub leaked backfill_drive_clips"),
+                ),
+                mock.patch.object(
+                    hub_svc,
+                    "_purge_orphaned_thumb_dirs",
+                    side_effect=AssertionError("hub leaked _purge_orphaned_thumb_dirs"),
+                ),
+                mock.patch.object(
+                    hub_svc,
+                    "capture_bump_baseline",
+                    side_effect=AssertionError("hub leaked capture_bump_baseline"),
+                ),
+                mock.patch.object(
+                    hub_svc,
+                    "_trigger_preview_refresh_async",
+                    side_effect=AssertionError("hub leaked _trigger_preview_refresh_async"),
+                ),
+            ):
+                hub_svc.update_config(
+                    {
+                        "driveBackupDir": str(drive_dir),
+                        "bumpAlertNtfy": True,
+                        "cameras": [{"name": "Rack Cam", "rtspUrl": "rtsp://127.0.0.1:8554/new_rack", "enabled": True}],
+                    }
+                )
+
+            # 3. Reloading that saved config on recorder & clips runs ONLY each role's owned side effects
+            rec_svc = ArmoryCamService(root_dir=root, voice_autostart=False, role="recorder")
+            rec_svc.drive_backup_dir = ""
+            rec_svc._started = True
+            with (
+                mock.patch.object(rec_svc, "_restart_capture_workers") as m_rec_restart,
+                mock.patch.object(rec_svc, "_purge_orphaned_thumb_dirs") as m_rec_purge,
+                mock.patch.object(rec_svc, "capture_bump_baseline") as m_rec_bump,
+                mock.patch.object(rec_svc, "_trigger_preview_refresh_async") as m_rec_prev,
+                mock.patch.object(
+                    rec_svc,
+                    "backfill_drive_clips",
+                    side_effect=AssertionError("recorder leaked backfill_drive_clips"),
+                ),
+            ):
+                rec_svc.reload_config_from_disk(
+                    edited_keys={"cameras", "driveBackupDir", "bumpAlertNtfy"},
+                    force=True,
+                )
+                time.sleep(0.15)
+                m_rec_restart.assert_called_once()
+                m_rec_purge.assert_called_once()
+                m_rec_bump.assert_called()
+                m_rec_prev.assert_called_once()
+
+            clips_svc = ArmoryCamService(root_dir=root, voice_autostart=False, role="clips")
+            clips_svc.drive_backup_dir = ""
+            clips_svc._started = True
+            with (
+                mock.patch.object(clips_svc, "backfill_drive_clips") as m_cl_backfill,
+                mock.patch.object(
+                    clips_svc,
+                    "_purge_orphaned_thumb_dirs",
+                    side_effect=AssertionError("clips leaked _purge_orphaned_thumb_dirs"),
+                ),
+                mock.patch.object(
+                    clips_svc,
+                    "_trigger_preview_refresh_async",
+                    side_effect=AssertionError("clips leaked _trigger_preview_refresh_async"),
+                ),
+            ):
+                clips_svc.reload_config_from_disk(edited_keys={"driveBackupDir"}, force=True)
+                time.sleep(0.15)
+                m_cl_backfill.assert_called_once()
+
+            hub_svc.thumb_store.close_all()
+            rec_svc.thumb_store.close_all()
+            clips_svc.thumb_store.close_all()
+
 
 class TestDiscreteSupervisorCluster(unittest.TestCase):
     sup_proc: subprocess.Popen[str] | None = None
@@ -166,7 +318,7 @@ class TestDiscreteSupervisorCluster(unittest.TestCase):
         (demo_share / "index.html").write_text("<!doctype html><title>Armory Share</title>", encoding="utf-8")
         (demo_share / "reel.mp4").write_bytes(b"0123456789" * 50)
 
-        p = _find_free_ports(8)
+        p = _find_free_ports(9)
         cls.ports = {
             "gateway": p[0],
             "voice": p[1],
@@ -176,6 +328,7 @@ class TestDiscreteSupervisorCluster(unittest.TestCase):
             "legacy": p[5],
             "photo_vault": p[6],
             "shares": p[7],
+            "supervisor": p[8],
         }
 
         env = {
@@ -187,6 +340,7 @@ class TestDiscreteSupervisorCluster(unittest.TestCase):
             "ARMORY_LOW_TIER_DELAY_MS": "0",
             "ARMORY_GATEWAY_HOST": "127.0.0.1",
             "ARMORY_GATEWAY_PORT": str(cls.ports["gateway"]),
+            "ARMORY_SUPERVISOR_PORT": str(cls.ports["supervisor"]),
             "ARMORY_VOICE_PORT": str(cls.ports["voice"]),
             "ARMORY_CLIPS_PORT": str(cls.ports["clips"]),
             "ARMORY_RECORDER_PORT": str(cls.ports["recorder"]),
@@ -229,17 +383,24 @@ class TestDiscreteSupervisorCluster(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls) -> None:
-        if cls.sup_proc is not None and cls.sup_proc.poll() is None:
-            try:
-                cls.sup_proc.terminate()
-                cls.sup_proc.wait(timeout=6)
-            except Exception:
-                if os.name == "nt":
-                    subprocess.run(
-                        ["taskkill.exe", "/PID", str(cls.sup_proc.pid), "/T", "/F"],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                    )
+        if cls.sup_proc is not None:
+            if cls.sup_proc.poll() is None:
+                try:
+                    cls.sup_proc.terminate()
+                    cls.sup_proc.wait(timeout=6)
+                except Exception:
+                    if os.name == "nt":
+                        subprocess.run(
+                            ["taskkill.exe", "/PID", str(cls.sup_proc.pid), "/T", "/F"],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                        )
+            for pipe in (cls.sup_proc.stdout, cls.sup_proc.stderr):
+                if pipe is not None:
+                    try:
+                        pipe.close()
+                    except Exception:
+                        pass
         if cls.tmp_dir is not None:
             for _ in range(5):
                 try:
@@ -757,6 +918,376 @@ class TestDiscreteSupervisorCluster(unittest.TestCase):
                 respawned = True
                 break
         self.assertTrue(respawned, "Supervisor did not respawn photo_vault within 12s")
+
+    def test_06_all_services_arm_faulthandler_logs(self) -> None:
+        gw = self.ports["gateway"]
+        c_h, _, r_h = _http_req(gw, "GET", "/api/services/health")
+        self.assertEqual(c_h, 200)
+        doc = json.loads(r_h.decode("utf-8"))
+        for svc_name, svc_info in doc["services"].items():
+            self.assertTrue(
+                svc_info.get("detail", {}).get("faulthandlerEnabled"),
+                f"{svc_name} did not report faulthandlerEnabled=True: {svc_info}",
+            )
+            f_log = self.cam_root / "logs" / f"{svc_name}_fault.log"
+            self.assertTrue(f_log.is_file(), f"Missing fault log for {svc_name}: {f_log}")
+            self.assertIn(f"faulthandler armed for {svc_name}", f_log.read_text(encoding="utf-8", errors="replace"))
+
+    def test_07_timeline_ram_ring_audio_and_isolated_compactor_flushes_voice_ram(self) -> None:
+        from datetime import datetime
+        import shutil
+
+        ff_bin = r"C:\Users\davef\Tools\ffmpeg\bin\ffmpeg.exe"
+        if not Path(ff_bin).is_file():
+            ff_bin = shutil.which("ffmpeg") or ""
+        if not ff_bin:
+            self.skipTest("ffmpeg not available")
+
+        gw = self.ports["gateway"]
+        voice_p = self.ports["voice"]
+
+        # Create a 2-segment workout session tape on disk whose audio lives ONLY in service_voice.py's RAM ring!
+        base_sec = int(time.time()) - 18
+        seg1_dt = datetime.fromtimestamp(base_sec)
+        seg2_dt = datetime.fromtimestamp(base_sec + 2)
+        sess_id = "ram_ring_workout_tl"
+        sess_dir = self.cam_root / "tapes" / sess_id
+        cam_dir = sess_dir / "rack_cam"
+        cam_dir.mkdir(parents=True, exist_ok=True)
+        (sess_dir / "session.json").write_text(
+            json.dumps({"sessionId": sess_id, "name": "Upper 2 RAM Audio", "kind": "workout", "startedMs": base_sec * 1000}),
+            encoding="utf-8",
+        )
+        for sdt in (seg1_dt, seg2_dt):
+            seg_p = cam_dir / f"seg_{sdt.strftime('%Y%m%d_%H%M%S')}.ts"
+            subprocess.run(
+                [
+                    ff_bin,
+                    "-y",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc=size=160x120:rate=12",
+                    "-t",
+                    "2.0",
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "ultrafast",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-f",
+                    "mpegts",
+                    str(seg_p),
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=True,
+            )
+
+        # Ensure zero .m4a files exist on disk for this timestamp window before pushing RAM-ring PCM
+        aud_root = self.cam_root / "audio_tapes"
+        if aud_root.is_dir():
+            shutil.rmtree(aud_root, ignore_errors=True)
+
+        _http_req(
+            voice_p,
+            "POST",
+            "/internal/voice/notify",
+            body={"action": "pushTestPcm", "sr": 16000, "durationSec": 6.0, "endEpochSec": base_sec + 5.0},
+        )
+
+        # 1. Recorder /api/tape/timeline MUST detect hasAudio=True and workoutEvents[0].audioSource=='powerconf' from Voice RAM ring!
+        c_tl, h_tl, raw_tl = _http_req(
+            gw,
+            "GET",
+            f"/api/tape/timeline?sessionId={sess_id}&camera=Rack%20Cam",
+        )
+        self.assertEqual(c_tl, 200)
+        self.assertEqual(h_tl.get("x-armory-service"), "recorder")
+        tl_doc = json.loads(raw_tl.decode("utf-8"))
+        self.assertTrue(tl_doc.get("hasAudio"), f"tape_timeline missed Voice RAM-ring audio: {tl_doc}")
+        w_evs = tl_doc.get("workoutEvents") or []
+        self.assertTrue(any(ev.get("sessionId") == sess_id and ev.get("audioSource") == "powerconf" for ev in w_evs), f"workoutEvents missed RAM audio: {w_evs}")
+
+        # 2. Recorder /api/backup247/compact MUST flush service_voice.py's RAM ring to disk AND run in isolated child subprocess!
+        raw_cam_dir = self.cam_root / "raw247" / "rack_cam"
+        raw_cam_dir.mkdir(parents=True, exist_ok=True)
+        raw_dt = datetime.fromtimestamp(base_sec - 120)
+        raw_chunk = raw_cam_dir / f"raw_{raw_dt.strftime('%Y%m%d_%H%M%S')}.ts"
+        shutil.copy2(cam_dir / f"seg_{seg1_dt.strftime('%Y%m%d_%H%M%S')}.ts", raw_chunk)
+        closed_mtime = time.time() - 30.0
+        os.utime(raw_chunk, (closed_mtime, closed_mtime))
+
+        c_cmp, h_cmp, raw_cmp = _http_req(gw, "POST", "/api/backup247/compact", body={"date": "today"}, timeout=10.0)
+        self.assertEqual(c_cmp, 200)
+        self.assertEqual(h_cmp.get("x-armory-service"), "recorder")
+        self.assertTrue(json.loads(raw_cmp.decode("utf-8")).get("started"))
+
+        deadline = time.monotonic() + 30.0
+        last_b247 = None
+        while time.monotonic() < deadline:
+            time.sleep(0.35)
+            c_st, _, raw_st = _http_req(gw, "GET", "/api/backup247/status")
+            self.assertEqual(c_st, 200)
+            last_b247 = json.loads(raw_st.decode("utf-8"))
+            if not last_b247.get("compacting") and isinstance(last_b247.get("lastRun"), dict):
+                break
+        self.assertIsNotNone(last_b247)
+        self.assertFalse(last_b247.get("compacting"), f"Compactor child did not finish: {last_b247}")
+        self.assertTrue((last_b247.get("lastRun") or {}).get("ok"), f"Compactor child failed: {last_b247}")
+        self.assertGreaterEqual(int((last_b247.get("lastRun") or {}).get("chunksScanned") or 0), 1)
+        self.assertEqual(int((last_b247.get("progress") or {}).get("pct") or 0), 100)
+
+        flushed_m4as = list(aud_root.rglob("aud_*.m4a")) if aud_root.is_dir() else []
+        self.assertGreaterEqual(len(flushed_m4as), 1, "POST /api/backup247/compact did not flush service_voice.py RAM audio to disk!")
+
+    def test_08_restart_dvr_cli_workout_guard_zero_disruption_and_voice_ram_drain(self) -> None:
+        if os.name != "nt":
+            self.skipTest("PowerShell restart_dvr.ps1 test requires Windows")
+
+        import shutil
+
+        pwsh_bin = shutil.which("pwsh") or shutil.which("powershell") or "powershell.exe"
+        restart_script = THIS_DIR.parents[1] / "scripts" / "restart_dvr.ps1"
+        self.assertTrue(restart_script.is_file())
+
+        gw = self.ports["gateway"]
+        sup = self.ports["supervisor"]
+        voice_p = self.ports["voice"]
+
+        def _run_cli(*extra_args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                [
+                    pwsh_bin,
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    str(restart_script),
+                    "-CamRoot",
+                    str(self.cam_root),
+                    "-SupervisorPort",
+                    str(sup),
+                    "-GatewayPort",
+                    str(gw),
+                    *extra_args,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=35,
+            )
+
+        def _pids() -> dict[str, int]:
+            c, _, raw = _http_req(gw, "GET", "/api/services/health")
+            self.assertEqual(c, 200)
+            doc = json.loads(raw.decode("utf-8"))
+            out = {"gateway": int(doc["gatewayPid"])}
+            for k, v in doc["services"].items():
+                out[k] = int(v["detail"]["pid"])
+            return out
+
+        pids_0 = _pids()
+
+        # Start an active workout recording on recorder
+        c_start, _, _ = _http_req(gw, "POST", "/api/session/start", body={"sessionId": "guard_test", "name": "Lower 2"})
+        self.assertEqual(c_start, 200)
+
+        try:
+            # 1. Attempting to restart Tier-1 'clips' during active workout WITHOUT -Force MUST fail (exit 2)
+            r_blocked = _run_cli("clips")
+            self.assertEqual(r_blocked.returncode, 2, f"Expected exit 2 blocked by workout, got {r_blocked.returncode}: {r_blocked.stderr}\n{r_blocked.stdout}")
+            self.assertIn("BLOCKED", r_blocked.stderr)
+            pids_1 = _pids()
+            self.assertEqual(pids_1["clips"], pids_0["clips"])
+            self.assertEqual(pids_1["voice"], pids_0["voice"])
+            self.assertEqual(pids_1["recorder"], pids_0["recorder"])
+
+            # 2. Restarting Tier-3 'photo_vault' mid-workout WITHOUT -Force MUST succeed with zero disruption!
+            r_pv = _run_cli("photo_vault")
+            self.assertEqual(r_pv.returncode, 0, f"Tier-3 photo_vault restart failed mid-workout: {r_pv.stderr}\n{r_pv.stdout}")
+            pids_2 = _pids()
+            self.assertNotEqual(pids_2["photo_vault"], pids_0["photo_vault"])
+            self.assertEqual(pids_2["voice"], pids_0["voice"])
+            self.assertEqual(pids_2["recorder"], pids_0["recorder"])
+            self.assertEqual(pids_2["clips"], pids_0["clips"])
+            self.assertEqual(pids_2["hub"], pids_0["hub"])
+
+            # 3. Restarting 'clips,hub' WITH -Force bounces ONLY clips & hub while voice & recorder stay 100% uninterrupted!
+            r_force = _run_cli("clips,hub", "-Force")
+            self.assertEqual(r_force.returncode, 0, f"Forced clips,hub restart failed: {r_force.stderr}\n{r_force.stdout}")
+            pids_3 = _pids()
+            self.assertNotEqual(pids_3["clips"], pids_0["clips"])
+            self.assertNotEqual(pids_3["hub"], pids_0["hub"])
+            self.assertEqual(pids_3["voice"], pids_0["voice"], "Voice PID changed during clips,hub restart!")
+            self.assertEqual(pids_3["recorder"], pids_0["recorder"], "Recorder PID changed during clips,hub restart!")
+
+            # Verify recorder session remained continuously active
+            c_rec, _, raw_rec = _http_req(self.ports["recorder"], "GET", "/internal/recorder/state")
+            self.assertEqual(c_rec, 200)
+            self.assertTrue(json.loads(raw_rec.decode("utf-8")).get("recording"))
+        finally:
+            _http_req(gw, "POST", "/api/session/stop", body={"sessionId": "guard_test"})
+
+        # 4. Once workout is stopped, restarting 'voice' WITHOUT -Force succeeds AND drains/flushes RAM audio to disk first!
+        ff_bin = r"C:\Users\davef\Tools\ffmpeg\bin\ffmpeg.exe"
+        has_ff = Path(ff_bin).is_file() or bool(shutil.which("ffmpeg"))
+        drain_sec = int(time.time()) - 45
+        if has_ff:
+            _http_req(
+                voice_p,
+                "POST",
+                "/internal/voice/notify",
+                body={"action": "pushTestPcm", "sr": 16000, "durationSec": 4.0, "endEpochSec": drain_sec + 4.0},
+            )
+
+        r_vx = _run_cli("voice")
+        self.assertEqual(r_vx.returncode, 0, f"Post-workout voice restart failed: {r_vx.stderr}\n{r_vx.stdout}")
+        pids_4 = _pids()
+        self.assertNotEqual(pids_4["voice"], pids_0["voice"])
+        self.assertEqual(pids_4["recorder"], pids_0["recorder"])
+
+        if has_ff:
+            c_av, _, raw_av = _http_req(
+                gw,
+                "GET",
+                f"/api/audio/availability?startMs={drain_sec * 1000}&endMs={(drain_sec + 4) * 1000}",
+            )
+            self.assertEqual(c_av, 200)
+            self.assertTrue(
+                json.loads(raw_av.decode("utf-8")).get("available"),
+                "Voice prepare-shutdown did not flush live RAM audio before restart!",
+            )
+
+
+class TestLauncherCrashRecoveryAndMutex(unittest.TestCase):
+    def test_launcher_os_mutex_supervisor_crash_recovery_and_clean_stop(self) -> None:
+        if os.name != "nt":
+            self.skipTest("Windows PowerShell launcher test")
+
+        import shutil
+
+        pwsh_bin = shutil.which("pwsh") or shutil.which("powershell") or "powershell.exe"
+        launcher_ps1 = THIS_DIR / "start_armory_cam.ps1"
+        restart_ps1 = THIS_DIR.parents[1] / "scripts" / "restart_dvr.ps1"
+
+        with tempfile.TemporaryDirectory() as td:
+            cam_root = Path(td) / "LauncherCam"
+            cam_root.mkdir(parents=True, exist_ok=True)
+            ports = _find_free_ports(3)
+            gw_port, shares_port, sup_port = ports[0], ports[1], ports[2]
+
+            env = {
+                **os.environ,
+                "ARMORY_CAM_ROOT": str(cam_root),
+                "ARMORY_GATEWAY_HOST": "127.0.0.1",
+                "ARMORY_GATEWAY_PORT": str(gw_port),
+                "ARMORY_SHARES_PORT": str(shares_port),
+                "ARMORY_SUPERVISOR_PORT": str(sup_port),
+                "ARMORY_LOW_TIER_DELAY_MS": "0",
+                "ARMORY_DISABLED_SERVICES": "recorder,voice,hub,clips,legacy,photo_vault",
+                "ARMORY_PYTHON_BIN": sys.executable,
+            }
+
+            p1 = subprocess.Popen(
+                [pwsh_bin, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(launcher_ps1)],
+                cwd=str(THIS_DIR),
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            try:
+                # 1. Wait for supervisor control server & shares worker to come online
+                sup_pid_1 = 0
+                deadline = time.monotonic() + 15.0
+                while time.monotonic() < deadline:
+                    try:
+                        c, _, raw = _http_req(sup_port, "GET", "/internal/supervisor/status", timeout=1.5)
+                        if c == 200:
+                            doc = json.loads(raw.decode("utf-8"))
+                            if doc.get("workers", {}).get("shares", {}).get("pid"):
+                                sup_pid_1 = int(doc["supervisorPid"])
+                                break
+                    except Exception:
+                        pass
+                    time.sleep(0.25)
+                self.assertGreater(sup_pid_1, 0, "Launcher did not start supervisor within 15s")
+
+                # 2. Simultaneous second launch MUST exit 0 immediately via OS named mutex without disturbing sup_pid_1!
+                p_dup = subprocess.run(
+                    [pwsh_bin, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(launcher_ps1)],
+                    cwd=str(THIS_DIR),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=8,
+                )
+                self.assertEqual(p_dup.returncode, 0)
+                c_chk, _, raw_chk = _http_req(sup_port, "GET", "/internal/supervisor/status", timeout=1.5)
+                self.assertEqual(c_chk, 200)
+                self.assertEqual(int(json.loads(raw_chk.decode("utf-8"))["supervisorPid"]), sup_pid_1)
+
+                # 3. Hard-kill armory_supervisor.mjs -> start_armory_cam.ps1 while($true) loop MUST respawn a new supervisor PID!
+                subprocess.run(
+                    ["taskkill.exe", "/PID", str(sup_pid_1), "/F"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                sup_pid_2 = 0
+                deadline_2 = time.monotonic() + 14.0
+                while time.monotonic() < deadline_2:
+                    time.sleep(0.35)
+                    try:
+                        c2, _, raw2 = _http_req(sup_port, "GET", "/internal/supervisor/status", timeout=1.5)
+                        if c2 == 200:
+                            doc2 = json.loads(raw2.decode("utf-8"))
+                            cand = int(doc2.get("supervisorPid") or 0)
+                            if cand > 0 and cand != sup_pid_1:
+                                sup_pid_2 = cand
+                                break
+                    except Exception:
+                        pass
+                self.assertGreater(sup_pid_2, 0, "start_armory_cam.ps1 did not respawn supervisor after hard kill!")
+                self.assertIsNone(p1.poll(), "Launcher exited instead of supervising crash recovery!")
+
+                # 4. Explicit stop via restart_dvr.ps1 -Stop MUST stop supervisor, children, AND exit start_armory_cam.ps1 cleanly!
+                r_stop = subprocess.run(
+                    [
+                        pwsh_bin,
+                        "-NoProfile",
+                        "-ExecutionPolicy",
+                        "Bypass",
+                        "-File",
+                        str(restart_ps1),
+                        "-Stop",
+                        "-CamRoot",
+                        str(cam_root),
+                        "-SupervisorPort",
+                        str(sup_port),
+                        "-GatewayPort",
+                        str(gw_port),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                )
+                self.assertEqual(r_stop.returncode, 0, f"restart_dvr.ps1 -Stop failed: {r_stop.stderr}\n{r_stop.stdout}")
+                p1_rc = p1.wait(timeout=8)
+                self.assertEqual(p1_rc, 0)
+            finally:
+                if p1.poll() is None:
+                    subprocess.run(
+                        ["taskkill.exe", "/PID", str(p1.pid), "/T", "/F"],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                for pipe in (p1.stdout, p1.stderr):
+                    if pipe is not None:
+                        try:
+                            pipe.close()
+                        except Exception:
+                            pass
 
 
 if __name__ == "__main__":

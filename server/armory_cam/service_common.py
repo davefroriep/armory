@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+import faulthandler
 import logging
 import logging.handlers
 import os
@@ -10,7 +12,7 @@ import signal
 import sys
 import threading
 import time
-from typing import Any, Callable
+from typing import Any, Callable, TextIO
 import urllib.parse
 
 from flask import Flask, Response, jsonify, request
@@ -28,6 +30,7 @@ DEFAULT_SERVICE_PORTS: dict[str, int] = {
     "voice": 8768,
     "clips": 8769,
     "recorder": 8770,
+    "supervisor": 8771,
     "hub": 8772,
     "legacy": 8773,
     "photo_vault": 8774,
@@ -39,11 +42,81 @@ SERVICE_PORT_ENV: dict[str, str] = {
     "voice": "ARMORY_VOICE_PORT",
     "clips": "ARMORY_CLIPS_PORT",
     "recorder": "ARMORY_RECORDER_PORT",
+    "supervisor": "ARMORY_SUPERVISOR_PORT",
     "hub": "ARMORY_HUB_PORT",
     "legacy": "ARMORY_LEGACY_PORT",
     "photo_vault": "ARMORY_PHOTO_VAULT_PORT",
     "shares": "ARMORY_SHARES_PORT",
 }
+
+_FAULT_LOG_LOCK = threading.Lock()
+_FAULT_LOG_FH: TextIO | None = None
+_FAULT_LOG_PATH: Path | None = None
+_MAX_FAULT_LOG_BYTES = 2 * 1024 * 1024
+
+
+def enable_service_faulthandler(root_dir: Path, service_name: str) -> Path | None:
+    """Arm CPython `faulthandler` into `<root_dir>/logs/<service_name>_fault.log` for native C/CUDA/ONNX faults."""
+    global _FAULT_LOG_FH, _FAULT_LOG_PATH
+    with _FAULT_LOG_LOCK:
+        try:
+            logs_dir = Path(root_dir) / "logs"
+            logs_dir.mkdir(parents=True, exist_ok=True)
+            fault_path = logs_dir / f"{service_name}_fault.log"
+            if _FAULT_LOG_FH is not None and _FAULT_LOG_PATH == fault_path and not _FAULT_LOG_FH.closed:
+                if not faulthandler.is_enabled():
+                    faulthandler.enable(file=_FAULT_LOG_FH, all_threads=True)
+                return fault_path
+            if _FAULT_LOG_FH is not None:
+                try:
+                    if faulthandler.is_enabled():
+                        faulthandler.disable()
+                except Exception:
+                    pass
+                try:
+                    _FAULT_LOG_FH.close()
+                except Exception:
+                    pass
+                _FAULT_LOG_FH = None
+            try:
+                if fault_path.is_file() and fault_path.stat().st_size > _MAX_FAULT_LOG_BYTES:
+                    prev = fault_path.with_name(f"{fault_path.name}.prev")
+                    prev.unlink(missing_ok=True)
+                    fault_path.replace(prev)
+            except OSError:
+                pass
+            fh = open(fault_path, "a", encoding="utf-8", buffering=1)
+            banner = (
+                f"\n=== [{datetime.now().astimezone().isoformat(timespec='seconds')}] "
+                f"faulthandler armed for {service_name} (pid={os.getpid()}) ===\n"
+            )
+            fh.write(banner)
+            fh.flush()
+            faulthandler.enable(file=fh, all_threads=True)
+            _FAULT_LOG_FH = fh
+            _FAULT_LOG_PATH = fault_path
+            return fault_path
+        except Exception:
+            return None
+
+
+def disable_service_faulthandler() -> None:
+    """Disarm `faulthandler` and close the persistent fault log handle cleanly on shutdown."""
+    global _FAULT_LOG_FH, _FAULT_LOG_PATH
+    with _FAULT_LOG_LOCK:
+        try:
+            if faulthandler.is_enabled():
+                faulthandler.disable()
+        except Exception:
+            pass
+        if _FAULT_LOG_FH is not None:
+            try:
+                _FAULT_LOG_FH.flush()
+                _FAULT_LOG_FH.close()
+            except Exception:
+                pass
+            _FAULT_LOG_FH = None
+            _FAULT_LOG_PATH = None
 
 
 def get_service_port(service_name: str) -> int:
@@ -179,10 +252,13 @@ def install_common_middleware(
     *,
     started_mono: float | None = None,
     extra_health_fn: Callable[[], dict[str, Any]] | None = None,
+    prepare_shutdown_fn: Callable[[], None] | None = None,
     allow_methods: str = "GET, POST, PUT, PATCH, DELETE, OPTIONS",
 ) -> None:
     t0 = time.monotonic() if started_mono is None else started_mono
     log = logging.getLogger(f"armory-{service_name}")
+    if prepare_shutdown_fn is not None:
+        app.extensions["armory_prepare_shutdown"] = prepare_shutdown_fn
 
     @app.before_request
     def _check_origin_and_internal() -> Response | None:
@@ -231,9 +307,30 @@ def install_common_middleware(
                 "service": service_name,
                 "pid": os.getpid(),
                 "uptimeSec": round(time.monotonic() - t0, 2),
+                "faulthandlerEnabled": bool(faulthandler.is_enabled()),
                 **extra,
             }
         )
+
+    @app.post("/internal/prepare-shutdown")
+    def _internal_prepare_shutdown() -> Response:
+        prep_fn = app.extensions.get("armory_prepare_shutdown")
+        if callable(prep_fn):
+            try:
+                prep_fn()
+            except Exception as exc:
+                log.warning("[%s] prepare-shutdown hook error: %s", service_name, exc)
+        srv = app.extensions.get("armory_wsgi_server")
+        if srv is not None:
+            def _stop_srv() -> None:
+                time.sleep(0.08)
+                try:
+                    srv.shutdown()
+                except Exception:
+                    pass
+
+            threading.Thread(target=_stop_srv, name=f"{service_name}-prep-stop", daemon=True).start()
+        return jsonify({"ok": True, "service": service_name, "pid": os.getpid()})
 
 
 class DaemonThreadedWSGIServer(ThreadedWSGIServer):
@@ -273,7 +370,24 @@ def configure_service_logging(root_dir: Path, service_name: str) -> logging.Logg
         force=True,
     )
     logging.getLogger("werkzeug").setLevel(logging.WARNING)
-    return logging.getLogger(f"armory-{service_name}")
+    logger = logging.getLogger(f"armory-{service_name}")
+
+    def _log_sys_exc(exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        if issubclass(exc_type, KeyboardInterrupt):
+            return
+        logger.critical("Uncaught exception in %s", service_name, exc_info=(exc_type, exc_val, exc_tb))
+
+    def _log_thread_exc(args: Any) -> None:
+        logger.critical(
+            "Uncaught thread exception in %s (%s)",
+            service_name,
+            getattr(getattr(args, "thread", None), "name", "?"),
+            exc_info=(args.exc_type, args.exc_value, args.exc_traceback),
+        )
+
+    sys.excepthook = _log_sys_exc
+    threading.excepthook = _log_thread_exc
+    return logger
 
 
 def run_wsgi_service(
@@ -290,13 +404,17 @@ def run_wsgi_service(
 ) -> None:
     eff_root = (root_dir or default_cam_root()).resolve()
     eff_port = int(port if port is not None else get_service_port(service_name))
+    fault_path = enable_service_faulthandler(eff_root, service_name)
     log = configure_service_logging(eff_root, service_name)
+    if fault_path is not None:
+        log.info("[%s] Native faulthandler armed -> %s", service_name, fault_path)
     if set_process_priority(priority, low_io=low_io):
         log.info("[%s] Process priority set to %s (low_io=%s)", service_name, priority, low_io)
 
     # CRITICAL: Bind TCP port BEFORE starting background hardware threads so a duplicate
     # launch fails fast with EADDRINUSE without opening WASAPI mic, serial, or FFmpeg workers!
     server = bind_non_inheritable_wsgi_server(host, eff_port, app)
+    app.extensions["armory_wsgi_server"] = server
 
     if on_start_after_bind is not None:
         on_start_after_bind()
@@ -353,5 +471,8 @@ def run_wsgi_service(
             server.server_close()
         except Exception:
             pass
-        if on_stop is not None:
-            on_stop()
+        try:
+            if on_stop is not None:
+                on_stop()
+        finally:
+            disable_service_faulthandler()

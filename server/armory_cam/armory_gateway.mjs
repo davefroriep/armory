@@ -296,6 +296,7 @@ async function handleServicesHealth(req, res) {
     allHealthy,
     workoutCriticalHealthy,
     supervisorPid: supState?.supervisorPid || null,
+    supervisorControlPort: supState?.controlPort || null,
     services: servicesMap,
   };
 
@@ -319,6 +320,29 @@ export function createGatewayServer() {
       addCorsFallbackHeaders(req, hdrs);
       res.writeHead(204, hdrs);
       res.end();
+      return;
+    }
+
+    if (
+      pathname === "/internal/prepare-shutdown" &&
+      req.method === "POST" &&
+      isLoopbackAddr(req.socket?.remoteAddress) &&
+      process.env.ARMORY_SUPERVISOR_SECRET &&
+      req.headers["x-armory-supervisor-secret"] === process.env.ARMORY_SUPERVISOR_SECRET
+    ) {
+      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", Connection: "close" });
+      res.end(JSON.stringify({ ok: true, service: "gateway", pid: process.pid }));
+      setTimeout(() => {
+        try {
+          keepAliveAgent.destroy();
+        } catch {}
+        try {
+          server.close(() => process.exit(0));
+        } catch {
+          process.exit(0);
+        }
+        setTimeout(() => process.exit(0), 250).unref();
+      }, 40).unref();
       return;
     }
 
@@ -399,7 +423,15 @@ export function createGatewayServer() {
       }
     });
 
+    res.on("error", () => {
+      if (!proxyReq.destroyed) proxyReq.destroy();
+    });
+
     req.on("aborted", () => {
+      if (!proxyReq.destroyed) proxyReq.destroy();
+    });
+
+    req.on("error", () => {
       if (!proxyReq.destroyed) proxyReq.destroy();
     });
 
@@ -469,6 +501,16 @@ if (import.meta.url === `file:///${process.argv[1]?.replace(/\\/g, "/")}` || pro
   };
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
+  process.on("unhandledRejection", (reason) => {
+    console.error("[ARMORY-GATEWAY] Unhandled promise rejection:", reason);
+  });
+  process.on("uncaughtException", (err) => {
+    console.error("[ARMORY-GATEWAY] Fatal uncaught exception:", err?.stack || err);
+    try {
+      srv.close();
+    } catch {}
+    process.exit(1);
+  });
   const supPid = Number(process.env.ARMORY_SUPERVISOR_PID || 0);
   if (supPid > 0) {
     setInterval(() => {
