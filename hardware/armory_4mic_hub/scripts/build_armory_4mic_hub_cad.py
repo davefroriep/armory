@@ -1,6 +1,15 @@
 """
-Armory 4-Mic Room Array Hub (Rev v1.2) — Direct-Leg Hybrid 3DPCB Enclosure (PETG)
+Armory 4-Mic Room Array Hub (Rev v1.3) — Direct-Leg Hybrid 3DPCB Enclosure (PETG)
 =================================================================================
+Rev v1.3 Solder-Access Polish (vs v1.2):
+  - Recessed all 4 Honbay RJ45 pocket floors 1.25 mm deeper (JACK_FLOOR_Z = 3.25 mm vs
+    4.50 mm passive floor) so the Honbay rear pins sit flush at Z=0 alongside the bare
+    24 AWG traces for effortless bottom soldering (2.30 mm solid PETG above Z=0 channels).
+  - Widened each RJ45 open pin window +0.50 mm toward the 2 alignment pegs
+    (WIN_X1 = -31.65 -> -31.15 mm; 5.60 mm total window width, 2.99 mm solid PETG bridge
+    to the Ø3.25 mm peg bores) and shifted _left_fan_in() slightly right to keep 100%
+    straight horizontal exits across the wider window (DRC 40 >= 1.20 mm).
+
 Rev v1.2 Test-Fit Polish (vs v1.1):
   - Widened RJ45 Base pockets in Y to 15.80 mm (+1.25 mm vs v1.1) and Lid cutouts to 16.05 mm
     for caliper-verified 15.35 mm Honbay 180-deg jack body width (1.80 mm solid PETG dividers;
@@ -29,8 +38,8 @@ Unified Mated Coordinates (mm), upright along +Z (DRC 34):
   - Z:   0.00 .. +21.80 mm (H_BASE = 16.50 mm split line; TONGUE_H = 3.20 mm; ROOF_T = 1.80 mm)
 
 Exported Printables (models/, Z_print = 0.00 mm, Supports OFF, Brim OFF):
-  - armory_4mic_hub_v1_2_base.step (Z_print = 0.00 .. 19.70 mm, flat bottom down)
-  - armory_4mic_hub_v1_2_lid.step  (Z_print = 0.00 ..  5.30 mm, roof down, rotated 180 deg about Y)
+  - armory_4mic_hub_v1_3_base.step (Z_print = 0.00 .. 19.70 mm, flat bottom down)
+  - armory_4mic_hub_v1_3_lid.step  (Z_print = 0.00 ..  5.30 mm, roof down, rotated 180 deg about Y)
 """
 
 from __future__ import annotations
@@ -94,10 +103,10 @@ MODELS_DIR = PROJECT_ROOT / "models"
 ARTIFACT_DIR = Path(r"C:\Users\davef\.gemini\antigravity\brain\16cd61e2-9f2d-4e88-bc00-8adda46dec3d")
 SCRATCH_DIR = ARTIFACT_DIR / "scratch"
 
-REV = "v1.2"
-BASE_STEP = MODELS_DIR / "armory_4mic_hub_v1_2_base.step"
-LID_STEP = MODELS_DIR / "armory_4mic_hub_v1_2_lid.step"
-SPEC_JSON = SCRATCH_DIR / "armory_4mic_hub_v1_2_spec.json"
+REV = "v1.3"
+BASE_STEP = MODELS_DIR / "armory_4mic_hub_v1_3_base.step"
+LID_STEP = MODELS_DIR / "armory_4mic_hub_v1_3_lid.step"
+SPEC_JSON = SCRATCH_DIR / "armory_4mic_hub_v1_3_spec.json"
 
 # ---------------------------------------------------------------------------
 # Master Parametric Dimensions (mm) — Unified Mated Coordinates
@@ -114,7 +123,8 @@ Y_IN_MIN = Y_MIN + WALL_Y_BOT       # -38.40
 Y_IN_MAX = Y_MAX - WALL_Y_TOP       # +39.20 (77.60 mm interior length)
 
 # Z-Stackup (Bottom-Up, DRC 13)
-WELL_FLOOR_Z = 4.50                 # RJ45 & passives floor (4.40 mm Honbay pins end at Z=+0.10 mm)
+WELL_FLOOR_Z = 4.50                 # Passives / resistor floor (4.50 mm thermal shield for Z=0 moats)
+JACK_FLOOR_Z = 3.25                 # Recessed RJ45 pockets (-1.25 mm vs v1.2 -> Honbay pins flush at Z=0!)
 S3_FLOOR_Z = 1.20                   # Solid watertight bottom under S3 header troughs (6 layers)
 S3_PCB_BOT_Z = 10.00                # S3 underside (8.50 mm headers hang to Z=1.50 mm, 0.30 mm air)
 S3_PCB_T = 1.50                     # Caliper-verified S3 PCB thickness
@@ -170,7 +180,7 @@ PEG_HALF_SPAN = 11.43 / 2.0                 # 5.715 mm
 PEG_BORE_D = 3.25
 
 WIN_X0 = -36.75                             # 3.45 mm solid outer left wall
-WIN_X1 = -31.65                             # 3.48 mm solid PETG before peg bore
+WIN_X1 = -31.15                             # +0.50 mm wider toward pegs (2.99 mm solid PETG before peg bore)
 WIN_HALF_Y = 5.45
 
 # ---------------------------------------------------------------------------
@@ -374,11 +384,11 @@ def build_z0_netlist():
     def _left_fan_in(j_idx: int, pnum: int, lane_y: float) -> list[tuple[float, float]]:
         px, py = jack_pin_xy(j_idx, pnum)
         if pnum == 1:
-            x_l0, x_l1 = -30.40, -29.00
+            x_l0, x_l1 = -30.10, -28.80
         elif pnum == 3:
-            x_l0, x_l1 = -31.30, -30.00
+            x_l0, x_l1 = -30.80, -29.60
         else:
-            x_l0, x_l1 = -31.30, -30.20
+            x_l0, x_l1 = -30.80, -29.70
         pts = [(px, py), (x_l0, py)]
         if abs(lane_y - py) > 0.05:
             pts.append((x_l1, lane_y))
@@ -611,7 +621,7 @@ def build_z0_netlist():
 
 
 def build_cad():
-    """Generate Unified Mated Base + Lid (Rev v1.2, DRC 34), verify DRC, and export STEP files."""
+    """Generate Unified Mated Base + Lid (Rev v1.3, DRC 34), verify DRC, and export STEP files."""
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
     SCRATCH_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -799,16 +809,27 @@ def build_cad():
     )
     base = base + cap_rail
 
-    # 9. Cut 4x Open RJ45 Underside Solder Windows (DRC 40) + 8x Ø3.25 mm Peg Through-Bores
+    # 9. Recess 4x Honbay RJ45 Pocket Floors (-1.25 mm -> JACK_FLOOR_Z = 3.25 mm so pins sit flush at Z=0!),
+    #    Cut 4x Wider Open RJ45 Underside Solder Windows (DRC 40) + 8x Ø3.25 mm Peg Through-Bores
+    recessed_pockets = []
+    for j in JACK_SPECS:
+        py0 = round(j["y"] - 0.5 * JACK_POCKET_Y_W, 3)
+        py1 = round(j["y"] + 0.5 * JACK_POCKET_Y_W, 3)
+        recessed_pockets.append({"x0": JACK_POCKET_X0 - 0.5, "y0": py0 - 0.5, "x1": JACK_POCKET_X1 + 0.5, "y1": py1 + 0.5})
+        rec_cut = Box(JACK_POCKET_X1 - JACK_POCKET_X0, py1 - py0, (WELL_FLOOR_Z - JACK_FLOOR_Z) + 0.60).translate(
+            (JACK_CTR_X, j["y"], JACK_FLOOR_Z + 0.5 * ((WELL_FLOOR_Z - JACK_FLOOR_Z) + 0.60))
+        )
+        base = base - rec_cut
+
     for w in windows:
-        win_cut = Box(w["x1"] - w["x0"], w["y1"] - w["y0"], WELL_FLOOR_Z + 1.00).translate(
-            (0.5 * (w["x0"] + w["x1"]), 0.5 * (w["y0"] + w["y1"]), -0.50 + 0.5 * (WELL_FLOOR_Z + 1.00))
+        win_cut = Box(w["x1"] - w["x0"], w["y1"] - w["y0"], JACK_FLOOR_Z + 0.70).translate(
+            (0.5 * (w["x0"] + w["x1"]), 0.5 * (w["y0"] + w["y1"]), -0.50 + 0.5 * (JACK_FLOOR_Z + 0.70))
         )
         base = base - win_cut
 
     for j in JACK_SPECS:
         for sgn in (-1.0, +1.0):
-            peg_cut = Cylinder(0.5 * PEG_BORE_D, WELL_FLOOR_Z + 1.00, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate(
+            peg_cut = Cylinder(0.5 * PEG_BORE_D, JACK_FLOOR_Z + 1.20, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate(
                 (X_PEG, j["y"] + sgn * PEG_HALF_SPAN, -0.50)
             )
             base = base - peg_cut
@@ -871,10 +892,17 @@ def build_cad():
         if f.geom_type == GeomType.PLANE and abs(f.normal_at().Z - 1.0) < 0.05:
             fz = f.center().Z
             if 1.35 <= fz <= WELL_FLOOR_Z - 0.15:
+                fx, fy = f.center().X, f.center().Y
+                in_recess = any(
+                    rp["x0"] <= fx <= rp["x1"] and rp["y0"] <= fy <= rp["y1"]
+                    for rp in recessed_pockets
+                )
+                if in_recess and abs(fz - JACK_FLOOR_Z) < 0.10:
+                    continue
                 fbb = f.bounding_box()
                 span = max(fbb.max.X - fbb.min.X, fbb.max.Y - fbb.min.Y)
                 if span > 4.00:
-                    bad_grooves.append((round(f.center().X, 2), round(f.center().Y, 2), round(fz, 2), round(span, 2)))
+                    bad_grooves.append((round(fx, 2), round(fy, 2), round(fz, 2), round(span, 2)))
     assert len(bad_grooves) == 0, f"FAIL [Inline Check 3b / DRC 36]: Interior floor grooves found: {bad_grooves}"
     print("[PASS] Inline Check 3 & 3b (DRC 36): Z=0 outer perimeter intact & 0 recessed interior floor grooves.")
 
@@ -946,6 +974,7 @@ def build_cad():
             if not net.startswith("__PEG")
         ],
         "open_solder_windows": windows,
+        "recessed_jack_pockets": recessed_pockets,
         "section_z": WELL_FLOOR_Z + 0.50,
         "section_x": JACK_CTR_X,
         "section_y": -10.0,
@@ -1256,7 +1285,7 @@ def render_drc42_svgs_and_pngs():
 
     # Bottom Legend Banner
     s1.append('<rect x="36" y="790" width="1448" height="145" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>')
-    s1.append(f'<text x="56" y="818" font-size="14" font-weight="800" fill="#0f172a">REV {REV} DIRECT-LEG WIRING SUMMARY (15.80 mm RJ45 Pockets · USB-C +0.50 mm · Saves 11 Wires vs v1.0)</text>')
+    s1.append(f'<text x="56" y="818" font-size="14" font-weight="800" fill="#0f172a">REV {REV} DIRECT-LEG WIRING SUMMARY (3.25 mm Flush-Pin Pockets · +0.50 mm Wider Windows · USB-C +0.50 mm)</text>')
     s1.append('<text x="56" y="844" font-size="12.5" fill="#0f172a">• Direct Bare Resistor Legs (ZERO wires): R_RC (10Ω → P1 3V3), R1–R8 (47Ω → P4/6/8/10/12/15/17/19 at ≥5.08 mm pitch), R_PD0/1 (100kΩ → P5 G5 &amp; P16 G10).</text>')
     s1.append('<text x="56" y="868" font-size="12.5" fill="#0f172a">• Bare GND Stub: Z=0 GND bus wire stubs up at GND_POST (-0.20, -34.0) and bends straight onto S3 P22 (GND). Upright R_PU2/4 (10kΩ) bridge J2/J4 P8 ↔ V3V3 directly.</text>')
     s1.append('<line x1="56" y1="890" x2="96" y2="890" stroke="#dc2626" stroke-width="4"/><text x="106" y="895" font-size="12.5" fill="#0f172a">Red 24 AWG Silicone (3 hops): 3.3V bus R_RC_L → V3V3_2 → V3V3_3 → V3V3_4</text>')
