@@ -54,7 +54,7 @@ Copy-Item -Force $builtApk $apk
 Write-Host "APK: $((Resolve-Path $apk).Path)"
 if ($Install) { & "$env:ANDROID_HOME\platform-tools\adb.exe" install -r $apk }
 if ($Publish) {
-  $dirty = git status --porcelain --untracked-files=no -- . ':!server/'
+  $dirty = git status --porcelain --untracked-files=no -- . ':!server/' ':!hardware/'
   if ($LASTEXITCODE -or $dirty) { throw 'tracked APK working tree is dirty; commit before publishing' }
   npx vitest run
   if ($LASTEXITCODE) { throw 'vitest failed before publish' }
