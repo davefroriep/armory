@@ -691,6 +691,7 @@ def promote_approved_to_armory_clips(
     missing_video = 0
     thumbs_warmed = 0
     manifest_patches: dict[str, dict[str, Any]] = {}
+    staged_legacy_entries: dict[str, dict[str, Any]] = {}
     base_clips_resolved = clips_root.resolve()
     thumb_dir = clips_root / ".thumbs"
 
@@ -811,6 +812,7 @@ def promote_approved_to_armory_clips(
             "endMs": cap_ms + int(dur_sec * 1000),
             "bytes": dst_mp4.stat().st_size,
         }
+        staged_legacy_entries[cid] = idx_entry
         if cid in by_legacy_id:
             existing_rows[by_legacy_id[cid]] = idx_entry
             updated_existing += 1
@@ -826,12 +828,43 @@ def promote_approved_to_armory_clips(
                 "promoted_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             }
 
-    # Atomic rewrite of index.jsonl if anything was added, updated, or removed
+    # Cross-process locked atomic merge into index.jsonl (re-reads latest disk state so concurrent workout clips never clobber)
     if promoted_new or updated_existing or removed_unapproved:
-        tmp_idx = clips_root / f".index.{os.getpid()}.tmp"
-        text_idx = ("\n".join(json.dumps(r) for r in existing_rows) + "\n") if existing_rows else ""
-        tmp_idx.write_text(text_idx, encoding="utf-8")
-        os.replace(tmp_idx, idx_path)
+        try:
+            from .file_locks import atomic_write_text, clips_index_lock
+        except ImportError:
+            from file_locks import atomic_write_text, clips_index_lock  # type: ignore[no-redef]
+        with clips_index_lock(clips_root):
+            fresh_rows: list[dict[str, Any]] = []
+            seen_lids: set[str] = set()
+            if idx_path.exists():
+                for ln in idx_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                    if not ln.strip():
+                        continue
+                    try:
+                        row = json.loads(ln)
+                    except Exception:
+                        continue
+                    if not isinstance(row, dict):
+                        continue
+                    lid = row.get("legacyClipId")
+                    if lid and row.get("legacyArchive"):
+                        slid = str(lid)
+                        if slid not in approved_ids:
+                            continue
+                        if slid in staged_legacy_entries:
+                            if slid not in seen_lids:
+                                fresh_rows.append(staged_legacy_entries[slid])
+                                seen_lids.add(slid)
+                            continue
+                        seen_lids.add(slid)
+                    fresh_rows.append(row)
+            for slid, entry_obj in staged_legacy_entries.items():
+                if slid not in seen_lids:
+                    fresh_rows.append(entry_obj)
+                    seen_lids.add(slid)
+            text_idx = ("\n".join(json.dumps(r) for r in fresh_rows) + "\n") if fresh_rows else ""
+            atomic_write_text(idx_path, text_idx)
 
     if manifest_patches:
         def _mut_man(disk_doc: dict[str, Any]) -> None:

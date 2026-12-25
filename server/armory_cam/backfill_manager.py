@@ -35,10 +35,11 @@ def _now_iso() -> str:
 
 
 def _atomic_write_json(path: Path, obj: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
-    tmp.write_text(json.dumps(obj, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    try:
+        from .file_locks import atomic_write_json
+    except ImportError:
+        from file_locks import atomic_write_json  # type: ignore[no-redef]
+    atomic_write_json(path, obj, indent=2)
 
 
 def _read_json(path: Path, default: Any) -> Any:
@@ -605,9 +606,13 @@ def approve_backfill_set(
             backfill_id=bf_id,
         )
         enqueue_phone_attachments(root, attach_entries)
-        voice_svc = getattr(service, "voice", None)
-        if attach_entries and voice_svc is not None and hasattr(voice_svc, "notify_pending_attach"):
-            voice_svc.notify_pending_attach(len(attach_entries))
+        if attach_entries:
+            if hasattr(service, "notify_pending_attach"):
+                service.notify_pending_attach(len(attach_entries))
+            else:
+                voice_svc = getattr(service, "voice", None)
+                if voice_svc is not None and hasattr(voice_svc, "notify_pending_attach"):
+                    voice_svc.notify_pending_attach(len(attach_entries))
 
         clean_hit, trust = record_backfill_decision(
             root,

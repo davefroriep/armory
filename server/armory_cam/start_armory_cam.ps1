@@ -1,8 +1,15 @@
 $ErrorActionPreference = 'Stop'
 try { [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = 'High' } catch {}
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+
+$nodeExe = 'C:\Program Files\nodejs\node.exe'
+if (-not (Test-Path $nodeExe)) { $nodeExe = 'node' }
+
 $py = 'C:\Python314\python.exe'
 if (-not (Test-Path $py)) { $py = 'python' }
+$env:ARMORY_PYTHON_BIN = $py
+$env:PYTHONUTF8 = '1'
+$env:PYTHONIOENCODING = 'utf-8'
 
 $ffBin = 'C:\Users\davef\Tools\ffmpeg\bin'
 if (Test-Path $ffBin) {
@@ -11,10 +18,9 @@ if (Test-Path $ffBin) {
   $env:ARMORY_CAM_FFPROBE = Join-Path $ffBin 'ffprobe.exe'
 }
 
-$srvScript = Join-Path $scriptDir 'armory_cam_server.py'
 $logRoot = if ($env:ARMORY_CAM_ROOT) { $env:ARMORY_CAM_ROOT } else { 'S:\ArmoryCam' }
 
-# Wait up to 60s on cold boot for S:\ drive / ArmoryCam root mount before entering supervisor loop
+# Wait up to 60s on cold boot for S:\ drive / ArmoryCam root mount before launching supervisor
 $mountDeadline = (Get-Date).AddSeconds(60)
 while (-not (Test-Path $logRoot) -and (Get-Date) -lt $mountDeadline) {
   Start-Sleep -Seconds 2
@@ -22,49 +28,23 @@ while (-not (Test-Path $logRoot) -and (Get-Date) -lt $mountDeadline) {
 
 $logsDir = Join-Path $logRoot 'logs'
 New-Item -ItemType Directory -Force -Path $logsDir | Out-Null
-$logFile = Join-Path $logsDir 'server.log'
-$stdoutLog = Join-Path $logsDir 'stdout.log'
 
-$ErrorActionPreference = 'Continue'
-$backoffSec = 3
-while ($true) {
+# Fast pre-flight single-instance check before spawning Node supervisor
+$pidFile = Join-Path $logsDir 'supervisor.pid'
+if (Test-Path $pidFile) {
   try {
-    if ((Test-Path $stdoutLog) -and ((Get-Item $stdoutLog).Length -gt 5242880)) {
-      $prevLog = "$stdoutLog.prev"
-      if (Test-Path $prevLog) { Remove-Item -Force $prevLog -ErrorAction SilentlyContinue }
-      Move-Item -Force $stdoutLog $prevLog -ErrorAction SilentlyContinue
+    $existingPid = [int](Get-Content $pidFile -Raw).Trim()
+    if ($existingPid -gt 0) {
+      $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$existingPid" -ErrorAction SilentlyContinue
+      if ($proc -and $proc.CommandLine -match 'armory_supervisor\.mjs') {
+        exit 0
+      }
     }
   } catch {}
-
-  $startTime = Get-Date
-  $rc = 0
-  try {
-    & $py $srvScript *>> $stdoutLog
-    $rc = $LASTEXITCODE
-  } catch {
-    $rc = if ($LASTEXITCODE) { $LASTEXITCODE } else { 1 }
-  }
-  if ($rc -eq 0) { break }
-
-  $uptimeSec = ((Get-Date) - $startTime).TotalSeconds
-  if ($uptimeSec -ge 60) { $backoffSec = 3 }
-
-  try {
-    $ts = Get-Date -Format 'yyyy-MM-dd HH:mm:ss,fff'
-    Add-Content -Path $logFile -Value "$ts [ERROR] armory_cam_server.py exited unexpectedly (code=$rc, uptime=${uptimeSec}s); restarting in ${backoffSec}s..." -Encoding UTF8
-  } catch {}
-
-  Start-Sleep -Seconds $backoffSec
-  $backoffSec = [Math]::Min(30, $backoffSec * 2)
-
-  $portBusy = $false
-  try {
-    $tcp = New-Object System.Net.Sockets.TcpClient
-    $iar = $tcp.BeginConnect('127.0.0.1', 8766, $null, $null)
-    if ($iar.AsyncWaitHandle.WaitOne(400, $false) -and $tcp.Connected) {
-      $portBusy = $true
-    }
-    $tcp.Close()
-  } catch {}
-  if ($portBusy) { break }
 }
+
+$supScript = Join-Path $scriptDir 'armory_supervisor.mjs'
+$supOut = Join-Path $logsDir 'supervisor_launcher.log'
+$ErrorActionPreference = 'Continue'
+& $nodeExe $supScript *>> $supOut
+exit $LASTEXITCODE

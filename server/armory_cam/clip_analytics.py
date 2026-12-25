@@ -844,10 +844,12 @@ def save_clip_analytics(
 ) -> Path:
     """Atomically write `<clip_stem>.analytics.json` next to MP4 and optionally mirror to Drive."""
     sidecar = analytics_path_for(mp4_path)
-    tmp = sidecar.with_name(f".{sidecar.name}.{os.getpid()}.tmp")
     payload = json.dumps(doc, separators=(",", ":"))
-    tmp.write_text(payload, encoding="utf-8")
-    tmp.replace(sidecar)
+    try:
+        from .file_locks import atomic_write_text
+    except ImportError:
+        from file_locks import atomic_write_text  # type: ignore[no-redef]
+    atomic_write_text(sidecar, payload)
     if drive_backup_dir:
         try:
             dest_root = Path(drive_backup_dir)
