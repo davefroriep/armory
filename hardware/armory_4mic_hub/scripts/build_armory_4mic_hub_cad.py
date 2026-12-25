@@ -1,7 +1,15 @@
 """
-Armory 4-Mic Room Array Hub (Rev v1.1) — Direct-Leg Hybrid 3DPCB Enclosure (PETG)
+Armory 4-Mic Room Array Hub (Rev v1.2) — Direct-Leg Hybrid 3DPCB Enclosure (PETG)
 =================================================================================
-Rev v1.1 Direct-Leg Upgrade (vs v1.0):
+Rev v1.2 Test-Fit Polish (vs v1.1):
+  - Widened RJ45 Base pockets in Y to 15.80 mm (+1.25 mm vs v1.1) and Lid cutouts to 16.05 mm
+    for caliper-verified 15.35 mm Honbay 180-deg jack body width (1.80 mm solid PETG dividers;
+    J4 bottom pocket wall fused seamlessly into -Y wall).
+  - Shifted dual stadium USB-C ports UP +0.50 mm (USB_CENTER_Z = 13.60 mm, slot 11.70..15.50 mm,
+    1.00 mm solid lintel below H_BASE=16.50 mm) while keeping S3 piers at Z=10.00 mm so 8.50 mm
+    headers retain their 0.30 mm air gap above the 1.20 mm solid floor.
+
+Rev v1.1 Direct-Leg Architecture:
   - Eliminates 11 topside silicone wires & 11 solder joints by aligning all 9 series
     resistors (R_RC 10 Ohm + R1-R8 47 Ohm) at >= 5.08 mm pitch (5.08 / 7.62 mm!) dead-level
     horizontally (ΔY = 0.00 mm) with ESP32-S3 Left Header (J1) pins 1, 4, 6, 8, 10, 12,
@@ -21,8 +29,8 @@ Unified Mated Coordinates (mm), upright along +Z (DRC 34):
   - Z:   0.00 .. +21.80 mm (H_BASE = 16.50 mm split line; TONGUE_H = 3.20 mm; ROOF_T = 1.80 mm)
 
 Exported Printables (models/, Z_print = 0.00 mm, Supports OFF, Brim OFF):
-  - armory_4mic_hub_v1_1_base.step (Z_print = 0.00 .. 19.70 mm, flat bottom down)
-  - armory_4mic_hub_v1_1_lid.step  (Z_print = 0.00 ..  5.30 mm, roof down, rotated 180 deg about Y)
+  - armory_4mic_hub_v1_2_base.step (Z_print = 0.00 .. 19.70 mm, flat bottom down)
+  - armory_4mic_hub_v1_2_lid.step  (Z_print = 0.00 ..  5.30 mm, roof down, rotated 180 deg about Y)
 """
 
 from __future__ import annotations
@@ -86,10 +94,10 @@ MODELS_DIR = PROJECT_ROOT / "models"
 ARTIFACT_DIR = Path(r"C:\Users\davef\.gemini\antigravity\brain\16cd61e2-9f2d-4e88-bc00-8adda46dec3d")
 SCRATCH_DIR = ARTIFACT_DIR / "scratch"
 
-REV = "v1.1"
-BASE_STEP = MODELS_DIR / "armory_4mic_hub_v1_1_base.step"
-LID_STEP = MODELS_DIR / "armory_4mic_hub_v1_1_lid.step"
-SPEC_JSON = SCRATCH_DIR / "armory_4mic_hub_v1_1_spec.json"
+REV = "v1.2"
+BASE_STEP = MODELS_DIR / "armory_4mic_hub_v1_2_base.step"
+LID_STEP = MODELS_DIR / "armory_4mic_hub_v1_2_lid.step"
+SPEC_JSON = SCRATCH_DIR / "armory_4mic_hub_v1_2_spec.json"
 
 # ---------------------------------------------------------------------------
 # Master Parametric Dimensions (mm) — Unified Mated Coordinates
@@ -111,9 +119,9 @@ S3_FLOOR_Z = 1.20                   # Solid watertight bottom under S3 header tr
 S3_PCB_BOT_Z = 10.00                # S3 underside (8.50 mm headers hang to Z=1.50 mm, 0.30 mm air)
 S3_PCB_T = 1.50                     # Caliper-verified S3 PCB thickness
 S3_PCB_TOP_Z = S3_PCB_BOT_Z + S3_PCB_T  # 11.50 mm
-USB_CENTER_Z = S3_PCB_TOP_Z + 1.60  # 13.10 mm (3.20 mm USB-C shell: 11.50 .. 14.70 mm)
+USB_CENTER_Z = S3_PCB_TOP_Z + 2.10  # 13.60 mm (+0.50 mm test-fit align; slot 11.70..15.50 mm)
 USB_SLOT_W = 9.80                   # 8.89 mm shell + 0.91 mm boot clearance
-USB_SLOT_H = 3.80                   # 11.20 .. 15.00 mm (1.50 mm solid lintel below H_BASE)
+USB_SLOT_H = 3.80                   # 11.70 .. 15.50 mm (1.00 mm solid lintel below H_BASE)
 
 H_BASE = 16.50                      # Base/Lid split line
 TONGUE_H = 3.20                     # DRC 10 positive snap tongue (16.50 .. 19.70 mm)
@@ -138,13 +146,13 @@ EAR_HOLE_X_OFF = 7.50
 # Contact window faces -X; Latch faces +X (inward thumb access); Pin 1 = -Y, Pin 8 = +Y
 # ---------------------------------------------------------------------------
 JACK_BODY_X = 16.41
-JACK_BODY_Y = 14.17
+JACK_BODY_Y = 15.35                 # Caliper-verified 2026-12-25 (across 2 pegs & 8 pins)
 JACK_POCKET_X0 = -36.20
 JACK_POCKET_X1 = -19.40
 JACK_CTR_X = 0.5 * (JACK_POCKET_X0 + JACK_POCKET_X1)  # -27.80 mm
-JACK_POCKET_Y_W = 14.55
+JACK_POCKET_Y_W = 15.80             # 15.35 + 0.45 mm PETG slip fit (1.80 mm solid dividers)
 LID_CUT_X_W = 17.20
-LID_CUT_Y_W = 15.70
+LID_CUT_Y_W = 16.05                 # 15.35 + 0.70 mm smooth Lid slip clearance (1.55 mm webs)
 JACK_WALL_TOP_Z = 10.50
 
 JACK_SPECS = [
@@ -603,7 +611,7 @@ def build_z0_netlist():
 
 
 def build_cad():
-    """Generate Unified Mated Base + Lid (Rev v1.1, DRC 34), verify DRC, and export STEP files."""
+    """Generate Unified Mated Base + Lid (Rev v1.2, DRC 34), verify DRC, and export STEP files."""
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
     SCRATCH_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -737,7 +745,7 @@ def build_cad():
     )
     base = base + ledge_l
 
-    j_span_y0 = JACK_SPECS[-1]["y"] - 0.5 * JACK_POCKET_Y_W - 1.50
+    j_span_y0 = Y_IN_MIN - 0.20  # Fuse J4 bottom wall seamlessly into -Y wall (1.90 mm solid, zero sliver)
     j_span_y1 = JACK_SPECS[0]["y"] + 0.5 * JACK_POCKET_Y_W + 1.50
     wall_rj_r = Box(1.40, j_span_y1 - j_span_y0, JACK_WALL_TOP_Z - WELL_FLOOR_Z + 0.20).translate(
         (JACK_POCKET_X1 + 0.70, 0.5 * (j_span_y0 + j_span_y1), WELL_FLOOR_Z - 0.10 + 0.5 * (JACK_WALL_TOP_Z - WELL_FLOOR_Z + 0.20))
@@ -879,10 +887,10 @@ def build_cad():
     # 15. Build Gate 4 spec.json
     comps_2d = [
         {"label": "ESP32-S3-N16R8", "x": S3_PCB_X0, "y": S3_PCB_Y0, "w": 28.00, "h": 56.87},
-        {"label": "J1_RJ45_Smith",  "x": JACK_POCKET_X0 + 0.2, "y": JACK_SPECS[0]["y"] - 7.08, "w": 16.41, "h": 14.17},
-        {"label": "J2_RJ45_Rack",   "x": JACK_POCKET_X0 + 0.2, "y": JACK_SPECS[1]["y"] - 7.08, "w": 16.41, "h": 14.17},
-        {"label": "J3_RJ45_Legs",   "x": JACK_POCKET_X0 + 0.2, "y": JACK_SPECS[2]["y"] - 7.08, "w": 16.41, "h": 14.17},
-        {"label": "J4_RJ45_Fly",    "x": JACK_POCKET_X0 + 0.2, "y": JACK_SPECS[3]["y"] - 7.08, "w": 16.41, "h": 14.17},
+        {"label": "J1_RJ45_Smith",  "x": JACK_POCKET_X0 + 0.2, "y": round(JACK_SPECS[0]["y"] - 0.5 * JACK_BODY_Y, 3), "w": JACK_BODY_X, "h": JACK_BODY_Y},
+        {"label": "J2_RJ45_Rack",   "x": JACK_POCKET_X0 + 0.2, "y": round(JACK_SPECS[1]["y"] - 0.5 * JACK_BODY_Y, 3), "w": JACK_BODY_X, "h": JACK_BODY_Y},
+        {"label": "J3_RJ45_Legs",   "x": JACK_POCKET_X0 + 0.2, "y": round(JACK_SPECS[2]["y"] - 0.5 * JACK_BODY_Y, 3), "w": JACK_BODY_X, "h": JACK_BODY_Y},
+        {"label": "J4_RJ45_Fly",    "x": JACK_POCKET_X0 + 0.2, "y": round(JACK_SPECS[3]["y"] - 0.5 * JACK_BODY_Y, 3), "w": JACK_BODY_X, "h": JACK_BODY_Y},
         {"label": "C1_47uF_Cap",    "x": -6.70, "y": +33.00, "w": 8.00, "h": 5.50},
         {"label": "C2_0.1uF_104",   "x": -6.70, "y": +29.80, "w": 8.00, "h": 2.20},
         {"label": "R_PU2_10kOhm",   "x": -17.00, "y": +11.40, "w": 2.40, "h": 3.60},
@@ -945,7 +953,7 @@ def build_cad():
     SPEC_JSON.write_text(json.dumps(spec_data, indent=2), encoding="utf-8")
     print(f"Saved Gate 4 spec JSON: {SPEC_JSON}")
 
-    print("\n=== v1.1 Z=0 BARE 24 AWG WIRE CUT LENGTHS (exact + 10 mm trim margin) ===")
+    print(f"\n=== {REV} Z=0 BARE 24 AWG WIRE CUT LENGTHS (exact + 10 mm trim margin) ===")
     for net, w in wires.items():
         print(f"  {net:10s}: path = {w.length:6.1f} mm  -> cut {math.ceil(w.length + 10.0):3d} mm")
 
@@ -1079,10 +1087,10 @@ def render_drc42_svgs_and_pngs():
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W1} {H1}" width="{W1}" height="{H1}" style="background:#f8fafc;font-family:Segoe UI,Arial,sans-serif;">',
         _svg_metal_defs(),
         '<rect width="100%" height="100%" fill="#f8fafc"/>',
-        '<text x="36" y="38" font-size="22" font-weight="800" fill="#0f172a">Armory 4-Mic Room Array Hub (Rev v1.1) — Direct-Leg Populated Bench (View #1)</text>',
+        f'<text x="36" y="38" font-size="22" font-weight="800" fill="#0f172a">Armory 4-Mic Room Array Hub (Rev {REV}) — Direct-Leg Populated Bench (View #1)</text>',
         '<text x="36" y="62" font-size="13" fill="#475569">11 Direct-to-S3 Resistor Legs (0 Wires, ≥5.08 mm Clock Pitch, 0 Diagonal Crossings) · Only 7 Short Topside Silicone Hops Across Whole Hub</text>',
         '<text x="440" y="96" text-anchor="middle" font-size="16" font-weight="700" fill="#0f172a">POPULATED BASE (Open Top Cavity, +Y UP)</text>',
-        '<text x="1140" y="96" text-anchor="middle" font-size="16" font-weight="700" fill="#0f172a">TOP LID EXTERIOR (Flange-Clearing Cutouts + v1.1 Deboss)</text>',
+        f'<text x="1140" y="96" text-anchor="middle" font-size="16" font-weight="700" fill="#0f172a">TOP LID EXTERIOR (16.05 mm Cutouts + {REV} Deboss)</text>',
     ]
 
     for sgn, xw in ((-1, X_MIN), (+1, X_MAX)):
@@ -1248,7 +1256,7 @@ def render_drc42_svgs_and_pngs():
 
     # Bottom Legend Banner
     s1.append('<rect x="36" y="790" width="1448" height="145" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>')
-    s1.append('<text x="56" y="818" font-size="14" font-weight="800" fill="#0f172a">REV v1.1 DIRECT-LEG WIRING SUMMARY (Saves 11 Wires &amp; 11 Solder Joints vs v1.0)</text>')
+    s1.append(f'<text x="56" y="818" font-size="14" font-weight="800" fill="#0f172a">REV {REV} DIRECT-LEG WIRING SUMMARY (15.80 mm RJ45 Pockets · USB-C +0.50 mm · Saves 11 Wires vs v1.0)</text>')
     s1.append('<text x="56" y="844" font-size="12.5" fill="#0f172a">• Direct Bare Resistor Legs (ZERO wires): R_RC (10Ω → P1 3V3), R1–R8 (47Ω → P4/6/8/10/12/15/17/19 at ≥5.08 mm pitch), R_PD0/1 (100kΩ → P5 G5 &amp; P16 G10).</text>')
     s1.append('<text x="56" y="868" font-size="12.5" fill="#0f172a">• Bare GND Stub: Z=0 GND bus wire stubs up at GND_POST (-0.20, -34.0) and bends straight onto S3 P22 (GND). Upright R_PU2/4 (10kΩ) bridge J2/J4 P8 ↔ V3V3 directly.</text>')
     s1.append('<line x1="56" y1="890" x2="96" y2="890" stroke="#dc2626" stroke-width="4"/><text x="106" y="895" font-size="12.5" fill="#0f172a">Red 24 AWG Silicone (3 hops): 3.3V bus R_RC_L → V3V3_2 → V3V3_3 → V3V3_4</text>')
@@ -1256,8 +1264,8 @@ def render_drc42_svgs_and_pngs():
     s1.append('<text x="56" y="921" font-size="12.5" font-weight="700" fill="#475569">ALLECIN 5-Band ±1% Blue Resistors: 10Ω (Brn-Blk-Blk-Gld-Brn) · 47Ω (Yel-Vio-Blk-Gld-Brn) · 10kΩ (Brn-Blk-Blk-Red-Brn) · 100kΩ (Brn-Blk-Blk-Org-Brn)</text>')
     s1.append("</svg>")
 
-    pop_svg = ARTIFACT_DIR / "armory_4mic_hub_v1_1_populated_bench.svg"
-    pop_png = ARTIFACT_DIR / "armory_4mic_hub_v1_1_populated_bench.png"
+    pop_svg = ARTIFACT_DIR / f"armory_4mic_hub_{REV.replace('.', '_')}_populated_bench.svg"
+    pop_png = ARTIFACT_DIR / f"armory_4mic_hub_{REV.replace('.', '_')}_populated_bench.png"
     pop_svg.write_text("\n".join(s1), encoding="utf-8")
     cairosvg.svg2png(url=str(pop_svg), write_to=str(pop_png), output_width=1520)
     print(f"Saved View #1: {pop_svg.name} + .png")
@@ -1364,7 +1372,7 @@ def render_drc42_svgs_and_pngs():
 
     # Callout card cleanly in right margin
     s2.append('<rect x="1062" y="96" width="272" height="275" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>')
-    s2.append('<text x="1078" y="124" font-size="13.5" font-weight="800" fill="#0f172a">v1.1 DIRECT-LEG NOTES</text>')
+    s2.append(f'<text x="1078" y="124" font-size="13.5" font-weight="800" fill="#0f172a">{REV} DIRECT-LEG NOTES</text>')
     s2.append('<text x="1078" y="150" font-size="12" fill="#334155">1. Drop each 47Ω/10Ω left leg</text>')
     s2.append('<text x="1078" y="168" font-size="12" fill="#334155">   into Z=0 moat (X=-8.20), seat</text>')
     s2.append('<text x="1078" y="186" font-size="12" fill="#334155">   body between cradle ribs.</text>')
@@ -1377,8 +1385,8 @@ def render_drc42_svgs_and_pngs():
     s2.append('<text x="1078" y="338" font-size="12" font-weight="700" fill="#0284c7">   GND bus (X=-0.20) → G5/G10.</text>')
     s2.append("</svg>")
 
-    mac_svg = ARTIFACT_DIR / "armory_4mic_hub_v1_1_discrete_macro.svg"
-    mac_png = ARTIFACT_DIR / "armory_4mic_hub_v1_1_discrete_macro.png"
+    mac_svg = ARTIFACT_DIR / f"armory_4mic_hub_{REV.replace('.', '_')}_discrete_macro.svg"
+    mac_png = ARTIFACT_DIR / f"armory_4mic_hub_{REV.replace('.', '_')}_discrete_macro.png"
     mac_svg.write_text("\n".join(s2), encoding="utf-8")
     cairosvg.svg2png(url=str(mac_svg), write_to=str(mac_png), output_width=1360)
     print(f"Saved View #2: {mac_svg.name} + .png")
@@ -1405,7 +1413,7 @@ def render_drc42_svgs_and_pngs():
     s3 = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W3} {H3}" width="{W3}" height="{H3}" style="background:#ffffff;font-family:Segoe UI,Arial,sans-serif;">',
         '<rect width="100%" height="100%" fill="#ffffff"/>',
-        '<text x="34" y="36" font-size="21" font-weight="800" fill="#0f172a">Armory 4-Mic Hub (v1.1 Direct-Leg) — 2-Panel Workbench Wiring Blueprint (DRC 42)</text>',
+        f'<text x="34" y="36" font-size="21" font-weight="800" fill="#0f172a">Armory 4-Mic Hub ({REV} Direct-Leg) — 2-Panel Workbench Wiring Blueprint (DRC 42)</text>',
         '<text x="34" y="58" font-size="13" fill="#475569">Panel 1: Topside Direct-Leg Map (+Y UP) · Panel 2: Flipped Bottom Z=0.45 mm Real BRep Slice (Flip Left↔Right Only, +Y Stays UP)</text>',
         '<text x="420" y="92" text-anchor="middle" font-size="15" font-weight="700" fill="#0f172a">PANEL 1: TOPSIDE DIRECT-LEG &amp; GPIO MAP (▲ ANTENNA / CAP BAY)</text>',
         '<text x="1140" y="92" text-anchor="middle" font-size="15" font-weight="700" fill="#0f172a">PANEL 2: FLIPPED UNDERSIDE Z=0 BARE 24 AWG TRACES (BRep Slice)</text>',
@@ -1474,14 +1482,14 @@ def render_drc42_svgs_and_pngs():
     s3.append(f'<text x="{s3_f[0]:.1f}" y="{s3_f[1]+28:.1f}" text-anchor="middle" font-size="12" fill="#64748b">Zero Bottom Pins</text>')
 
     s3.append('<rect x="34" y="810" width="1492" height="126" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>')
-    s3.append('<text x="54" y="836" font-size="13.5" font-weight="800" fill="#0f172a">T568B DROP PINOUT (All 4 Jacks) &amp; REV v1.1 GPIO MAP</text>')
+    s3.append(f'<text x="54" y="836" font-size="13.5" font-weight="800" fill="#0f172a">T568B DROP PINOUT (All 4 Jacks) &amp; REV {REV} GPIO MAP</text>')
     s3.append('<text x="54" y="860" font-size="12.5" fill="#0f172a">J1 (Smith): WS=G4, SCK=G6, SD=G5 (I2S0 L) · J2 (Rack): WS=G15, SCK=G17, SD=G5 (I2S0 R) · J3 (Legs): WS=G8, SCK=G9, SD=G10 (I2S1 L) · J4 (Fly): WS=G11, SCK=G13, SD=G10 (I2S1 R)</text>')
     s3.append('<text x="54" y="884" font-size="12.5" fill="#0f172a">Z=0 Bus Wire: Jameco 24 AWG bare solid tinned copper (0.51 mm). Solder RJ45 windows quickly (&lt;1 s, 330 °C), verify zero shorts, seal underside with Kapton/vinyl tape.</text>')
     s3.append('<text x="54" y="908" font-size="12.5" font-weight="700" fill="#dc2626">VERIFY BEFORE SOLDERING: Run 5-sec continuity beep on one Honbay jack confirming Pin 1 = -Y inner row, Pin 8 = +Y outer row.</text>')
     s3.append("</svg>")
 
-    bp_svg = ARTIFACT_DIR / "armory_4mic_hub_v1_1_wiring_blueprint.svg"
-    bp_png = ARTIFACT_DIR / "armory_4mic_hub_v1_1_wiring_blueprint.png"
+    bp_svg = ARTIFACT_DIR / f"armory_4mic_hub_{REV.replace('.', '_')}_wiring_blueprint.svg"
+    bp_png = ARTIFACT_DIR / f"armory_4mic_hub_{REV.replace('.', '_')}_wiring_blueprint.png"
     bp_svg.write_text("\n".join(s3), encoding="utf-8")
     cairosvg.svg2png(url=str(bp_svg), write_to=str(bp_png), output_width=1560)
     print(f"Saved View #3: {bp_svg.name} + .png")
