@@ -6,7 +6,7 @@ import { applyCoachPatches, type CoachAttachVideo, type CoachPatchDeps, type Coa
 import { DEFAULTS, type Settings } from '../src/store/settings';
 import type { Routine } from '../src/lifts/types';
 import type { Sample } from '../src/types';
-import { smoothCardioSamples } from '../src/workout/repair';
+import { DEC_25_AIRBIKE_HR_RANGES, smoothCardioHr, smoothCardioSamples } from '../src/workout/repair';
 
 function makeHarness(initial?: Partial<Settings>) {
   let state: Settings = {
@@ -228,6 +228,65 @@ describe('Remote Coach Patch Sync (zero-APK config & programming)', () => {
     const r2 = await applyCoachPatches(feed, h.deps);
     expect(r2.applied).toHaveLength(0);
     expect(h.repaired).toHaveLength(1);
+  });
+
+  it('smoothCardioHr interpolates HR dropouts and dips without mutating watts or untouched beats, and repairCardio accepts hrRanges', async () => {
+    const raw: Sample[] = [];
+    for (let t = 0; t <= 1200; t++) {
+      let hr = 150;
+      if (t <= 603) hr = 125;
+      else if (t >= 604 && t <= 617) hr = 116;
+      else if (t >= 618 && t <= 930) hr = 144;
+      else if (t >= 931 && t <= 933) hr = 144;
+      else if (t >= 934 && t <= 936) hr = 0;
+      else if (t >= 937 && t <= 942) hr = 137;
+      else if (t >= 943 && t <= 1132) hr = 169;
+      else if (t >= 1133 && t <= 1135) hr = 169;
+      else if (t >= 1136 && t <= 1138) hr = 0;
+      else if (t >= 1139 && t <= 1172) hr = 162;
+      else hr = 169;
+      raw.push({ t, w: 275, cad: 59, hr, dist: t * 8, kcal: t * 0.25, tr: 59 });
+    }
+
+    const fixed = smoothCardioHr(raw, DEC_25_AIRBIKE_HR_RANGES);
+    expect(fixed).toHaveLength(raw.length);
+    // Original samples remain unmutated
+    expect(raw[935].hr).toBe(0);
+    expect(raw[1137].hr).toBe(0);
+    expect(raw[1161].hr).toBe(162);
+    // Rep 2 wobble linearly bridges 125 -> 144 (synthetic anchor at 618 = 144)
+    expect(fixed[604].hr).toBeGreaterThan(125);
+    expect(fixed[617].hr).toBeLessThan(144);
+    // Recovery 2 gap fills smoothly between 144 and 137 (zero dropouts left)
+    expect(fixed[934].hr).toBeGreaterThanOrEqual(137);
+    expect(fixed[934].hr).toBeLessThanOrEqual(144);
+    expect(fixed[935].hr).toBeGreaterThan(0);
+    // Block 3 dropout + dip holds steady 169 across 1133..1172
+    for (let t = 1133; t <= 1172; t++) {
+      expect(fixed[t].hr).toBe(169);
+      expect(fixed[t].w).toBe(275);
+    }
+    // Untouched seconds preserved exactly
+    expect(fixed[500].hr).toBe(raw[500].hr);
+    expect(fixed[1180].hr).toBe(raw[1180].hr);
+
+    const h = makeHarness();
+    const feed: CoachPatchFeed = {
+      schema: 1,
+      patches: [
+        {
+          id: '2026-12-25-hr-repair-test-v1',
+          label: 'Normalized AirBike Z5 Polar HR',
+          repairCardio: [
+            { workoutId: 'my3ii3bdejhh', activityId: 'i227811058', hrRanges: [...DEC_25_AIRBIKE_HR_RANGES] },
+          ],
+        },
+      ],
+    };
+    const r1 = await applyCoachPatches(feed, h.deps);
+    expect(r1.applied).toHaveLength(1);
+    expect(h.repaired).toHaveLength(1);
+    expect(h.repaired[0].hrRanges).toHaveLength(3);
   });
 
   it('scopes planStepOverrides by optional planId and prevents live coach-patch.json from clobbering phase1-disney10k Step 41', async () => {

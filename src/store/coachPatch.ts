@@ -4,7 +4,7 @@ import { normalizeCamList } from '../lifts/logic';
 import { lifts } from '../lifts/store';
 import type { ExRow, LiftSet, Routine, VideoMeta } from '../lifts/types';
 import { toast } from '../ui/lifts/kit';
-import { smoothCardioSamples, type CardioRepairSpec } from '../workout/repair';
+import { smoothCardioHr, smoothCardioSamples, type CardioRepairSpec } from '../workout/repair';
 import { getMeta, getSamples, putMeta, replaceSamples } from './db';
 import { DEFAULT_COACH_SYNC_URL, getSettings, updateSettings, type Settings } from './settings';
 
@@ -152,16 +152,46 @@ const defaultDeps: CoachPatchDeps = {
     }
   },
   repairCardio: async (spec) => {
+    const hasSpeed = Array.isArray(spec.smoothRanges) && spec.smoothRanges.length > 0;
+    const hasHr = Array.isArray(spec.hrRanges) && spec.hrRanges.length > 0;
+    if (!hasSpeed && !hasHr) return;
     const [meta, samples] = await Promise.all([getMeta(spec.workoutId), getSamples(spec.workoutId)]);
-    if (!meta || !samples.length || !spec.smoothRanges.length) return;
+    if (!meta || !samples.length) return;
     const wt = getSettings().weightKg ?? 88.5;
-    const repaired = smoothCardioSamples(samples, spec.smoothRanges, wt);
+    let repaired = samples;
+    if (hasSpeed) repaired = smoothCardioSamples(repaired, spec.smoothRanges!, wt);
+    if (hasHr) repaired = smoothCardioHr(repaired, spec.hrRanges!);
     await replaceSamples(spec.workoutId, repaired);
     const nextMeta = { ...meta };
-    if (nextMeta.distanceM != null || nextMeta.equipment === 'treadmill') {
+    if (hasSpeed && (nextMeta.distanceM != null || nextMeta.equipment === 'treadmill')) {
       nextMeta.distanceM = Math.round(repaired[repaired.length - 1].dist);
     }
-    if (spec.activityId) nextMeta.activityId = spec.activityId;
+    if (hasHr) {
+      let hrSum = 0;
+      let hrCnt = 0;
+      let hrMax = 0;
+      for (const s of repaired) {
+        if (s.hr > 30) {
+          hrSum += s.hr;
+          hrCnt++;
+          if (s.hr > hrMax) hrMax = s.hr;
+        }
+      }
+      if (hrCnt > 0) {
+        nextMeta.avgHr = hrSum / hrCnt;
+        nextMeta.maxHr = hrMax;
+      }
+    }
+    if (spec.activityId) {
+      nextMeta.activityId = spec.activityId;
+      const cur = getSettings();
+      const prevConsumed = cur.queue.consumedIds ?? [];
+      if (!prevConsumed.includes(spec.activityId)) {
+        updateSettings({
+          queue: { ...cur.queue, consumedIds: [...prevConsumed, spec.activityId].slice(-40) },
+        });
+      }
+    }
     if (spec.notesReplace && nextMeta.notes) {
       const [from, to] = spec.notesReplace;
       if (from) nextMeta.notes = nextMeta.notes.split(from).join(to);
@@ -292,7 +322,9 @@ export async function applyCoachPatches(
 
     if (Array.isArray(p.repairCardio) && deps.repairCardio) {
       for (const item of p.repairCardio) {
-        if (!item?.workoutId || !Array.isArray(item.smoothRanges) || item.smoothRanges.length === 0) continue;
+        const hasSmooth = Array.isArray(item?.smoothRanges) && item.smoothRanges.length > 0;
+        const hasHr = Array.isArray(item?.hrRanges) && item.hrRanges.length > 0;
+        if (!item?.workoutId || (!hasSmooth && !hasHr)) continue;
         await deps.repairCardio(item);
       }
     }

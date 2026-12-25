@@ -16,7 +16,7 @@ import { M_PER_MILE, fmtPace } from '../domain/gps';
 import { fmtDur } from '../domain/programs';
 import { fetchFullActivities, hasKey, type IntervalsActivityFull } from '../intervals/api';
 import { shareImage } from '../lifts/share';
-import { allMeta, getSamples } from '../store/db';
+import { allMeta, getSamples, metaSaved } from '../store/db';
 import { getSettings } from '../store/settings';
 import type { WorkoutMeta } from '../types';
 import { revFooter, topbar, wireChips } from './chrome';
@@ -48,6 +48,7 @@ const MODALITY_ACCENT: Record<AnalyticsModality, string> = {
 const CACHE_KEY = 'armory.intervals.analytics.v1';
 const CACHE_TTL_MS = 5 * 60 * 1000;
 const sampleMetricsCache = new Map<string, SampleMetrics>();
+metaSaved.on((m) => { sampleMetricsCache.delete(m.id); });
 
 interface CachedIntervals {
   fetchedAt: number;

@@ -1,6 +1,6 @@
 import { acsmTreadmillKcalPerMin } from '../ble/telemetry';
 import { allMeta, getMeta, getSamples, putMeta, replaceSamples } from '../store/db';
-import { getSettings } from '../store/settings';
+import { getSettings, updateSettings } from '../store/settings';
 import type { Sample } from '../types';
 
 export interface CardioSmoothRange {
@@ -14,9 +14,20 @@ export interface CardioSmoothRange {
   inclinePct?: number;
 }
 
+export interface CardioHrSmoothRange {
+  /** Inclusive start timestamp `t` (seconds) to smooth. */
+  t0: number;
+  /** Inclusive end timestamp `t` (seconds) to smooth. */
+  t1: number;
+  /** Optional constant target HR (bpm) across `[t0, t1]`; when omitted, linearly interpolates valid (> 30 bpm) anchor beats. */
+  hr?: number;
+}
+
 export interface CardioRepairSpec {
   workoutId: string;
-  smoothRanges: CardioSmoothRange[];
+  smoothRanges?: CardioSmoothRange[];
+  /** Optional HR dropout / strap-glitch ranges to normalize inside the 1 Hz Sample stream. */
+  hrRanges?: CardioHrSmoothRange[];
   /** Optional replacement Intervals.icu activity ID after re-uploading a repaired TCX. */
   activityId?: string;
   /** Optional `[from, to]` substring replacement applied to `meta.notes`. */
@@ -169,6 +180,128 @@ export async function repairDec24GallowayLocal(): Promise<boolean> {
     }
     await putMeta(nextMeta, true);
     localStorage.setItem(DEC_24_MIG_KEY, '1');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Smooths dropped/zeroed or strap-glitch HR windows inside a 1 Hz cardio Sample stream
+ * while leaving power, cadence, speed, distance, kcal, and all untouched HR seconds intact.
+ */
+export function smoothCardioHr(
+  samples: readonly Sample[],
+  ranges: readonly CardioHrSmoothRange[],
+): Sample[] {
+  if (!samples.length) return [];
+  const out: Sample[] = samples
+    .map((s) => ({ ...s }))
+    .sort((a, b) => a.t - b.t);
+
+  for (const r of ranges) {
+    if (!r || !Number.isFinite(r.t0) || !Number.isFinite(r.t1) || r.t1 < r.t0) continue;
+
+    let prevHr: number | null = null;
+    let nextHr: number | null = null;
+    for (let i = 0; i < out.length; i++) {
+      const s = out[i];
+      if (s.t < r.t0 && s.hr > 30) prevHr = s.hr;
+      else if (s.t > r.t1 && s.hr > 30) {
+        nextHr = s.hr;
+        break;
+      }
+    }
+
+    const explicitHr = r.hr != null && Number.isFinite(r.hr) && r.hr > 30 ? r.hr : null;
+    const hr0 = explicitHr ?? prevHr ?? nextHr;
+    const hr1 = explicitHr ?? nextHr ?? prevHr;
+    if (hr0 == null || hr1 == null) continue;
+
+    const span = Math.max(0, r.t1 - r.t0);
+    for (let i = 0; i < out.length; i++) {
+      const s = out[i];
+      if (s.t < r.t0 || s.t > r.t1) continue;
+      const frac = span > 0 ? (s.t - r.t0 + 1) / (span + 2) : 0.5;
+      s.hr = Math.round(hr0 + (hr1 - hr0) * frac);
+    }
+  }
+
+  return out;
+}
+
+/** Verified Polar H10 BLE dropout & strap-contact glitch windows on the 2026-12-25 AirBike Norwegian 4×4 (`my3ii3bdejhh`). */
+export const DEC_25_AIRBIKE_HR_RANGES: readonly CardioHrSmoothRange[] = [
+  { t0: 604, t1: 617 },   // Rep 2 start contact wobble (125 -> 132 bpm; removes 116 dip + 14 bpm 2s jump)
+  { t0: 931, t1: 939 },   // Recovery 2 BLE dropout (144 -> 137 bpm; fills HR=0 at 934..936)
+  { t0: 1133, t1: 1172 }, // Block 3 BLE dropout + post-reconnect dip (169 -> 169 bpm; fills HR=0 at 1136..1138 & 168->162 trough)
+];
+
+const DEC_25_MIG_KEY = 'armory.mig.fix_2026_12_25_airbike_hr.v1';
+const DEC_25_ACTIVITY_ID = 'i227811058';
+
+/**
+ * One-time local IndexedDB repair for Dave's 2026-12-25 AirBike Z5 Norwegian 4×4 (`my3ii3bdejhh`):
+ * smooths the three Polar H10 BLE dropout/contact windows while keeping 100% of power, cadence,
+ * distance, and untouched HR seconds intact, updates avgHr/maxHr, links Intervals activity `i227811058`,
+ * marks it consumed so queue sync cannot double-match it, and clears stale Intervals analytics cache.
+ */
+export async function repairDec25AirbikeHrLocal(): Promise<boolean> {
+  if (typeof localStorage === 'undefined' || typeof indexedDB === 'undefined') return false;
+  if (localStorage.getItem(DEC_25_MIG_KEY)) return false;
+  try {
+    let meta = await getMeta('my3ii3bdejhh');
+    if (!meta) {
+      const metas = await allMeta();
+      meta = metas.find((m) => {
+        if (m.equipment !== 'airbike' || m.status !== 'saved' || m.programId !== 'n4x4') return false;
+        const d = new Date(m.startEpochMs);
+        const ymd = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        return ymd === '2026-12-25';
+      });
+    }
+    if (!meta) {
+      localStorage.setItem(DEC_25_MIG_KEY, 'not_found');
+      return false;
+    }
+    const samples = await getSamples(meta.id);
+    if (!samples.length) {
+      localStorage.setItem(DEC_25_MIG_KEY, 'empty');
+      return false;
+    }
+    const repaired = smoothCardioHr(samples, DEC_25_AIRBIKE_HR_RANGES);
+    await replaceSamples(meta.id, repaired);
+    let hrSum = 0;
+    let hrCnt = 0;
+    let hrMax = 0;
+    for (const s of repaired) {
+      if (s.hr > 30) {
+        hrSum += s.hr;
+        hrCnt++;
+        if (s.hr > hrMax) hrMax = s.hr;
+      }
+    }
+    const nextMeta = { ...meta };
+    if (hrCnt > 0) {
+      nextMeta.avgHr = hrSum / hrCnt;
+      nextMeta.maxHr = hrMax;
+    }
+    nextMeta.activityId = DEC_25_ACTIVITY_ID;
+    await putMeta(nextMeta, true);
+
+    const cur = getSettings();
+    const prevConsumed = cur.queue.consumedIds ?? [];
+    if (!prevConsumed.includes(DEC_25_ACTIVITY_ID)) {
+      updateSettings({
+        queue: { ...cur.queue, consumedIds: [...prevConsumed, DEC_25_ACTIVITY_ID].slice(-40) },
+      });
+    }
+    try {
+      localStorage.removeItem('armory.intervals.analytics.v1');
+    } catch {
+      // ignore storage errors
+    }
+    localStorage.setItem(DEC_25_MIG_KEY, '1');
     return true;
   } catch {
     return false;

@@ -1,5 +1,15 @@
 [
   {
+    "tag": "v0.254",
+    "date": "2026-12-25",
+    "title": "Normalized Dec 25 AirBike Z5 Polar HR & Remote HR Repair Support",
+    "changes": [
+      "Normalized the Polar H10 BLE dropouts and strap-contact dips in your Dec 25 AirBike Z5 Norwegian 4×4 (Recovery 2 dropout, Block 3 9s dropout + post-reconnect dip, and Rep 2 start wobble), recovering 21 seconds of Z5 bank (8:12 → 8:33) and linking cleanly to Intervals.icu activity i227811058.",
+      "Added heart-rate range smoothing (hrRanges) to Armory Fit's remote cardio repair engine so any future HR sensor dropout can be fixed cleanly over the air without an APK rebuild.",
+      "Invalidated cached cardio analytics metrics whenever a saved workout is updated so repaired history and Z5 totals appear immediately."
+    ]
+  },
+  {
     "tag": "v0.253",
     "date": "2026-12-24",
     "title": "Extend Legacy Vault Clips Earlier/Later from Raw Video",

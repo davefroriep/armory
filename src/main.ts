@@ -15,7 +15,7 @@ import { appUpdater } from './native/appUpdater';
 import { initWidgetSync, pushWidgetCalendarNow } from './native/widgetSync';
 import { ensureDailyBackup, initAutoBackup } from './store/backup';
 import { syncCoachPatches } from './store/coachPatch';
-import { repairDec24GallowayLocal } from './workout/repair';
+import { repairDec24GallowayLocal, repairDec25AirbikeHrLocal } from './workout/repair';
 import { onAppForegroundResume, releaseBike } from './ble/sources';
 import { workoutKeepAlive } from './workout/keepAlive';
 import { consumeBackInterceptor, parentHash } from './nav';
@@ -223,6 +223,7 @@ route();
 
 // Silently probe OptiPlex Gym Cam & check for zero-APK Coach Patch updates in the background.
 void repairDec24GallowayLocal();
+void repairDec25AirbikeHrLocal();
 void gymCam.probe(1800).then(() => shareJobs.resumePending());
 shareJobs.resumePending();
 void syncCoachPatches({ silent: true });
