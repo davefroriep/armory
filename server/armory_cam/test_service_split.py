@@ -297,6 +297,53 @@ trigger_deliberate_native_fault()
             rec_svc.thumb_store.close_all()
             clips_svc.thumb_store.close_all()
 
+    def test_concurrent_partial_subkey_config_no_clobber_and_hub_idle_watch_disk_guard(self) -> None:
+        from unittest import mock
+        from armory_cam_server import ArmoryCamService
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            voice_svc = ArmoryCamService(root_dir=root, voice_autostart=False, role="voice")
+            hub_svc = ArmoryCamService(root_dir=root, voice_autostart=False, role="hub")
+            try:
+                # Simulate delayed/dropped async /internal/config/reload between services during simultaneous sub-key edits:
+                with (
+                    mock.patch("armory_cam_server.MESH.fire_and_forget_post"),
+                    mock.patch.object(hub_svc, "trigger_optiplex_config_backup_async"),
+                ):
+                    voice_svc.voice_cfg = voice_svc.voice.update_config({"wakeThreshold": 0.44})
+                    voice_svc.save_config(only_keys={"voice"})
+                    voice_svc.update_clicker_config({"longPressMs": 345}, sync_pod=False)
+
+                    # Hub immediately patches different sub-keys inside "voice" and "clicker" BEFORE receiving async reload
+                    hub_svc.update_config(
+                        {
+                            "voice": {"speakerReadback": False},
+                            "clicker": {"sleepMin": 45},
+                        }
+                    )
+
+                saved = json.loads((root / "config.json").read_text(encoding="utf-8"))
+                self.assertAlmostEqual(float(saved["voice"]["wakeThreshold"]), 0.44, places=3)
+                self.assertFalse(saved["voice"]["speakerReadback"])
+                self.assertEqual(int(saved["clicker"]["longPressMs"]), 345)
+                self.assertEqual(int(saved["clicker"]["sleepMin"]), 45)
+
+                # Also verify Hub's display idle-watch workout guard honors active recorder sessions on disk
+                # even when hub_svc.wallboard.workout_active and hub_svc.recording are False!
+                self.assertFalse(hub_svc.wallboard.workout_active)
+                self.assertFalse(hub_svc.recording)
+                write_workout_runtime_state(root, recording=True, workout_active=False, mode="lift")
+                hub_workout_active = bool(
+                    hub_svc.wallboard.workout_active
+                    or hub_svc.recording
+                    or (hub_svc.role != "all" and is_workout_active_on_disk(hub_svc.root))
+                )
+                self.assertTrue(hub_workout_active)
+            finally:
+                voice_svc.thumb_store.close_all()
+                hub_svc.thumb_store.close_all()
+
 
 class TestDiscreteSupervisorCluster(unittest.TestCase):
     sup_proc: subprocess.Popen[str] | None = None
@@ -1159,6 +1206,153 @@ class TestDiscreteSupervisorCluster(unittest.TestCase):
                 "Voice prepare-shutdown did not flush live RAM audio before restart!",
             )
 
+    def test_09_armed_clip_live_phone_sse_commit_done_and_clip_that_session_sync(self) -> None:
+        from datetime import datetime
+        import shutil
+
+        gw = self.ports["gateway"]
+        rec_p = self.ports["recorder"]
+
+        # 1. With a live phone /api/voice/events SSE listener + active workout context + armed server clip,
+        #    "Hey Jarvis, done" MUST NOT be hijacked by Hub (where hub.voice.sse_clients == 0), and MUST
+        #    stream over SSE to the phone app so the set checks off!
+        _http_req(gw, "POST", "/api/voice/config", body={"wakeWord": "hey jarvis"})
+        _http_req(gw, "POST", "/api/voice/context", body={"active": True, "exercises": [{"id": "sq", "name": "Squat"}]})
+
+        sse_conn = http.client.HTTPConnection("127.0.0.1", gw, timeout=5.0)
+        try:
+            sse_conn.request("GET", "/api/voice/events")
+            sse_resp = sse_conn.getresponse()
+            self.assertEqual(sse_resp.status, 200)
+            # Drain initial SSE hello/status frame
+            first_ln = sse_resp.readline().decode("utf-8", errors="replace")
+            self.assertTrue(first_ln.startswith(("data:", "event:", ":")))
+
+            # Arm server clip via voice -> writes server_armed_clip.json on Clips
+            c_arm, _, raw_arm = _http_req(
+                gw,
+                "POST",
+                "/api/voice/inject",
+                body={"transcript": "Hey Jarvis, record rack cam", "fromOww": True},
+            )
+            self.assertEqual(c_arm, 200)
+            self.assertTrue((self.cam_root / "server_armed_clip.json").is_file())
+
+            # Inject "Hey Jarvis, done" while phone SSE session is live -> must pass through (localHandled == False)
+            c_done, _, raw_done = _http_req(
+                gw,
+                "POST",
+                "/api/voice/inject",
+                body={"transcript": "Hey Jarvis, done", "fromOww": True},
+            )
+            self.assertEqual(c_done, 200)
+            done_entry = json.loads(raw_done.decode("utf-8")).get("entry", {})
+            self.assertFalse(
+                done_entry.get("localHandled"),
+                f"Hub hijacked 'Hey Jarvis, done' during live phone SSE session: {done_entry}",
+            )
+            # Armed clip file must remain intact for phone / 4s fallback on Clips (not prematurely deleted by Hub!)
+            self.assertTrue((self.cam_root / "server_armed_clip.json").is_file())
+
+            # Verify the phone SSE stream actually receives the "Hey Jarvis, done" transcript event!
+            saw_done_sse = False
+            sse_deadline = time.monotonic() + 3.0
+            while time.monotonic() < sse_deadline:
+                ln = sse_resp.readline().decode("utf-8", errors="replace")
+                if not ln:
+                    break
+                if "done" in ln.lower() and "transcript" in ln.lower():
+                    saw_done_sse = True
+                    break
+            self.assertTrue(saw_done_sse, "Phone /api/voice/events SSE stream did not receive 'Hey Jarvis, done'!")
+        finally:
+            sse_conn.close()
+            _http_req(gw, "POST", "/api/voice/context", body={"active": False})
+            (self.cam_root / "server_armed_clip.json").unlink(missing_ok=True)
+
+        # 2. On production motionRecord247=False, arming a guest server clip wakes Recorder on-demand camera demand!
+        _http_req(gw, "POST", "/api/config", body={"motionRecord247": False})
+        try:
+            _http_req(
+                gw,
+                "POST",
+                "/api/voice/inject",
+                body={"transcript": "Hey Jarvis, guest record rack cam", "fromOww": True},
+            )
+            time.sleep(0.25)
+            _, _, raw_rec_st = _http_req(rec_p, "GET", "/internal/recorder/state")
+            rec_cams = json.loads(raw_rec_st.decode("utf-8")).get("cameras") or []
+            rack_info = next((c for c in rec_cams if c.get("slug") == "rack_cam"), {})
+            self.assertFalse(
+                rack_info.get("standby", True),
+                f"Recorder left Rack Cam in standby when server clip was armed under motionRecord247=False: {rack_info}",
+            )
+        finally:
+            (self.cam_root / "server_armed_clip.json").unlink(missing_ok=True)
+            _http_req(gw, "POST", "/api/config", body={"motionRecord247": True})
+
+        # 3. Active workout session on Recorder + "Hey Jarvis, clip that" on Voice -> Clips MUST sync
+        #    activeSessionId & activeSessionName from Recorder instead of falling back to motion_YYYY-MM-DD / Gym Clip!
+        ff_bin = r"C:\Users\davef\Tools\ffmpeg\bin\ffmpeg.exe"
+        if not Path(ff_bin).is_file():
+            ff_bin = shutil.which("ffmpeg") or ""
+        if not ff_bin:
+            return
+
+        now_sec = int(time.time()) - 4
+        seg_dt = datetime.fromtimestamp(now_sec)
+        ring_dir = self.cam_root / "ring" / "rack_cam"
+        ring_dir.mkdir(parents=True, exist_ok=True)
+        seg_path = ring_dir / f"seg_{seg_dt.strftime('%Y%m%d_%H%M%S')}.ts"
+        subprocess.run(
+            [
+                ff_bin,
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=size=160x120:rate=12",
+                "-t",
+                "3.5",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-pix_fmt",
+                "yuv420p",
+                "-f",
+                "mpegts",
+                str(seg_path),
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=True,
+        )
+
+        _http_req(gw, "POST", "/api/session/start", body={"sessionId": "clip_that_sync_sid", "name": "Heavy Bench"})
+        try:
+            c_ct, _, raw_ct = _http_req(
+                gw,
+                "POST",
+                "/api/voice/inject",
+                body={"transcript": "Hey Jarvis, clip that", "fromOww": True},
+                timeout=20.0,
+            )
+            self.assertEqual(c_ct, 200)
+            ct_entry = json.loads(raw_ct.decode("utf-8")).get("entry", {})
+            self.assertTrue(ct_entry.get("localHandled"), f"'clip that' not handled locally: {ct_entry}")
+
+            _, _, raw_clips = _http_req(gw, "GET", "/api/clips?sessionId=clip_that_sync_sid")
+            sess_clips = json.loads(raw_clips.decode("utf-8")).get("clips") or []
+            self.assertGreaterEqual(
+                len(sess_clips),
+                1,
+                f"'Hey Jarvis, clip that' did not tag clip with active Recorder sessionId 'clip_that_sync_sid': {sess_clips}",
+            )
+            self.assertEqual(sess_clips[0].get("exName"), "Heavy Bench")
+        finally:
+            _http_req(gw, "POST", "/api/session/stop", body={"sessionId": "clip_that_sync_sid"})
+
 
 class TestLauncherCrashRecoveryAndMutex(unittest.TestCase):
     def test_launcher_os_mutex_supervisor_crash_recovery_and_clean_stop(self) -> None:
@@ -1251,7 +1445,14 @@ class TestLauncherCrashRecoveryAndMutex(unittest.TestCase):
                 self.assertGreater(sup_pid_2, 0, "start_armory_cam.ps1 did not respawn supervisor after hard kill!")
                 self.assertIsNone(p1.poll(), "Launcher exited instead of supervising crash recovery!")
 
-                # 4. Explicit stop via restart_dvr.ps1 -Stop MUST stop supervisor, children, AND exit start_armory_cam.ps1 cleanly!
+                # 4. Hard-kill sup_pid_2 AND immediately invoke restart_dvr.ps1 -Stop DURING the launcher's crash-backoff
+                #    window (:8771 offline while Local\ArmoryCamLauncher_<sha256> mutex is still held by p1)!
+                #    -Stop MUST NOT delete supervisor.stop prematurely after 350ms; it must wait until p1 exits 0 & releases mutex!
+                subprocess.run(
+                    ["taskkill.exe", "/PID", str(sup_pid_2), "/F"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
                 r_stop = subprocess.run(
                     [
                         pwsh_bin,
@@ -1272,9 +1473,12 @@ class TestLauncherCrashRecoveryAndMutex(unittest.TestCase):
                     text=True,
                     timeout=20,
                 )
-                self.assertEqual(r_stop.returncode, 0, f"restart_dvr.ps1 -Stop failed: {r_stop.stderr}\n{r_stop.stdout}")
+                self.assertEqual(r_stop.returncode, 0, f"restart_dvr.ps1 -Stop during backoff failed: {r_stop.stderr}\n{r_stop.stdout}")
                 p1_rc = p1.wait(timeout=8)
                 self.assertEqual(p1_rc, 0)
+                time.sleep(0.6)
+                with self.assertRaises(Exception):
+                    _http_req(sup_port, "GET", "/internal/supervisor/status", timeout=0.6)
             finally:
                 if p1.poll() is None:
                     subprocess.run(

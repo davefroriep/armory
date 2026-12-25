@@ -12,6 +12,11 @@ import os
 from pathlib import Path
 
 os.environ["CUDA_VISIBLE_DEVICES"] = ""
+try:
+    from .file_locks import set_process_priority as _early_prio
+except ImportError:
+    from file_locks import set_process_priority as _early_prio  # type: ignore[no-redef]
+_early_prio("below_normal", low_io=True)
 
 from flask import Flask, Response
 

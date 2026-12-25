@@ -4755,8 +4755,15 @@ class ArmoryCamService:
             "houseAudio": self.house_audio_cfg.to_dict(),
             "displays": self.displays_cfg.to_dict(),
         }
+        had_unloaded_external_edit = False
         with self._config_lock:
             if self.role != "all" and only_keys and self.config_path.is_file():
+                try:
+                    disk_mtime_ns = self.config_path.stat().st_mtime_ns
+                    if self._config_mtime_ns > 0 and disk_mtime_ns != self._config_mtime_ns:
+                        had_unloaded_external_edit = True
+                except OSError:
+                    pass
                 try:
                     existing = json.loads(self.config_path.read_text(encoding="utf-8"))
                     if isinstance(existing, dict):
@@ -4768,10 +4775,13 @@ class ArmoryCamService:
                 except Exception:
                     pass
             atomic_write_json(self.config_path, payload, indent=2)
-            try:
-                self._config_mtime_ns = self.config_path.stat().st_mtime_ns
-            except OSError:
-                pass
+            if had_unloaded_external_edit:
+                self._config_mtime_ns = 0
+            else:
+                try:
+                    self._config_mtime_ns = self.config_path.stat().st_mtime_ns
+                except OSError:
+                    pass
         if self.role != "all":
             reload_msg = {
                 "from": self.role,
@@ -5046,6 +5056,7 @@ class ArmoryCamService:
         threading.Thread(target=_worker, name="wallboard-adb-sleep", daemon=True).start()
 
     def update_config(self, raw: dict[str, Any]) -> None:
+        self._refresh_config_if_changed()
         with self.lock:
             prev_by_slug = {c.slug: c for c in self.cameras}
             prev_drive_dir = self.drive_backup_dir
@@ -5342,8 +5353,7 @@ class ArmoryCamService:
                 timeout=15.0,
                 default=None,
             )
-            if isinstance(res, dict) and res.get("handled"):
-                return res
+            return res if (isinstance(res, dict) and res.get("handled")) else None
         res_hub = MESH.post_json(
             "hub",
             "/internal/hub/voice-local-cmd",
@@ -5439,7 +5449,11 @@ class ArmoryCamService:
                 except Exception as exc:
                     self.log.debug("Show arm keep-alive check error: %s", exc)
                 try:
-                    workout_active = bool(self.wallboard.workout_active or self.recording)
+                    workout_active = bool(
+                        self.wallboard.workout_active
+                        or self.recording
+                        or (self.role != "all" and is_workout_active_on_disk(self.root))
+                    )
                     show_active = bool(self.shows.is_active())
                     show_armed = bool(self.shows.is_armed())
                     res = self.displays.check_idle_sleep(
@@ -5642,10 +5656,15 @@ class ArmoryCamService:
             return True
         if now_m < self._camera_stop_grace_until_mono:
             return True
+        if self.active_server_armed_clip() is not None:
+            return True
         return False
 
     def wake_cameras(self, hold_sec: float = 45.0) -> None:
         """Spin up on-demand RTSP cameras for live view, snapshot, or alignment checks."""
+        if self.role not in ("all", "recorder"):
+            MESH.fire_and_forget_post("recorder", "/internal/recorder/touch", {"wakeHoldSec": float(hold_sec)})
+            return
         until_m = time.monotonic() + max(1.0, float(hold_sec))
         with self.lock:
             self._last_camera_ui_mono = time.monotonic()
@@ -16562,6 +16581,7 @@ class ArmoryCamService:
         if self.role == "clips":
             self._sync_recorder_state_for_clips()
             self.touch_active_session()
+        self.wake_cameras(hold_sec=305.0)
         now_ms = int(time.time() * 1000)
         cur = self.active_server_armed_clip()
         with self.lock:
@@ -16682,6 +16702,8 @@ class ArmoryCamService:
 
     def cut_server_armed_or_recent_clip(self, *, mode: str = "armed", camera: str | None = None) -> list[dict[str, Any]]:
         """Cut a clip directly on OptiPlex when saving an armed clip or 'clip that' without the phone app."""
+        if self.role == "clips":
+            self._sync_recorder_state_for_clips()
         now_ms = int(time.time() * 1000)
         armed = self.clear_server_armed_clip()
         with self.lock:
@@ -16979,6 +17001,8 @@ class ArmoryCamService:
                 "result": res,
             }
 
+        if self.role not in ("all", "clips"):
+            return None
         cam_cmd = parse_camera_voice_command(transcript, wake_word=self.voice.cfg.wake_word)
         if cam_cmd:
             with self.voice.lock:
@@ -17584,6 +17608,7 @@ class ArmoryCamService:
         return True
 
     def update_clicker_config(self, patch: dict[str, Any] | None, *, sync_pod: bool = True) -> dict[str, Any]:
+        self._refresh_config_if_changed()
         clean_patch = patch if isinstance(patch, dict) else {}
         timing_keys = (
             "longPressMs", "long_press_ms", "holdMs", "hold_ms",
@@ -17779,6 +17804,9 @@ class ArmoryCamService:
 
     def trigger_clicker_sleep_async(self, *, reason: str = "workout_finished") -> bool:
         """Send deep-sleep to ArmoryClicker via ESP-NOW queue (if dongle connected) and HTTP fallback."""
+        if self.role not in ("all", "voice"):
+            MESH.fire_and_forget_post("voice", "/internal/voice/notify", {"action": "clickerSleep", "reason": reason})
+            return True
         espnow_queued = False
         if self.espnow_bridge.connected:
             try:
@@ -19539,6 +19567,7 @@ def create_app(service: ArmoryCamService) -> Flask:
     @app.post("/api/voice/config")
     def api_voice_config() -> Response:
         body = request.get_json(silent=True) or {}
+        service._refresh_config_if_changed()
         with service.lock:
             service.voice_cfg = service.voice.update_config(body)
             service.save_config(only_keys={"voice"} if service.role != "all" else None)
@@ -19641,6 +19670,7 @@ def create_app(service: ArmoryCamService) -> Flask:
         entry = WakeWordTrainerManager.resolve_entry(str(body.get("phrase") or ""))
         if entry is None:
             return jsonify({"ok": False, "error": "Unsupported wake word"}), 400
+        service._refresh_config_if_changed()
         with service.lock:
             service.voice_cfg = service.voice.update_config({"wakeWord": entry["phrase"], "wakeEngine": "openwakeword"})
             service.save_config(only_keys={"voice"} if service.role != "all" else None)
@@ -20390,6 +20420,7 @@ def create_app(service: ArmoryCamService) -> Flask:
         body = request.get_json(silent=True) or {}
         if not isinstance(body, dict):
             return jsonify({"ok": False, "error": "Invalid config payload"}), 400
+        service._refresh_config_if_changed()
         with service.lock:
             service.house_audio_cfg = service.house_audio.update_config(body)
             service.save_config(only_keys={"houseAudio"} if service.role != "all" else None)
@@ -20875,6 +20906,7 @@ def create_app(service: ArmoryCamService) -> Flask:
         body = request.get_json(silent=True) or {}
         if not isinstance(body, dict):
             return jsonify({"ok": False, "error": "Invalid display config"}), 400
+        service._refresh_config_if_changed()
         with service.lock:
             service.displays_cfg = service.displays.update_config(body)
             service.save_config(only_keys={"displays"} if service.role != "all" else None)

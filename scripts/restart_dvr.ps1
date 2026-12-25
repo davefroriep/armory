@@ -69,6 +69,67 @@ $effGwPort = if ($GatewayPort -gt 0) {
   8766
 }
 
+function Get-LauncherMutexName([string]$RootPath) {
+  $normRoot = [System.IO.Path]::GetFullPath($RootPath).TrimEnd('\', '/').ToLowerInvariant()
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  try {
+    $hashBytes = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($normRoot))
+    $rootHash = ([System.BitConverter]::ToString($hashBytes).Replace('-', '')).Substring(0, 16)
+  } finally {
+    $sha.Dispose()
+  }
+  return "Local\ArmoryCamLauncher_$rootHash"
+}
+
+function Test-LauncherMutexHeld([string]$RootPath) {
+  $mName = Get-LauncherMutexName -RootPath $RootPath
+  $mtx = New-Object System.Threading.Mutex($false, $mName)
+  $acquired = $false
+  try {
+    try {
+      $acquired = $mtx.WaitOne(0, $false)
+    } catch [System.Threading.AbandonedMutexException] {
+      $acquired = $true
+    }
+    return (-not $acquired)
+  } finally {
+    if ($acquired) {
+      try { $mtx.ReleaseMutex() } catch {}
+    }
+    try { $mtx.Dispose() } catch {}
+  }
+}
+
+function Test-DiskWorkoutActive([string]$RootPath) {
+  $nowMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+  $maxAgeMs = 7200 * 1000
+  $sessFile = Join-Path $RootPath 'active_session.json'
+  if (Test-Path $sessFile) {
+    try {
+      $doc = Get-Content $sessFile -Raw | ConvertFrom-Json
+      if ($doc -and $doc.recording) {
+        $upd = if ($doc.updatedAtMs) { [int64]$doc.updatedAtMs } elseif ($doc.startedAtMs) { [int64]$doc.startedAtMs } else { 0 }
+        if ($upd -le 0 -or ($nowMs - $upd) -le $maxAgeMs) {
+          return "disk:active_session($($doc.sessionId))"
+        }
+      }
+    } catch {}
+  }
+  $rtFile = Join-Path $RootPath 'workout_runtime.json'
+  if (Test-Path $rtFile) {
+    try {
+      $doc = Get-Content $rtFile -Raw | ConvertFrom-Json
+      if ($doc -and ($doc.workoutActive -or $doc.recording)) {
+        $upd = if ($doc.updatedAtMs) { [int64]$doc.updatedAtMs } else { 0 }
+        if ($upd -gt 0 -and ($nowMs - $upd) -le $maxAgeMs) {
+          return "disk:workout_runtime($($doc.mode))"
+        }
+      }
+    } catch {}
+  }
+  return ''
+}
+
 function Invoke-LoopbackJson {
   param(
     [int]$Port,
@@ -180,7 +241,14 @@ function Wait-ClusterReady {
       $lastHealth = $hRes.Data
       $allReady = [bool]$lastHealth.workoutCriticalHealthy
       if ($ExpectedServices.Count -eq 0) {
-        if (-not $lastHealth.allHealthy) { $allReady = $false }
+        foreach ($prop in $lastHealth.services.PSObject.Properties) {
+          $sVal = $prop.Value
+          $isDisabled = ($null -ne $sVal.supervisor -and $sVal.supervisor.status -eq 'disabled')
+          if ((-not $isDisabled) -and (-not $sVal.up)) {
+            $allReady = $false
+            break
+          }
+        }
       } else {
         foreach ($svc in $ExpectedServices) {
           if ($svc -eq 'gateway') {
@@ -253,32 +321,49 @@ if ($Status) {
 # --- Mode 2: Explicit clean cluster stop ---
 if ($Stop) {
   $supRes = Invoke-LoopbackJson -Port $effSupPort -Method 'GET' -Path '/internal/supervisor/status' -TimeoutMs 1500
-  if ($supRes.Status -eq 0) {
-    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $stopFlagPath) | Out-Null
-    Set-Content -Path $stopFlagPath -Value '{"reason":"cli_stop_offline"}' -Encoding UTF8
-    Start-Sleep -Milliseconds 350
+  $launcherHeld = Test-LauncherMutexHeld -RootPath $effRoot
+  if ($supRes.Status -eq 0 -and (-not $launcherHeld)) {
     Remove-Item -Force $stopFlagPath -ErrorAction SilentlyContinue
     Write-Host "ArmoryCamDVR supervisor already stopped on 127.0.0.1:$effSupPort."
     exit 0
   }
-  $stopRes = Invoke-LoopbackJson -Port $effSupPort -Method 'POST' -Path '/internal/supervisor/shutdown' -Body @{
-    stopLauncher = $true
-    force        = [bool]$Force
-    reason       = 'restart_dvr_stop'
-  } -TimeoutMs 8000
-  if ($stopRes.Status -eq 409) {
-    $msg = if ($stopRes.Data -and $stopRes.Data.error) { $stopRes.Data.error } else { 'Blocked by active workout.' }
-    [Console]::Error.WriteLine("[BLOCKED] $msg")
-    exit 2
-  }
-  if ($stopRes.Status -ne 200) {
-    throw "Supervisor shutdown failed (HTTP $($stopRes.Status)): $($stopRes.Raw)"
+  if ($supRes.Status -eq 0 -and $launcherHeld) {
+    $diskWk = Test-DiskWorkoutActive -RootPath $effRoot
+    if ($diskWk -and (-not $Force)) {
+      [Console]::Error.WriteLine("[BLOCKED] Refusing to stop Armory launcher while workout/recording is active ($diskWk). Pass -Force to override.")
+      exit 2
+    }
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $stopFlagPath) | Out-Null
+    Set-Content -Path $stopFlagPath -Value '{"reason":"cli_stop_backoff"}' -Encoding UTF8
+  } else {
+    $stopRes = Invoke-LoopbackJson -Port $effSupPort -Method 'POST' -Path '/internal/supervisor/shutdown' -Body @{
+      stopLauncher = $true
+      force        = [bool]$Force
+      reason       = 'restart_dvr_stop'
+    } -TimeoutMs 12000
+    if ($stopRes.Status -eq 409) {
+      $msg = if ($stopRes.Data -and $stopRes.Data.error) { $stopRes.Data.error } else { 'Blocked by active workout.' }
+      [Console]::Error.WriteLine("[BLOCKED] $msg")
+      exit 2
+    }
+    if ($stopRes.Status -ne 200) {
+      throw "Supervisor shutdown failed (HTTP $($stopRes.Status)): $($stopRes.Raw)"
+    }
   }
   $deadline = (Get-Date).AddSeconds([Math]::Max(5, $TimeoutSec))
   while ((Get-Date) -lt $deadline) {
     $p1 = Invoke-LoopbackJson -Port $effSupPort -Method 'GET' -Path '/internal/supervisor/status' -TimeoutMs 600
+    if ($p1.Status -eq 200) {
+      $null = Invoke-LoopbackJson -Port $effSupPort -Method 'POST' -Path '/internal/supervisor/shutdown' -Body @{
+        stopLauncher = $true
+        force        = [bool]$Force
+        reason       = 'restart_dvr_stop_midboot'
+      } -TimeoutMs 5000
+    }
     $p2 = Invoke-LoopbackJson -Port $effGwPort -Method 'GET' -Path '/api/services/health' -TimeoutMs 600
-    if ($p1.Status -eq 0 -and $p2.Status -eq 0) {
+    $stillHeld = Test-LauncherMutexHeld -RootPath $effRoot
+    if ($p1.Status -eq 0 -and $p2.Status -eq 0 -and (-not $stillHeld)) {
+      Remove-Item -Force $stopFlagPath -ErrorAction SilentlyContinue
       Write-Host "[OK] ArmoryCamDVR cluster and launcher stopped cleanly."
       exit 0
     }
@@ -356,10 +441,11 @@ if ($ReloadSupervisor) {
 }
 
 # --- Mode 5: Targeted per-service (or 'all' / 'tier3') restart ---
+$rstTimeoutMs = [Math]::Max(30000, $TimeoutSec * 1000)
 $rstRes = Invoke-LoopbackJson -Port $effSupPort -Method 'POST' -Path '/internal/supervisor/restart' -Body @{
   services = @($Service)
   force    = [bool]$Force
-} -TimeoutMs 25000
+} -TimeoutMs $rstTimeoutMs
 
 if ($rstRes.Status -eq 409) {
   $msg = if ($rstRes.Data -and $rstRes.Data.error) { $rstRes.Data.error } else { 'Blocked by active workout.' }

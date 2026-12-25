@@ -11,9 +11,14 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-# Enforce strictly zero GPU VRAM inside the interactive Photo Vault daemon BEFORE any imports!
+# Enforce strictly zero GPU VRAM and BelowNormal + Low I/O priority BEFORE any heavy imports!
 os.environ["CUDA_VISIBLE_DEVICES"] = ""
 os.environ.setdefault("ARMORY_VAULT_NO_INCREMENTAL_AI", "1")
+try:
+    from .file_locks import set_process_priority as _early_prio
+except ImportError:
+    from file_locks import set_process_priority as _early_prio  # type: ignore[no-redef]
+_early_prio("below_normal", low_io=True)
 
 from flask import Flask
 

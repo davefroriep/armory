@@ -2,6 +2,7 @@ import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -45,6 +46,23 @@ const WORKOUT_PROTECTED_TARGETS = new Set(["gateway", "voice", "recorder", "clip
 const TIER3_TARGETS = ["legacy", "photo_vault", "shares"];
 
 fs.mkdirSync(LOG_DIR, { recursive: true });
+
+const OS_PRIORITY_MAP = {
+  idle: os.constants.priority.PRIORITY_LOW,
+  below_normal: os.constants.priority.PRIORITY_BELOW_NORMAL,
+  normal: os.constants.priority.PRIORITY_NORMAL,
+  above_normal: os.constants.priority.PRIORITY_ABOVE_NORMAL,
+  high: os.constants.priority.PRIORITY_HIGH,
+};
+
+function applyChildOsPriority(pid, priorityName) {
+  if (!pid || !priorityName) return;
+  const prioConst = OS_PRIORITY_MAP[String(priorityName).toLowerCase()];
+  if (prioConst === undefined) return;
+  try {
+    os.setPriority(pid, prioConst);
+  } catch {}
+}
 
 function rotateLogIfNeeded(logPath) {
   try {
@@ -395,6 +413,7 @@ function superviseWorker(spec) {
     });
 
     currentChild = child;
+    applyChildOsPriority(child.pid, spec.priority);
     activeChildren.set(spec.name, child);
     workerStates[spec.name] = {
       status: "running",
@@ -500,8 +519,11 @@ function superviseWorker(spec) {
     return { previousPid, drainedCleanly };
   }
 
-  async function restartControlled() {
+  async function restartControlled(relaunchDelayMs = 0) {
     const { previousPid, drainedCleanly } = await stopControlled("targeted_restart");
+    if (relaunchDelayMs > 0 && !shuttingDown) {
+      await sleep(relaunchDelayMs);
+    }
     backoffMs = 2000;
     adminRestarts += 1;
     const newChild = launch();
@@ -730,10 +752,28 @@ controlServer = http.createServer(async (req, res) => {
             `Executing targeted restart for [${targets.join(", ")}] (force=${force}, workoutActive=${workout.active})`
           );
           const restarted = {};
-          for (const svcName of targets) {
-            const ctrl = workerControllers.get(svcName);
-            if (!ctrl) continue;
-            restarted[svcName] = await ctrl.restartControlled();
+          const backendTargets = targets.filter((t) => t !== "gateway");
+          const hasTier1Backend = backendTargets.some((t) => WORKOUT_PROTECTED_TARGETS.has(t));
+          const tier3StaggerMs = hasTier1Backend ? Math.min(750, Math.max(0, LOW_TIER_DELAY_MS)) : 0;
+          if (backendTargets.length > 0) {
+            const entries = await Promise.all(
+              backendTargets.map(async (svcName) => {
+                const ctrl = workerControllers.get(svcName);
+                if (!ctrl) return null;
+                const delay = TIER3_TARGETS.includes(svcName) ? tier3StaggerMs : 0;
+                const resInfo = await ctrl.restartControlled(delay);
+                return [svcName, resInfo];
+              })
+            );
+            for (const ent of entries) {
+              if (ent) restarted[ent[0]] = ent[1];
+            }
+          }
+          if (targets.includes("gateway")) {
+            const gwCtrl = workerControllers.get("gateway");
+            if (gwCtrl) {
+              restarted.gateway = await gwCtrl.restartControlled(0);
+            }
           }
           return restarted;
         })();
