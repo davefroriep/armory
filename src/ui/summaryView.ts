@@ -156,13 +156,22 @@ export function renderSummary(root: HTMLElement, o: SummaryOpts): void {
     const progBox = q('progBox');
     if (!currentAdvice) {
       progBox.innerHTML = '';
-    } else if (currentAdvice.kind === 'hold') {
+    } else if (currentAdvice.kind === 'hold' && !(currentAdvice.relatedTargets?.length)) {
       progBox.innerHTML = `<div class="prog-note ok">✓ ${esc(currentAdvice.reason)}</div>`;
     } else {
-      progBox.innerHTML = `<label class="prog-card ${currentAdvice.kind}">
+      const rel = currentAdvice.relatedTargets ?? [];
+      const relList = rel.map((u) => `${u.shortLabel} → ${u.nextTarget}`).join(' · ');
+      const relLine = rel.length ? `Also calibrates: ${relList} RPM` : '';
+      const heading = currentAdvice.kind === 'hold'
+        ? `Calibrate Z5 targets`
+        : `Next ${esc(o.title)}: ${esc(currentAdvice.nextLabel)}`;
+      const subText = currentAdvice.kind === 'hold'
+        ? (rel.length ? `${relList} RPM (from recent HR & watts)` : currentAdvice.reason)
+        : (relLine ? `${currentAdvice.reason} · ${relLine}` : currentAdvice.reason);
+      progBox.innerHTML = `<label class="prog-card ${currentAdvice.kind === 'hold' ? 'bump' : currentAdvice.kind}">
         <span class="prog-txt">
-          <b>Next ${esc(o.title)}: ${esc(currentAdvice.nextLabel)}</b>
-          <small>${esc(currentAdvice.reason)}</small>
+          <b>${heading}</b>
+          <small>${esc(subText)}</small>
         </span>
         <input type="checkbox" id="progApply" ${currentAdvice.defaultApply ? 'checked' : ''}>
       </label>`;
@@ -177,9 +186,17 @@ export function renderSummary(root: HTMLElement, o: SummaryOpts): void {
   q('save').addEventListener('click', async () => {
     const box = q('saveBox');
     const progApplyEl = root.querySelector<HTMLInputElement>('#progApply');
-    const progApplied = !!currentAdvice && currentAdvice.kind !== 'hold' && !!progApplyEl?.checked;
+    const hasActionableProg = !!currentAdvice && (currentAdvice.kind !== 'hold' || (currentAdvice.relatedTargets?.length ?? 0) > 0);
+    const progApplied = hasActionableProg && !!progApplyEl?.checked;
     if (progApplied && currentAdvice) o.onApplyProgression?.(currentAdvice);
-    const progNote = progApplied && currentAdvice ? ` · Next target: ${esc(currentAdvice.nextLabel)}` : '';
+    const relNote = progApplied && currentAdvice?.relatedTargets?.length
+      ? ` (${currentAdvice.relatedTargets.map((u) => `${u.shortLabel} ${u.nextTarget}`).join(' · ')})`
+      : '';
+    const progNote = progApplied && currentAdvice
+      ? (currentAdvice.kind === 'hold'
+        ? ` · Z5 synced${esc(relNote)}`
+        : ` · Next target: ${esc(currentAdvice.nextLabel)}${esc(relNote)}`)
+      : '';
     root.querySelector('#progBox')?.replaceChildren();
     meta.rpe = rpe; // 3-10 on the backend ("Very easy" = 3 ... "Extreme" = 10)
     meta.status = 'saved';

@@ -425,6 +425,16 @@
           ]
         }
       ]
+    },
+    {
+      "id": "2026-12-25-z5-calibrated-targets-v1",
+      "label": "Calibrated AirBike Z5 targets from HR/duration model (4×4: 59 · 5×3: 60 · 6×2: 60 · 60/30: 60 RPM)",
+      "programTargets": {
+        "n4x4": 59,
+        "v5x3": 60,
+        "p6x2": 60,
+        "b6030": 60
+      }
     }
   ]
 }

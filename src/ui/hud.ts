@@ -21,6 +21,9 @@ import {
   programById, repBounds, targetWatts, totalSeconds, workSeconds, type Program, type Segment,
 } from '../domain/programs';
 import {
+  estimateAirbikeZ5Targets, extractAirbikeZ5Observation, isAirbikeZ5Program, type Z5Observation,
+} from '../domain/z5Estimator';
+import {
   GALLOWAY_RATIOS, TREAD_INCLINE_STEP, TREAD_PLANNED_TIME_MIN, TREAD_REST_TIME_MIN, TREAD_SPEED_STEP, TREAD_TIME_STEP,
   adjustFreestyleIncline, adjustFreestyleRestTime, adjustFreestyleSpeed,
   adjustPlannedTreadDuration, adjustPlannedTreadIncline, adjustPlannedTreadSpeed,
@@ -36,7 +39,7 @@ import {
   getNativeTelemetry, isNative, onNativeCardioSync, workoutService,
 } from '../native/service';
 import { getSettings, settingsChanged, updateSettings } from '../store/settings';
-import { getMeta, getSamples, putMeta } from '../store/db';
+import { allMeta, getMeta, getSamples, putMeta } from '../store/db';
 import type { RunSourceMode } from '../types';
 import { discard } from '../workout/sync';
 import { GpsTracker } from '../workout/gps';
@@ -2450,6 +2453,28 @@ class Hud {
       });
       return;
     }
+    let z5HistoryObs: Z5Observation[] = [];
+    if (this.eq === 'airbike' && isAirbikeZ5Program(this.baseProgram.id)) {
+      const hrMaxCfg = getSettings().hrMax;
+      const cutoffMs = meta.startEpochMs - 90 * 86_400_000;
+      void allMeta().then(async (metas) => {
+        const candidates = metas.filter((m) =>
+          m.id !== meta.id
+          && m.status === 'saved'
+          && m.equipment === 'airbike'
+          && isAirbikeZ5Program(m.programId)
+          && m.startEpochMs >= cutoffMs
+          && m.startEpochMs <= meta.startEpochMs);
+        const obs: Z5Observation[] = [];
+        for (const m of candidates) {
+          const samps = await getSamples(m.id).catch(() => []);
+          const o = extractAirbikeZ5Observation({ meta: m, samples: samps, hrMax: hrMaxCfg });
+          if (o) obs.push(o);
+        }
+        z5HistoryObs = obs;
+      }).catch(() => {});
+    }
+
     renderSummary(this.root, {
       title: this.p.name,
       meta,
@@ -2459,22 +2484,52 @@ class Hud {
       samples: rec.samples,
       segments: finalSegs,
       kcal: Math.round(rec.lastKcal),
-      progression: (rpe) => (this.storedTarget != null && this.sessionTarget != null
-        ? evaluateCardioProgression({
-            program: this.baseProgram,
-            storedTarget: this.storedTarget,
-            sessionTarget: this.sessionTarget,
-            elapsedSec: meta.seconds,
-            totalPlannedSec: totalSeconds(this.p),
-            z5Seconds: rec.z5Seconds,
-            maxHr: meta.maxHr,
-            hrMax: getSettings().hrMax,
-            rpe,
-          })
-        : null),
+      progression: (rpe) => {
+        if (this.storedTarget == null || this.sessionTarget == null) return null;
+        const st = getSettings();
+        const base = evaluateCardioProgression({
+          program: this.baseProgram,
+          storedTarget: this.storedTarget,
+          sessionTarget: this.sessionTarget,
+          elapsedSec: meta.seconds,
+          totalPlannedSec: totalSeconds(this.p),
+          z5Seconds: rec.z5Seconds,
+          maxHr: meta.maxHr,
+          hrMax: st.hrMax,
+          rpe,
+        });
+        if (!base || this.eq !== 'airbike' || !isAirbikeZ5Program(this.baseProgram.id)) return base;
+        const todayObs = extractAirbikeZ5Observation({
+          meta,
+          samples: rec.samples,
+          hrMax: st.hrMax,
+          rpeOverride: rpe,
+        });
+        const allObs = todayObs ? [...z5HistoryObs, todayObs] : z5HistoryObs;
+        if (!allObs.length) return base;
+        const est = estimateAirbikeZ5Targets({
+          observations: allObs,
+          storedTargets: st.programTargets,
+          hrMax: st.hrMax,
+          nowMs: meta.startEpochMs,
+          excludeProgramId: this.baseProgram.id,
+          anchorTarget: { programId: this.baseProgram.id, rpm: base.nextTarget },
+        });
+        if (!est || !est.siblingUpdates.length) return base;
+        return {
+          ...base,
+          relatedTargets: est.siblingUpdates,
+          defaultApply: base.kind === 'ease' ? base.defaultApply : true,
+        };
+      },
       onApplyProgression: (adv) => {
         const cur = getSettings().programTargets ?? {};
-        updateSettings({ programTargets: { ...cur, [adv.programId]: adv.nextTarget } });
+        const next: Record<string, number> = { ...cur };
+        if (adv.kind !== 'hold') next[adv.programId] = adv.nextTarget;
+        for (const rel of adv.relatedTargets ?? []) {
+          next[rel.programId] = rel.nextTarget;
+        }
+        updateSettings({ programTargets: next });
       },
     });
   }

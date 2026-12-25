@@ -554,6 +554,13 @@ export function scaleSpinTargetsForFtp(ftp: number): Record<string, number> {
   return out;
 }
 
+export interface RelatedTargetUpdate {
+  programId: string;
+  shortLabel: string;
+  currentTarget: number;
+  nextTarget: number;
+}
+
 export interface ProgressionAdvice {
   kind: 'adopt' | 'bump' | 'ease' | 'hold';
   programId: string;
@@ -563,6 +570,8 @@ export interface ProgressionAdvice {
   nextLabel: string;
   reason: string;
   defaultApply: boolean;
+  /** Optional sibling AirBike Z5 target calibrations derived from HR/duration history. */
+  relatedTargets?: RelatedTargetUpdate[];
 }
 
 export function evaluateCardioProgression(args: {

@@ -133,6 +133,11 @@
   - Evidence: 4/4 Veo 3.1 clips inspected; 43/43 FX cues 0 sanitizer warnings; API showVideoReady=true videoStale=false; 5/5 voice triggers match; Playwright Show Lab dogfood desktop+360px: 3/3 monitors readyState=4 dur=40.62s, 10 flash markers, 0 overflow/console/page/HTTP errors.
   - Files: server/armory_cam/show_director.py, server/armory_cam/room_voice.py
 
+## cardio
+
+- ✅ **D151** (2026-12-25) **Live HR/Duration AirBike Z5 Target Estimator (z5Estimator.ts)** — Added recency-weighted Critical-Power log-duration model W(d)=W240+k*ln(240/d) using HR-Reserve normalized late-rep watts (10d fitness half-life, 30d ridge-shrunk duration slope k in [10,26] W, redline RPE>=9/98.5% HRmax filter, monotonic 4x4<=5x3<=6x2<=60/30 ordering, and [-1,+2] RPM cap) to keep all AirBike Z5 formats calibrated automatically on workout save; pushed calibrated targets n4x4=59, v5x3=60, p6x2=60, b6030=60 via coach-patch.json
+  - Evidence: Walk-forward backtest on Dave's Nov-Dec AirBike history (3.1W/0.26 RPM MAE, auto-catches Dec 17 5x3 -> 4x4 59 RPM) + 32 test files (422 tests) + 2-pass 360px Playwright check
+
 ## clicker
 
 - ✅ **D014** (2026-12-13) **MAC-based dual-pod static IP routing (.34 single-mic, .35 D2 dual-mic)** — Single unified FW Rev v3.4.8 reads 6-byte Wi-Fi STA MAC via esp_read_mac(mac, ESP_MAC_WIFI_STA) (58:E6:C5:19:A1:EC -> 192.168.1.35 / armoryclicker2.local; default -> 192.168.1.34 / armoryclicker.local) and includes ip in boot/heartbeat telemetry

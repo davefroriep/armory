@@ -1,5 +1,15 @@
 [
   {
+    "tag": "v0.256",
+    "date": "2026-12-25",
+    "title": "Live HR/Duration AirBike Z5 Target Estimator",
+    "changes": [
+      "Added a live physiological Z5 target estimator that fits your recent settled AirBike sessions (late-rep watts, end-of-rep HR Reserve, and work interval length across 4×4, 5×3, 6×2, and 60/30) to keep all Z5 formats calibrated automatically.",
+      "Finishing any AirBike Z5 workout now previews and offers 1-tap calibration for any sibling Z5 formats that fell behind (with redline/fatigue filtering, monotonic duration ordering, and ±1–2 RPM safety caps).",
+      "Pushed your current calibrated AirBike Z5 targets over the air (4×4: 59 · 5×3: 60 · 6×2: 60 · 60/30: 60 RPM)."
+    ]
+  },
+  {
     "tag": "v0.255",
     "date": "2026-12-25",
     "title": "Zero-APK Workout Sync (Re-sync from Intervals.icu & Strength Patches)",
