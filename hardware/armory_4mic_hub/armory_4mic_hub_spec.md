@@ -6,8 +6,8 @@
 - **Direct-Leg Layout:** Eliminates **11 topside silicone wires and 11 solder joints** by aligning all `9` series resistors (`R_RC 10 Ω` + `R1–R8 47 Ω`) dead-level horizontally (`ΔY = 0.00 mm`, `>= 5.08 mm` pitch = `4.53 mm` bare-leg air gap) with S3 Left Header (`J1`) pins `1, 4, 6, 8, 10, 12, 15, 17, 19` over the insulated `Z = 11.40 mm` PETG rest wall. `R_PD0`/`R_PD1` (`100 kΩ` SD pulldowns) stagger in X directly from the ruler-straight `Z=0` `GND` spine (`X = -0.20`) onto `P5 (G5)` and `P16 (G10)`; `R_PU2`/`R_PU4` (`10 kΩ` L/R pull-ups) stand upright (`3.60 mm` pitch) directly bridging `J2/J4 P8 ↔ V3V3`; `GND_POST` stubs bare straight onto `P22 (GND)`. Only **7 short topside silicone hops** (`3` red `3.3 V` + `4` blue `SD`) remain across the entire Hub.
 - **Dimensions & Mounting:** Main body **`80.40 × 82.40 × 21.80 mm`** (`108.40 mm` ear-to-ear across two flat `Z=0..4.50 mm` joist screw ears with `Ø4.40 mm` `#8` wood screw bores centered along `Y`, clear of the top antenna and bottom dual USB-C ports). Snaps shut via **4× slotted cantilever positive-click Lid tabs** (`DRC 10`, `0.51 mm` net interference) with `16.05 mm` RJ45 top openings (easy Lid pull-off for `BOOT`/`RST`), a `Ø3.20 mm` WS2812 RGB LED viewing pinhole, and bold `0.40 mm` debossed labels (`4-MIC HUB v1.3`, `J1–J4`, `USB`, `COM`).
 - **Flash Studio Named Presets (Supports OFF, Brim OFF):**
-  - **`armory_4mic_hub_v1_3_base.step`** (`Z_print = 0.00..19.70 mm`, flat bottom down): Filament **`PETG - Anti-Stringing`** + Process **`PETG - 3DPCB 0.20mm`**
-  - **`armory_4mic_hub_v1_3_lid.step`** (`Z_print = 0.00..5.30 mm`, roof down): Filament **`PETG - Anti-Stringing`** + Process **`PETG - Strength 0.20mm`**
+  - **`armory_4mic_hub_v1_3_base.step`** (`Z_print = 0.00..19.70 mm`, flat bottom down): Filament **`PETG - Fast`** + Process **`PETG - Fast 0.24mm`**
+  - **`armory_4mic_hub_v1_3_lid.step`** (`Z_print = 0.00..5.30 mm`, roof down): Filament **`PETG - Fast`** + Process **`PETG - Fast 0.24mm`**
 - **Interactive Visual Inspector (`DRC 43`):** [armory_4mic_hub_v1_3_inspector.html](file:///C:/Users/davef/.gemini/antigravity/brain/16cd61e2-9f2d-4e88-bc00-8adda46dec3d/armory_4mic_hub_v1_3_inspector.html) *(View #1 Real-Metal Populated Base & Lid · View #2 3.5× Real-Metal Direct-Leg Macro · View #3 2-Panel BRep Z=0 Wiring Blueprint · View #4 3D BRep Verification · View #5 Ground-Truth Internal Mechanics)*.
 
 ---
@@ -33,8 +33,8 @@ All components verified against [components_inventory.json](file:///N:/Documents
 
 | Qty | Component | Specification / Notes | Source / Inventory Box |
 |---:|---|---|---|
-| 1 | **Hub Base** (`armory_4mic_hub_v1_3_base.step`) | PETG (`PETG - Anti-Stringing` + `PETG - 3DPCB 0.20mm`, Supports OFF) | 3D Printed (`models/`) |
-| 1 | **Hub Lid** (`armory_4mic_hub_v1_3_lid.step`) | PETG (`PETG - Anti-Stringing` + `PETG - Strength 0.20mm`, Supports OFF) | 3D Printed (`models/`) |
+| 1 | **Hub Base** (`armory_4mic_hub_v1_3_base.step`) | PETG (`PETG - Fast` + `PETG - Fast 0.24mm`, Supports OFF) | 3D Printed (`models/`) |
+| 1 | **Hub Lid** (`armory_4mic_hub_v1_3_lid.step`) | PETG (`PETG - Fast` + `PETG - Fast 0.24mm`, Supports OFF) | 3D Printed (`models/`) |
 | 1 | **`ESP32-S3-DevKitC-1` (`WROOM-1-N16R8`)** | `28.0 × 56.87 mm` PCB (`63.01 mm` w/ antenna), pre-soldered `2×22` headers (`8.5 mm` below `1.5 mm` PCB), dual USB-C (`USB` left, `COM` right, ctr `2.10 mm` above PCB top) | **On Workbench** (`B0FPLSL9Z5`, `mcu-esp32-s3-devkitc1-n16r8-3pk`) |
 | 4 | **Honbay Vertical `180°` RJ45 `8P8C` Jack** | `15.35 (Y) × 16.41 (X) × 15.88 mm` body (`~16.8 mm` w/ flange), `3.25 mm` seated rear pin reach (flush at `Z = 0` on `3.25 mm` floor), `2× Ø2.88 mm` pegs (`11.43 mm` C-to-C); hot-glue outer walls ONLY (keep glue off open `-X` contact face) | **Box 1** (`B078SQPJHB`, `conn-rj45-8p8c-pcb`, 20 on hand) |
 | 8 | **`47 Ω` `1/4W` ±1% Metal Film Resistor** (`R1–R8`) | Blue body `6.3 × 2.3 mm`, left leg in `X = -8.20` moat, unclipped right leg straight onto S3 pin; 5-band: **Yel–Vio–Blk–Gld–Brn** | **On Workbench** (`B0CDWVLTM1`, ALLECIN `1/4W` kit) |
