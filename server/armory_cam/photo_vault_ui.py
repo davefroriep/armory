@@ -356,6 +356,72 @@ input[type=range]{width:100%;accent-color:var(--acc)}
 .sv-title{font-size:12.5px;font-weight:700;color:var(--tx);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sv-acts{display:flex;gap:6px;flex-wrap:wrap}
 
+/* Sticky Day Navigator Bar (Google Photos-style Day Jump + Prev/Next Active Day) */
+#dayNavBar{
+  position:sticky;top:54px;z-index:21;display:none;flex-direction:column;gap:8px;
+  background:rgba(16,21,32,.95);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
+  border:1px solid rgba(56,189,248,.42);border-radius:14px;
+  padding:9px 10px;margin-bottom:10px;
+  box-shadow:0 8px 26px rgba(0,0,0,.46);
+  max-width:100%;min-width:0;overflow:hidden;
+}
+#dayNavBar.on{display:flex}
+.day-nav-top{
+  display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0;
+}
+.day-step-btn{
+  display:inline-flex;align-items:center;gap:4px;flex:0 0 auto;
+  border:1px solid var(--bd-hi);background:var(--surface2);color:var(--tx);
+  border-radius:999px;padding:5px 10px;font-size:11.5px;font-weight:700;
+  cursor:pointer;white-space:nowrap;
+  transition:background .14s var(--ease),border-color .14s var(--ease),color .14s var(--ease);
+}
+.day-step-btn:hover:not(:disabled){border-color:var(--acc);color:var(--acc);background:var(--surface3)}
+.day-step-btn:disabled{opacity:.36;cursor:default}
+.day-center-wrap{
+  position:relative;flex:1 1 auto;min-width:0;display:flex;justify-content:center;
+}
+.day-center-btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:5px;
+  max-width:100%;min-width:0;
+  border:1px solid rgba(56,189,248,.4);background:var(--acc-soft);color:var(--tx);
+  border-radius:999px;padding:5px 11px;font-size:12.5px;font-weight:700;
+  cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  transition:background .14s var(--ease),border-color .14s var(--ease);
+}
+.day-center-btn:hover{background:rgba(56,189,248,.24);border-color:var(--acc)}
+.day-picker-hidden{
+  position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer;border:0;padding:0;
+}
+.day-strip{
+  display:flex;gap:5px;overflow-x:auto;max-width:100%;padding-bottom:1px;
+  scrollbar-width:none;-ms-overflow-style:none;
+}
+.day-strip::-webkit-scrollbar{display:none}
+.day-chip{
+  flex:0 0 auto;border:1px solid var(--bd);background:rgba(255,255,255,.04);color:var(--tx2);
+  border-radius:999px;padding:3px 9px;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;
+  transition:background .14s var(--ease),border-color .14s var(--ease),color .14s var(--ease);
+}
+.day-chip:hover{border-color:var(--bd-hi);color:var(--tx);background:rgba(255,255,255,.09)}
+.day-chip.on{background:var(--acc);color:#04121d;border-color:var(--acc);font-weight:700}
+.day-nav-acts{
+  display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;
+}
+.day-nav-acts-grp{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.card.jump-hi{
+  box-shadow:0 0 0 2.5px var(--acc),0 0 22px rgba(56,189,248,.55) !important;
+  animation:jumpPulse 1.8s ease-out;
+}
+@keyframes jumpPulse{
+  0%{box-shadow:0 0 0 3px #7dd3fc,0 0 28px rgba(56,189,248,.85)}
+  100%{box-shadow:0 0 0 2px var(--acc),0 0 10px rgba(56,189,248,.25)}
+}
+@media (max-width:420px){
+  .day-step-btn{padding:5px 8px;font-size:11px}
+  .day-center-btn{padding:5px 9px;font-size:11.5px}
+}
+
 /* Compact Results Toolbar (Count + S/M/L Zoom + Quick Sort) */
 .res-bar{
   display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
@@ -493,7 +559,11 @@ input[type=range]{width:100%;accent-color:var(--acc)}
 .results.sz-l .tile-scrim{display:none}
 .results.sz-l .card-b{display:flex}
 .card-top{display:flex;justify-content:space-between;align-items:center;gap:6px}
-.card-date{font-size:11.5px;color:var(--acc);font-weight:700;white-space:nowrap}
+.card-date{
+  font-size:11.5px;color:var(--acc);font-weight:700;white-space:nowrap;
+  background:none;border:none;padding:0;cursor:pointer;text-align:left;
+}
+.card-date:hover{text-decoration:underline;color:#7dd3fc}
 .card-place{
   font-size:11px;color:var(--mut);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
   background:none;border:none;padding:0;cursor:pointer;text-align:right;max-width:68%;
@@ -682,8 +752,27 @@ input[type=range]{width:100%;accent-color:var(--acc)}
   background:linear-gradient(180deg,rgba(3,5,9,.92),rgba(3,5,9,0));
   z-index:5;flex:0 0 auto;
 }
-.lb-top-left{display:flex;align-items:center;gap:8px;min-width:0}
-.lb-top-meta{font-size:12.5px;font-weight:600;color:var(--tx);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lb-top-left{display:flex;align-items:center;gap:6px;min-width:0;flex:1 1 auto}
+.lb-top-meta{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--tx);white-space:nowrap;min-width:0;overflow:hidden}
+.lb-cnt{color:var(--mut);font-size:11.5px;font-weight:600;flex:0 0 auto}
+.lb-date-btn{
+  display:inline-flex;align-items:center;gap:4px;min-width:0;max-width:155px;
+  height:30px;padding:0 10px;border-radius:999px;
+  border:1px solid rgba(56,189,248,.42);background:rgba(56,189,248,.13);
+  color:#e0f2fe;font-size:11.5px;font-weight:700;cursor:pointer;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  transition:background .14s var(--ease),border-color .14s var(--ease);
+}
+.lb-date-btn:hover{background:rgba(56,189,248,.26);border-color:var(--acc);color:#fff}
+.lb-day-row{
+  display:none;align-items:center;justify-content:center;gap:6px;flex-wrap:wrap;
+}
+.lb-day-row.on{display:flex}
+@media (max-width:420px){
+  .lb-top{padding:8px 8px;gap:5px}
+  .lb-icon-btn{height:30px;min-width:30px;padding:0 8px;font-size:11px}
+  .lb-date-btn{padding:0 8px;font-size:11px;max-width:128px}
+}
 .lb-top-right{display:flex;align-items:center;gap:6px;flex:0 0 auto}
 .lb-icon-btn{
   display:inline-flex;align-items:center;justify-content:center;gap:5px;
@@ -949,6 +1038,28 @@ footer.rev{text-align:center;font-size:11px;color:#627086;padding:18px 8px 24px}
       </div>
     </div>
 
+    <div id="dayNavBar" aria-label="Day navigation">
+      <div class="day-nav-top">
+        <button type="button" class="day-step-btn" id="btnDayPrev" disabled title="Previous day with photos">‹ Prev</button>
+        <div class="day-center-wrap" title="Tap to pick any date">
+          <button type="button" class="day-center-btn" id="btnDayTitle">📅 Select Day</button>
+          <input type="date" class="day-picker-hidden" id="dayPickerInp" aria-label="Jump to date">
+        </div>
+        <button type="button" class="day-step-btn" id="btnDayNext" disabled title="Next day with photos">Next ›</button>
+      </div>
+      <div class="day-strip" id="dayNearbyStrip"></div>
+      <div class="day-nav-acts">
+        <div class="day-nav-acts-grp">
+          <button type="button" class="btn xs" id="btnDayAround" title="Widen view to ±3 days around this date">±3 Days</button>
+          <span class="meta" id="dayNavCount"></span>
+        </div>
+        <div class="day-nav-acts-grp">
+          <button type="button" class="btn acc xs" id="btnDayBack" style="display:none">← Back</button>
+          <button type="button" class="btn ghost xs" id="btnDayExit">✕ Exit Day</button>
+        </div>
+      </div>
+    </div>
+
     <div class="res-bar">
       <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0">
         <div class="meta" id="resMeta">Loading library…</div>
@@ -1138,7 +1249,7 @@ footer.rev{text-align:center;font-size:11px;color:#627086;padding:18px 8px 24px}
   </section>
 </main>
 
-<footer class="rev">Photo Vault Rev v3.7 — 2026-12-23 · Instant Startup, Indexed Burst Count &amp; Summary Cache</footer>
+<footer class="rev">Photo Vault Rev v3.8 — 2026-12-26 · Clickable Day Jump, Prev/Next Active Day &amp; ±3-Day Context</footer>
 
 <!-- CINEMA FULL-BLEED LIGHTBOX -->
 <div id="lb" role="dialog" aria-modal="true" aria-label="Photo viewer">
@@ -1165,6 +1276,10 @@ footer.rev{text-align:center;font-size:11px;color:#627086;padding:18px 8px 24px}
     <div class="lb-loc-row" id="lbCap"></div>
     <div class="lb-loc-row" id="lbNearby" style="display:none"></div>
     <div class="lb-subline" id="lbSubline"></div>
+    <div class="lb-day-row" id="lbDayRow">
+      <button type="button" class="day-step-btn" id="lbDayPrev" disabled>‹ Prev Day</button>
+      <button type="button" class="day-step-btn" id="lbDayNext" disabled>Next Day ›</button>
+    </div>
     <div class="lb-acts">
       <button class="btn acc xs" id="lbSimilar" type="button">Similar</button>
       <button class="btn purp xs" id="lbBurstBtn" type="button" style="display:none">View Burst</button>
@@ -1236,6 +1351,12 @@ let LOADING_MORE = false;
 let VIEW_STACK = [];
 let SUB_VIEW = null;
 
+// Day View navigation state (clickable Lightbox/card date -> Prev/Next active day + ±3-day context + Back)
+let DAY_NAV = null;         // { date, around, prev_date, prev_count, next_date, next_count, around_since, around_until, nearby_days, day_count }
+let DAY_RETURN_STATE = null;
+let DAY_NAV_SEQ = 0;
+let DAY_FOCUS_SHA = '';
+
 // Visual Recall Preset ('strict' | 'balanced' | 'broad' | 'custom')
 const VIS_PRESETS = { strict: 0.065, balanced: 0.045, broad: 0.032 };
 const VIS_LABELS = { strict: 'Strict', balanced: 'Balanced', broad: 'Broad' };
@@ -1272,6 +1393,21 @@ const LOCAL_CENTER = [39.976, -74.167];
 
 const MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
 const MONTHS_S = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const DAYS_S = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+
+function fmtDayLong(ymd){
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(ymd || ''));
+  if (!m) return ymd || '';
+  const dtObj = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  const wd = DAYS_S[dtObj.getDay()] || '';
+  return `${wd}, ${MONTHS_S[Number(m[2]) - 1]} ${Number(m[3])}, ${m[1]}`;
+}
+function fmtDayCompact(ymd, refYear=''){
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(ymd || ''));
+  if (!m) return ymd || '';
+  const base = `${MONTHS_S[Number(m[2]) - 1]} ${Number(m[3])}`;
+  return (refYear && m[1] === refYear) ? base : `${base} '${m[1].slice(2)}`;
+}
 
 function toast(msg){
   const t = $('#toast');
@@ -1472,12 +1608,15 @@ $('#fMinVis').addEventListener('input', () => {
 $('#btnTryBroad').addEventListener('click', () => applyVisualMode('broad', true));
 applyVisualMode(VIS_MODE, false);
 
-$('#fCollapseBursts').addEventListener('change', () => runSearch({ reset: true }));
+$('#fCollapseBursts').addEventListener('change', () => {
+  if (DAY_NAV) fetchDayNavMeta(DAY_NAV.date);
+  runSearch({ reset: true, preserveDayNav: !!DAY_NAV });
+});
 function syncSortStyle(){
   const s = $('#fSort');
   s.classList.toggle('active', s.value !== 'relevance');
 }
-$('#fSort').addEventListener('change', () => { syncSortStyle(); runSearch({ reset: true }); });
+$('#fSort').addEventListener('change', () => { syncSortStyle(); runSearch({ reset: true, preserveDayNav: !!DAY_NAV }); });
 
 /* ---------- Back Button & Sub-View Stack ---------- */
 window.addEventListener('popstate', () => {
@@ -1485,7 +1624,13 @@ window.addEventListener('popstate', () => {
     closeLightbox();
     return;
   }
-  if (VIEW_STACK.length > 0) popViewState(true);
+  if (VIEW_STACK.length > 0){
+    popViewState(true);
+    return;
+  }
+  if (DAY_NAV && DAY_RETURN_STATE){
+    restoreDayReturnState(true);
+  }
 });
 
 function updateSubViewBanner(){
@@ -1494,12 +1639,14 @@ function updateSubViewBanner(){
   if (!SUB_VIEW){
     ban.classList.remove('on');
     if (sortEl) sortEl.style.display = 'inline-block';
+    renderDayNavBar();
     return;
   }
   ban.classList.add('on');
   if (sortEl) sortEl.style.display = 'none';
   $('#visModeSeg').classList.remove('on');
   $('#btnTryBroad').style.display = 'none';
+  renderDayNavBar();
   $('#svTitle').textContent = SUB_VIEW.label || 'Sub-view';
   const th = $('#svThumb');
   if (SUB_VIEW.thumbUrl){
@@ -1693,7 +1840,7 @@ function renderActivePills(eff){
       else if (k === 'near') NEAR_FILTER = null;
       else if (k === 'ocr') $('#fOcr').value = '';
       else if (k === 'visual') $('#fVisual').value = '';
-      else if (k === 'date'){ $('#fSince').value = ''; $('#fUntil').value = ''; }
+      else if (k === 'date'){ $('#fSince').value = ''; $('#fUntil').value = ''; clearDayNavState(); }
       else if (k === 'kind') $('#fKind').value = '';
       else if (k === 'fav') $('#fFav').checked = false;
       if (['inc','exc','place','ocr','visual','date'].includes(k)) { $('#fSmart').value = ''; syncInputClear(); }
@@ -1742,7 +1889,7 @@ function cardHtml(it, idx, gridScope='search'){
   const simBtn = (canSim && gridScope === 'search')
     ? `<button type="button" class="sim-btn" data-sim="${esc(it.sha256)}" data-sidx="${idx}" title="Find visually similar">Similar</button>` : '';
 
-  return `<div class="card">
+  return `<div class="card" data-sha="${esc(it.sha256)}">
     <div class="card-img-wrap" data-idx="${idx}">
       <img class="tile-img" loading="lazy" decoding="async" src="${src}" data-rel="${esc(it.rel_path)}" alt="${esc(it.orig_name || 'Photo')}" onload="this.classList.add('ok')">
       ${favDot}${bbtn}${simBtn}
@@ -1752,7 +1899,7 @@ function cardHtml(it, idx, gridScope='search'){
       </div>
     </div>
     <div class="card-b">
-      <div class="card-top"><div class="card-date">${esc(fmtShortDate(it.local_date))}</div>${plBtn}</div>
+      <div class="card-top">${it.local_date ? `<button type="button" class="card-date" data-jdate="${esc(it.local_date)}" data-jsha="${esc(it.sha256)}" title="Show all photos from ${esc(fmtShortDate(it.local_date))}">${esc(fmtShortDate(it.local_date))}</button>` : '<div class="card-date"></div>'}${plBtn}</div>
       ${(ftag || ppl || vtag) ? `<div class="card-tags">${ftag}${ppl}${vtag}</div>` : ''}
       ${ocr}
     </div>
@@ -1789,11 +1936,18 @@ function wireGridEvents(container, itemSource, gridScope='search'){
       jumpToPlace(btn.dataset.jplace, btn.dataset.jlabel);
     };
   });
+  container.querySelectorAll('[data-jdate]').forEach(btn => {
+    btn.onclick = e => {
+      e.stopPropagation();
+      jumpToDay(btn.dataset.jdate, { focusSha: btn.dataset.jsha || '' });
+    };
+  });
   hydrateLoadedImages(container);
 }
 
 function shouldGroupByDate(items){
   if (SUB_VIEW) return false;
+  if (DAY_NAV && !DAY_NAV.around) return false;
   const sortMode = $('#fSort').value || 'relevance';
   if (sortMode === 'newest' || sortMode === 'oldest') return true;
   // In default relevance mode, group by month whenever results are chronological (no visual score)
@@ -1811,14 +1965,16 @@ function renderCards(items, append=false){
     LAST_ITEMS = LAST_ITEMS.concat(chunk);
   }
   const groupDates = shouldGroupByDate(LAST_ITEMS);
+  const groupByDay = !!(DAY_NAV && DAY_NAV.around);
   let html = '';
   chunk.forEach((it, i) => {
     const idx = base + i;
     if (groupDates){
-      const mk = fmtMonthKey(it.local_date);
-      if (mk && mk !== LAST_GROUP_KEY){
-        LAST_GROUP_KEY = mk;
-        html += `<div class="date-hdr"><span>${esc(fmtMonthLabel(mk))}</span></div>`;
+      const dk = groupByDay ? String(it.local_date || '').slice(0, 10) : fmtMonthKey(it.local_date);
+      if (dk && dk !== LAST_GROUP_KEY){
+        LAST_GROUP_KEY = dk;
+        const lbl = groupByDay ? fmtDayLong(dk) : fmtMonthLabel(dk);
+        html += `<div class="date-hdr"><span>${esc(lbl)}</span></div>`;
       }
     }
     html += cardHtml(it, idx, 'search');
@@ -1852,7 +2008,7 @@ function updateLoadMore(){
 if ('IntersectionObserver' in window){
   const io = new IntersectionObserver(entries => {
     if (entries.some(e => e.isIntersecting) && LAST_HAS_MORE && !SUB_VIEW && !LOADING_MORE && $('#tab-search').classList.contains('on')){
-      runSearch({ reset: false });
+      runSearch({ reset: false, preserveDayNav: !!DAY_NAV });
     }
   }, { rootMargin: '600px 0px' });
   io.observe($('#scrollSentinel'));
@@ -1863,6 +2019,7 @@ function jumpToPlace(placeQuery, label){
   const q = String(placeQuery || '').trim();
   if (!q) return;
   closeLightbox();
+  clearDayNavState();
   $('#fSmart').value = ''; syncInputClear();
   $('#fVisual').value = ''; $('#fOcr').value = '';
   $('#fSince').value = ''; $('#fUntil').value = ''; $('#fKind').value = '';
@@ -1879,6 +2036,282 @@ function jumpToPlace(placeQuery, label){
   toast(`Showing all photos at ${label || q}`);
   runSearch({ reset: true });
 }
+
+/* ---------- Clickable Day View (All Photos That Day + Prev/Next Active Day + ±3 Days + Back) ---------- */
+function captureSearchReturnState(){
+  const activeTabBtn = document.querySelector('.tab.on');
+  return {
+    tab: activeTabBtn ? activeTabBtn.dataset.tab : 'search',
+    smart: $('#fSmart').value,
+    visual: $('#fVisual').value,
+    ocr: $('#fOcr').value,
+    place: $('#fPlace').value,
+    selectedPlace: SELECTED_PLACE,
+    since: $('#fSince').value,
+    until: $('#fUntil').value,
+    kind: $('#fKind').value,
+    sort: $('#fSort').value,
+    fav: $('#fFav').checked,
+    collapseBursts: $('#fCollapseBursts').checked,
+    inc: Array.from(INCLUDE_PEOPLE),
+    exc: Array.from(EXCLUDE_PEOPLE),
+    near: NEAR_FILTER ? { ...NEAR_FILTER } : null,
+    scrollY: window.scrollY || 0,
+  };
+}
+
+function clearDayNavState(){
+  DAY_NAV = null;
+  DAY_RETURN_STATE = null;
+  DAY_FOCUS_SHA = '';
+  renderDayNavBar();
+}
+
+function renderDayNavBar(){
+  const bar = $('#dayNavBar');
+  const lbRow = $('#lbDayRow');
+  if (!DAY_NAV || SUB_VIEW){
+    bar.classList.remove('on');
+    if (lbRow) lbRow.classList.remove('on');
+    return;
+  }
+  bar.classList.add('on');
+  const ymd = DAY_NAV.date;
+  const yr = ymd.slice(0, 4);
+  $('#dayPickerInp').value = ymd;
+  if (DAY_NAV.around && DAY_NAV.around_since && DAY_NAV.around_until){
+    $('#btnDayTitle').textContent = `📅 ${fmtDayCompact(DAY_NAV.around_since, yr)} – ${fmtDayCompact(DAY_NAV.around_until, yr)}`;
+    $('#btnDayAround').textContent = 'Single Day';
+    $('#btnDayAround').classList.add('acc');
+    $('#dayNavCount').textContent = `±3 days around ${fmtDayCompact(ymd, yr)}`;
+  } else {
+    $('#btnDayTitle').textContent = `📅 ${fmtDayLong(ymd)}`;
+    $('#btnDayAround').textContent = '±3 Days';
+    $('#btnDayAround').classList.remove('acc');
+    const dc = DAY_NAV.day_count;
+    $('#dayNavCount').textContent = dc != null ? `${Number(dc).toLocaleString()} photo${dc === 1 ? '' : 's'} on this day` : '';
+  }
+
+  const prevBtn = $('#btnDayPrev');
+  const nextBtn = $('#btnDayNext');
+  if (DAY_NAV.prev_date){
+    prevBtn.disabled = false;
+    prevBtn.textContent = `‹ ${fmtDayCompact(DAY_NAV.prev_date, yr)}`;
+    prevBtn.title = `Previous active day: ${fmtDayLong(DAY_NAV.prev_date)} (${DAY_NAV.prev_count} photo${DAY_NAV.prev_count === 1 ? '' : 's'})`;
+  } else {
+    prevBtn.disabled = true;
+    prevBtn.textContent = '‹ Oldest';
+    prevBtn.title = 'No earlier photos in library';
+  }
+  if (DAY_NAV.next_date){
+    nextBtn.disabled = false;
+    nextBtn.textContent = `${fmtDayCompact(DAY_NAV.next_date, yr)} ›`;
+    nextBtn.title = `Next active day: ${fmtDayLong(DAY_NAV.next_date)} (${DAY_NAV.next_count} photo${DAY_NAV.next_count === 1 ? '' : 's'})`;
+  } else {
+    nextBtn.disabled = true;
+    nextBtn.textContent = 'Newest ›';
+    nextBtn.title = 'No later photos in library';
+  }
+
+  // Sync optional Lightbox prev/next day bar when viewing a photo inside Day View
+  if (lbRow){
+    const showLbRow = $('#lb').classList.contains('on') && !DAY_NAV.around;
+    lbRow.classList.toggle('on', showLbRow);
+    const lbP = $('#lbDayPrev'), lbN = $('#lbDayNext');
+    if (lbP){
+      lbP.disabled = !DAY_NAV.prev_date;
+      lbP.textContent = DAY_NAV.prev_date ? `‹ ${fmtDayCompact(DAY_NAV.prev_date, yr)}` : '‹ Oldest';
+    }
+    if (lbN){
+      lbN.disabled = !DAY_NAV.next_date;
+      lbN.textContent = DAY_NAV.next_date ? `${fmtDayCompact(DAY_NAV.next_date, yr)} ›` : 'Newest ›';
+    }
+  }
+
+  // Nearby active days horizontal pill strip
+  const strip = $('#dayNearbyStrip');
+  const nb = DAY_NAV.nearby_days || [];
+  if (nb.length > 1){
+    strip.style.display = 'flex';
+    strip.innerHTML = nb.map(item => {
+      const isCur = item.date === ymd && !DAY_NAV.around;
+      return `<button type="button" class="day-chip ${isCur ? 'on' : ''}" data-daychip="${esc(item.date)}">${esc(fmtDayCompact(item.date, yr))} (${Number(item.count || 0)})</button>`;
+    }).join('');
+    strip.querySelectorAll('[data-daychip]').forEach(btn => {
+      btn.addEventListener('click', () => jumpToDay(btn.dataset.daychip, { preserveReturn: true }));
+    });
+    const activeEl = strip.querySelector('.day-chip.on');
+    if (activeEl && activeEl.scrollIntoView){
+      try { activeEl.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' }); } catch(_){}
+    }
+  } else {
+    strip.style.display = 'none';
+    strip.innerHTML = '';
+  }
+
+  $('#btnDayBack').style.display = DAY_RETURN_STATE ? 'inline-flex' : 'none';
+}
+
+async function fetchDayNavMeta(ymd){
+  const seq = ++DAY_NAV_SEQ;
+  const cb = $('#fCollapseBursts').checked ? '1' : '0';
+  try {
+    const r = await (await fetch(`/api/photo-vault/day-nav?date=${encodeURIComponent(ymd)}&collapse_bursts=${cb}`)).json();
+    if (seq !== DAY_NAV_SEQ || !DAY_NAV || DAY_NAV.date !== ymd) return;
+    if (r && r.ok){
+      DAY_NAV = { ...DAY_NAV, ...r };
+      renderDayNavBar();
+    }
+  } catch(_){}
+}
+
+async function jumpToDay(ymd, opts={}){
+  const clean = String(ymd || '').trim().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return;
+  const keepLbOpen = !!opts.keepLightboxOpen;
+  const preserveReturn = !!opts.preserveReturn;
+  const wasInDay = !!DAY_NAV;
+
+  if (!preserveReturn && !wasInDay){
+    DAY_RETURN_STATE = captureSearchReturnState();
+    try { history.pushState({ pvDay: clean }, ''); } catch(_){}
+  }
+  if (!keepLbOpen) closeLightbox();
+
+  const around = !!opts.around;
+  DAY_FOCUS_SHA = opts.focusSha || '';
+  DAY_NAV = {
+    ...(DAY_NAV && DAY_NAV.date === clean ? DAY_NAV : {}),
+    date: clean,
+    around,
+  };
+
+  // Clear interfering constraints so user sees EVERY photo taken on that day
+  $('#fSmart').value = ''; syncInputClear();
+  $('#fVisual').value = ''; $('#fOcr').value = '';
+  $('#fPlace').value = ''; SELECTED_PLACE = '';
+  $('#fKind').value = ''; $('#fFav').checked = false;
+  INCLUDE_PEOPLE.clear(); EXCLUDE_PEOPLE.clear(); NEAR_FILTER = null;
+  $('#askAiBox').classList.remove('on');
+  $('#btnToggleAskAi').classList.remove('on');
+
+  if (around && DAY_NAV.around_since && DAY_NAV.around_until){
+    $('#fSince').value = DAY_NAV.around_since;
+    $('#fUntil').value = DAY_NAV.around_until;
+  } else {
+    $('#fSince').value = clean;
+    $('#fUntil').value = clean;
+  }
+  renderPeopleChips();
+  renderPlaceChips();
+  if (!$('#tab-search').classList.contains('on')){
+    document.querySelector('[data-tab="search"]').click();
+  }
+  renderDayNavBar();
+  fetchDayNavMeta(clean);
+
+  await runSearch({ reset: true, preserveDayNav: true });
+  if (keepLbOpen){
+    if (LAST_ITEMS.length){
+      openLightboxFrom(LAST_ITEMS, 0);
+      renderDayNavBar();
+    } else {
+      closeLightbox();
+    }
+  } else if (DAY_FOCUS_SHA){
+    const targetCard = $(`#resGrid .card[data-sha="${CSS.escape(DAY_FOCUS_SHA)}"]`);
+    if (targetCard){
+      targetCard.classList.add('jump-hi');
+      targetCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      setTimeout(() => targetCard.classList.remove('jump-hi'), 2400);
+    } else {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+    DAY_FOCUS_SHA = '';
+  } else {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+}
+
+function restoreDayReturnState(fromPop=false){
+  const st = DAY_RETURN_STATE;
+  clearDayNavState();
+  if (!st){
+    $('#fSince').value = ''; $('#fUntil').value = '';
+    runSearch({ reset: true });
+    return;
+  }
+  $('#fSmart').value = st.smart || ''; syncInputClear();
+  $('#fVisual').value = st.visual || '';
+  $('#fOcr').value = st.ocr || '';
+  $('#fPlace').value = st.place || '';
+  SELECTED_PLACE = st.selectedPlace || '';
+  $('#fSince').value = st.since || '';
+  $('#fUntil').value = st.until || '';
+  $('#fKind').value = st.kind || '';
+  $('#fSort').value = st.sort || 'relevance'; syncSortStyle();
+  $('#fFav').checked = !!st.fav;
+  $('#fCollapseBursts').checked = st.collapseBursts !== false;
+  INCLUDE_PEOPLE = new Set(st.inc || []);
+  EXCLUDE_PEOPLE = new Set(st.exc || []);
+  NEAR_FILTER = st.near ? { ...st.near } : null;
+  renderPeopleChips();
+  renderPlaceChips();
+  if (st.tab && st.tab !== 'search'){
+    const tb = document.querySelector(`[data-tab="${st.tab}"]`);
+    if (tb) tb.click();
+  }
+  runSearch({ reset: true }).then(() => {
+    requestAnimationFrame(() => window.scrollTo(0, st.scrollY || 0));
+  });
+}
+
+$('#btnDayPrev').addEventListener('click', () => {
+  if (DAY_NAV && DAY_NAV.prev_date) jumpToDay(DAY_NAV.prev_date, { preserveReturn: true });
+});
+$('#btnDayNext').addEventListener('click', () => {
+  if (DAY_NAV && DAY_NAV.next_date) jumpToDay(DAY_NAV.next_date, { preserveReturn: true });
+});
+$('#lbDayPrev').addEventListener('click', () => {
+  if (DAY_NAV && DAY_NAV.prev_date) jumpToDay(DAY_NAV.prev_date, { preserveReturn: true, keepLightboxOpen: true });
+});
+$('#lbDayNext').addEventListener('click', () => {
+  if (DAY_NAV && DAY_NAV.next_date) jumpToDay(DAY_NAV.next_date, { preserveReturn: true, keepLightboxOpen: true });
+});
+$('#btnDayTitle').addEventListener('click', () => {
+  const inp = $('#dayPickerInp');
+  if (inp.showPicker) { try { inp.showPicker(); return; } catch(_){} }
+  inp.focus(); inp.click();
+});
+$('#dayPickerInp').addEventListener('change', () => {
+  const v = $('#dayPickerInp').value;
+  if (v) jumpToDay(v, { preserveReturn: true });
+});
+$('#btnDayAround').addEventListener('click', () => {
+  if (!DAY_NAV) return;
+  const wantAround = !DAY_NAV.around;
+  if (wantAround && (!DAY_NAV.around_since || !DAY_NAV.around_until)){
+    const d0 = new Date(DAY_NAV.date + 'T12:00:00');
+    const a1 = new Date(d0.getTime() - 3 * 86400000).toISOString().slice(0, 10);
+    const a2 = new Date(d0.getTime() + 3 * 86400000).toISOString().slice(0, 10);
+    DAY_NAV.around_since = a1; DAY_NAV.around_until = a2;
+  }
+  jumpToDay(DAY_NAV.date, { preserveReturn: true, around: wantAround });
+});
+$('#btnDayBack').addEventListener('click', () => restoreDayReturnState(false));
+$('#btnDayExit').addEventListener('click', () => {
+  clearDayNavState();
+  $('#fSince').value = ''; $('#fUntil').value = '';
+  runSearch({ reset: true });
+});
+
+// Desktop keyboard shortcuts when browsing Day View: [ = Prev Day, ] = Next Day
+document.addEventListener('keydown', e => {
+  if (!DAY_NAV || $('#lb').classList.contains('on')) return;
+  if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT')) return;
+  if (e.key === '[' && DAY_NAV.prev_date){ e.preventDefault(); jumpToDay(DAY_NAV.prev_date, { preserveReturn: true }); }
+  else if (e.key === ']' && DAY_NAV.next_date){ e.preventDefault(); jumpToDay(DAY_NAV.next_date, { preserveReturn: true }); }
+});
 
 /* ---------- Cinema Lightbox + Pinch/Double-Tap Zoom + Swipe Gestures ---------- */
 let LB_SCALE = 1, LB_TX = 0, LB_TY = 0;
@@ -1941,7 +2374,28 @@ function openLightboxAt(idx){
 
   $('#lbPrev').style.display = idx > 0 ? 'flex' : 'none';
   $('#lbNext').style.display = idx < LB_ITEMS.length - 1 ? 'flex' : 'none';
-  $('#lbTopMeta').textContent = `${idx + 1} / ${LB_ITEMS.length}${it.local_date ? ' · ' + fmtShortDate(it.local_date) : ''}`;
+  const topMeta = $('#lbTopMeta');
+  const ymd = /^\d{4}-\d{2}-\d{2}/.test(String(it.local_date || '')) ? String(it.local_date).slice(0, 10) : '';
+  if (ymd){
+    const lbl = fmtShortDate(ymd);
+    topMeta.innerHTML = `<span class="lb-cnt">${idx + 1}/${LB_ITEMS.length}</span><button type="button" class="lb-date-btn" id="lbDateJump" data-lbdate="${esc(ymd)}" title="Show all photos from ${esc(lbl)}">📅 ${esc(lbl)}</button>`;
+    const dbtn = $('#lbDateJump');
+    if (dbtn){
+      dbtn.addEventListener('click', () => {
+        if (DAY_NAV && DAY_NAV.date === ymd && !DAY_NAV.around){
+          closeLightbox();
+        } else {
+          jumpToDay(ymd, { focusSha: it.sha256 });
+        }
+      });
+    }
+  } else {
+    topMeta.textContent = `${idx + 1} / ${LB_ITEMS.length}`;
+  }
+  const lbDayRow = $('#lbDayRow');
+  if (lbDayRow){
+    lbDayRow.classList.toggle('on', !!(DAY_NAV && !DAY_NAV.around && !SUB_VIEW));
+  }
 
   // Clickable Primary Location
   const gpsTag = (it.gps_source && it.gps_source !== 'exif') ? ` (${it.gps_source})` : '';
@@ -2505,6 +2959,20 @@ async function runSearch(opts={}){
 
   const eff = d.effective_filters || null;
   renderActivePills(eff);
+  // Sync Day Navigator bar: preserve when stepping days, auto-activate if user entered a single day in Filters, else hide
+  if (!opts.preserveDayNav){
+    const isSingleDayFilter = !!(eff && eff.since && eff.until && eff.since === eff.until && !eff.visual && !eff.ocr && !eff.place && !(eff.people && eff.people.length));
+    if (isSingleDayFilter){
+      if (!DAY_NAV || DAY_NAV.date !== eff.since || DAY_NAV.around){
+        DAY_NAV = { date: eff.since, around: false };
+        fetchDayNavMeta(eff.since);
+      }
+    } else if (DAY_NAV){
+      DAY_NAV = null;
+      DAY_RETURN_STATE = null;
+    }
+  }
+  renderDayNavBar();
   const hasVisualQ = !!(eff && eff.visual);
   $('#visModeSeg').classList.toggle('on', hasVisualQ && !SUB_VIEW);
   if (d.strict_note){
@@ -2534,6 +3002,7 @@ async function runSearch(opts={}){
 }
 
 function clearAllFilters(){
+  clearDayNavState();
   $('#fSmart').value = ''; syncInputClear();
   $('#fVisual').value = ''; $('#fOcr').value = ''; $('#fPlace').value = '';
   $('#fSince').value = ''; $('#fUntil').value = ''; $('#fKind').value = '';
@@ -2558,7 +3027,7 @@ $('#btnClearNear').addEventListener('click', () => {
   $('#btnClearNear').style.display = 'none';
   runSearch({ reset: true });
 });
-$('#btnLoadMore').addEventListener('click', () => runSearch({ reset: false }));
+$('#btnLoadMore').addEventListener('click', () => runSearch({ reset: false, preserveDayNav: !!DAY_NAV }));
 $('#btnSearch').addEventListener('click', () => runSearch({ reset: true }));
 $('#btnApplyAdv').addEventListener('click', () => { $('#advDrawer').open = false; runSearch({ reset: true }); });
 $('#btnClear').addEventListener('click', clearAllFilters);
@@ -3400,6 +3869,14 @@ def register_photo_vault_routes(
     def api_photo_vault_burst(burst_group_id: int) -> Response:
         _, pai, _, _ = _load_photo_modules()
         return jsonify(pai.get_burst_members(archive_root, burst_group_id))
+
+    @app.get("/api/photo-vault/day-nav")
+    def api_photo_vault_day_nav() -> Response:
+        _, pai, _, _ = _load_photo_modules()
+        date_q = str(request.args.get("date") or "").strip()
+        cb = str(request.args.get("collapse_bursts", "1")).strip().lower() not in ("0", "false", "no")
+        res = pai.get_day_navigation(archive_root, date_q, collapse_bursts=cb)
+        return jsonify(res), (200 if res.get("ok") else 400)
 
     @app.get("/api/photo-vault/similar/<sha256>")
     def api_photo_vault_similar(sha256: str) -> Response:

@@ -197,6 +197,17 @@ class TestPhotoVaultUI(unittest.TestCase):
             self.assertEqual(r_dis.status_code, 200)
             self.assertTrue(r_dis.get_json()["ok"])
 
+            # Day navigation endpoint (valid date + malformed date rejection)
+            r_dn = cli.get("/api/photo-vault/day-nav?date=2024-07-01")
+            self.assertEqual(r_dn.status_code, 200)
+            j_dn = r_dn.get_json()
+            self.assertTrue(j_dn["ok"])
+            self.assertEqual(j_dn["day_count"], 1)
+            self.assertEqual(j_dn["around_since"], "2024-06-28")
+            self.assertEqual(j_dn["around_until"], "2024-07-04")
+            r_dn_bad = cli.get("/api/photo-vault/day-nav?date=not-a-date")
+            self.assertEqual(r_dn_bad.status_code, 400)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
