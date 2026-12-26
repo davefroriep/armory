@@ -104,9 +104,10 @@ ARTIFACT_DIR = Path(r"C:\Users\davef\.gemini\antigravity\brain\16cd61e2-9f2d-4e8
 SCRATCH_DIR = ARTIFACT_DIR / "scratch"
 
 REV = "v1.3"
+LID_REV = "v1.3.1"
 BASE_STEP = MODELS_DIR / "armory_4mic_hub_v1_3_base.step"
-LID_STEP = MODELS_DIR / "armory_4mic_hub_v1_3_lid.step"
-SPEC_JSON = SCRATCH_DIR / "armory_4mic_hub_v1_3_spec.json"
+LID_STEP = MODELS_DIR / "armory_4mic_hub_v1_3_1_lid.step"
+SPEC_JSON = SCRATCH_DIR / "armory_4mic_hub_v1_3_1_spec.json"
 
 # ---------------------------------------------------------------------------
 # Master Parametric Dimensions (mm) — Unified Mated Coordinates
@@ -198,7 +199,15 @@ S3_CTR_X = 0.5 * (S3_PCB_X0 + S3_PCB_X1)  # +22.80 mm
 
 USB_L_X = S3_PCB_X0 + 7.58          # +16.38 mm (Native USB)
 USB_R_X = S3_PCB_X0 + 19.43         # +28.23 mm (COM / UART)
-RGB_LED_XY = (S3_PCB_X0 + 9.20, S3_PCB_Y0 + 13.50)  # (+18.00, -24.90)
+# Caliper-verified on printed v1.3 Base + 600 DPI scan: 23.0 mm from +X main wall, 20.0 mm from -Y USB wall
+RGB_LED_XY = (X_MAX - 23.00, Y_MIN + 20.00)  # (+17.20, -20.00 mm)
+LED_TOP_Z = (H_BASE + TONGUE_H) - 6.50       # 13.20 mm (6.50 mm below Z+ of Base at 19.70 mm)
+LED_STALK_GAP_Z = 0.80                       # Safe air gap above SMD 5050 LED top
+LED_STALK_BOT_Z = LED_TOP_Z + LED_STALK_GAP_Z  # 14.00 mm (6.00 mm below Lid ceiling; 7.80 mm from Lid roof)
+LED_STALK_ID = 3.30                          # Ø3.30 mm hollow reflective bore
+LED_STALK_WALL = 1.40                        # 3 solid perimeter loops -> Ø6.10 mm OD
+LED_STALK_OD = LED_STALK_ID + 2.0 * LED_STALK_WALL  # 6.10 mm
+LED_DIFFUSER_T = 0.48                        # Exact 2 layers @ 0.24 mm flat white diffuser skin at Z_print=0
 
 S3_PIERS = [
     {"name": "S3_Bot_L", "rect": [+12.80, -38.40, +17.80, -33.40]},
@@ -847,21 +856,37 @@ def build_cad():
 
     base, wires, routes_3d = cut_z0_trace_network(base, traces, channel_w=CHANNEL_W, channel_d=CHANNEL_D, bend_r=1.20)
 
-    # 11. Lid Roof Cutouts (Flange-Clearing RJ45 Openings, RGB Pinhole, Bold Debossed v1.1 Labels — DRC 8)
+    # 11. Lid Roof Cutouts (Flange-Clearing RJ45 Openings, Hollow White LED Light-Pipe Stalk, Bold Debossed v1.3.1 Labels — DRC 8)
     for j in JACK_SPECS:
         jcut = Box(LID_CUT_X_W, LID_CUT_Y_W, ROOF_T + 2.00).translate(
             (JACK_CTR_X, j["y"], LID_CEIL_Z - 0.50 + 0.5 * (ROOF_T + 2.00))
         )
         lid_mated = lid_mated - jcut
 
-    led_hole = Cylinder(1.60, ROOF_T + 2.00, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate(
-        (RGB_LED_XY[0], RGB_LED_XY[1], LID_CEIL_Z - 0.50)
-    )
-    lid_mated = lid_mated - led_hole
+    # Hollow reflective LED light-pipe chimney (Ø3.30 mm ID, Ø6.10 mm OD, 45° root flare, 0.48 mm 2-layer flat diffuser at Z_print=0)
+    stalk_outer = Cylinder(
+        0.5 * LED_STALK_OD,
+        (LID_CEIL_Z + 0.50) - LED_STALK_BOT_Z,
+        align=(Align.CENTER, Align.CENTER, Align.MIN),
+    ).translate((RGB_LED_XY[0], RGB_LED_XY[1], LED_STALK_BOT_Z))
+    stalk_flare = Cone(
+        0.5 * LED_STALK_OD,
+        0.5 * LED_STALK_OD + 0.60,
+        0.60,
+        align=(Align.CENTER, Align.CENTER, Align.MIN),
+    ).translate((RGB_LED_XY[0], RGB_LED_XY[1], LID_CEIL_Z - 0.60))
+    lid_mated = lid_mated + stalk_outer + stalk_flare
+
+    led_bore = Cylinder(
+        0.5 * LED_STALK_ID,
+        (H_TOTAL - LED_DIFFUSER_T) - (LED_STALK_BOT_Z - 0.40),
+        align=(Align.CENTER, Align.CENTER, Align.MIN),
+    ).translate((RGB_LED_XY[0], RGB_LED_XY[1], LED_STALK_BOT_Z - 0.40))
+    lid_mated = lid_mated - led_bore
 
     deboss_d = 0.40
     deboss_items = [
-        (f"4-MIC HUB {REV}", 5.6, (+10.5, +34.5), 0.0),
+        (f"4-MIC HUB {LID_REV}", 5.4, (+10.5, +34.5), 0.0),
         ("J1", 5.2, (-14.2, JACK_SPECS[0]["y"]), 0.0),
         ("J2", 5.2, (-14.2, JACK_SPECS[1]["y"]), 0.0),
         ("J3", 5.2, (-14.2, JACK_SPECS[2]["y"]), 0.0),
@@ -976,8 +1001,8 @@ def build_cad():
         "open_solder_windows": windows,
         "recessed_jack_pockets": recessed_pockets,
         "section_z": WELL_FLOOR_Z + 0.50,
-        "section_x": JACK_CTR_X,
-        "section_y": -10.0,
+        "longitudinal_slice_x": JACK_CTR_X,
+        "transverse_slice_y": round(-RGB_LED_XY[1], 3),
     }
     SPEC_JSON.write_text(json.dumps(spec_data, indent=2), encoding="utf-8")
     print(f"Saved Gate 4 spec JSON: {SPEC_JSON}")
@@ -1492,7 +1517,7 @@ def render_drc42_svgs_and_pngs():
     lled = lxy(*RGB_LED_XY)
     s1.append(f'<circle cx="{lled[0]:.1f}" cy="{lled[1]:.1f}" r="3.4" fill="#38bdf8" stroke="#f8fafc" stroke-width="1"/>')
     lt = lxy(+11.0, +33.0)
-    s1.append(f'<text x="{lt[0]:.1f}" y="{lt[1]+3:.1f}" text-anchor="middle" font-size="8.0" font-weight="800" fill="#cbd5e1">4-MIC {REV}</text>')
+    s1.append(f'<text x="{lt[0]:.1f}" y="{lt[1]+3:.1f}" text-anchor="middle" font-size="7.5" font-weight="800" fill="#cbd5e1">4-MIC {LID_REV}</text>')
     for ul, ux in (("USB", USB_L_X), ("COM", USB_R_X)):
         up = lxy(ux, -33.0)
         s1.append(f'<text x="{up[0]:.1f}" y="{up[1]+3:.1f}" text-anchor="middle" font-size="8.0" font-weight="800" fill="#cbd5e1">{ul}</text>')
