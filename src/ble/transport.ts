@@ -30,6 +30,7 @@ export interface BleTransport {
   connect(id: string, onDisconnect: () => void, timeoutMs: number): Promise<void>;
   disconnect(id: string): Promise<void>;
   subscribe(id: string, service: string, char: string, cb: (dv: DataView) => void): Promise<void>;
+  read?(id: string, service: string, char: string): Promise<DataView | null>;
   write(id: string, service: string, char: string, data: Uint8Array): Promise<void>;
   name(id: string): string;
   forgetAll(): Promise<void>;
@@ -108,6 +109,16 @@ class WebTransport implements BleTransport {
     const ch = await svc.getCharacteristic(char);
     ch.addEventListener('characteristicvaluechanged', () => { if (ch.value) cb(ch.value); });
     await ch.startNotifications();
+  }
+
+  async read(id: string, service: string, char: string): Promise<DataView | null> {
+    try {
+      const svc = await this.dev(id).gatt!.getPrimaryService(service);
+      const ch = await svc.getCharacteristic(char);
+      return await ch.readValue();
+    } catch {
+      return null;
+    }
   }
 
   async write(id: string, service: string, char: string, data: Uint8Array): Promise<void> {
@@ -189,6 +200,15 @@ class NativeTransport implements BleTransport {
       if (!/not found|service/i.test((e as Error)?.message ?? '')) throw e;
       await BleClient.discoverServices(id);
       await BleClient.startNotifications(id, service, char, cb);
+    }
+  }
+
+  async read(id: string, service: string, char: string): Promise<DataView | null> {
+    try {
+      await this.init();
+      return await BleClient.read(id, service, char);
+    } catch {
+      return null;
     }
   }
 

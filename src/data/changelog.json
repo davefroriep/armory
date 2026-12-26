@@ -1,5 +1,15 @@
 [
   {
+    "tag": "v0.257",
+    "date": "2026-12-25",
+    "title": "Polar H10 Forever Diagnostic Log, Battery % & Contact-Loss Trends",
+    "changes": [
+      "Armory Fit now parses Polar H10's BLE Sensor Contact flags, reads live battery % (0x180F/0x2A19) and firmware version on connect, and logs every strap contact loss, BLE disconnect, watchdog reconnect, and HR jump forever across all 5 modalities.",
+      "Added a live battery/contact indicator and collapsible Polar H10 Health & Forever Log trend card inside the ♥ HR sheet (7-day & 30-day clean %, contact vs. BLE drop breakdown, battery tracking, and recent sessions).",
+      "Automatically mirrors your Polar forever log into Documents/ArmoryFit Backup (polar-forever-log.jsonl + full backups) and DriveSync for long-term PC trend auditing."
+    ]
+  },
+  {
     "tag": "v0.256",
     "date": "2026-12-25",
     "title": "Live HR/Duration AirBike Z5 Target Estimator",

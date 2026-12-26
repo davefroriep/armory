@@ -1205,6 +1205,18 @@ a.metro { text-decoration: none; }
 .hr-sec-h { display: flex; justify-content: space-between; align-items: center; font-size: .66rem; font-weight: 800; letter-spacing: .12em; color: var(--mut); padding: 2px 2px 0; }
 .hr-stats div { background: var(--card2); }
 .hr-zones-card { background: var(--card2); border-radius: 16px; padding: 11px 13px; }
+.hr-diag-card { background: var(--card2); border-radius: 16px; padding: 10px 13px; margin: 0; border: 1px solid var(--bd); }
+.hr-diag-card > summary { list-style: none; display: flex; justify-content: space-between; align-items: center; gap: 8px; cursor: pointer; font-size: .72rem; font-weight: 800; letter-spacing: .08em; color: var(--mut); }
+.hr-diag-card > summary::-webkit-details-marker { display: none; }
+.hr-diag-card > summary b { color: var(--fg); letter-spacing: 0; font-size: .78rem; }
+.hr-diag-body { display: flex; flex-direction: column; gap: 8px; margin-top: 9px; padding-top: 9px; border-top: 1px solid var(--bd); }
+.hr-diag-verdict { font-size: .78rem; font-weight: 700; padding: 7px 10px; border-radius: 10px; background: rgba(34, 197, 94, .14); color: #86efac; }
+.hr-diag-verdict.warn { background: rgba(245, 158, 11, .16); color: #fde68a; }
+.hr-diag-verdict.alert { background: rgba(239, 68, 68, .18); color: #fca5a5; }
+.hr-diag-list { display: flex; flex-direction: column; gap: 5px; }
+.hr-diag-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: .74rem; color: var(--mut); }
+.hr-diag-row span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hr-diag-row b { color: var(--fg); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .hr-acts { display: flex; flex-direction: column; gap: 8px; padding-top: 2px; }
 
 /* ---------- Room chip & sheet ---------- */

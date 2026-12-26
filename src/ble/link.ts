@@ -56,6 +56,9 @@ export abstract class BleLink {
     return true;
   }
 
+  /** Optional lifecycle telemetry hook for subclasses (e.g. Polar H10 forever diagnostics). */
+  protected onLinkEvent(_ev: 'connected' | 'disconnected' | 'watchdog_reconnect', _detail?: string): void {}
+
   protected setState(s: LinkState): void {
     if (this.state === s) return;
     this.state = s;
@@ -64,6 +67,7 @@ export abstract class BleLink {
       this.lastError = '';
       this.connectedAt = Date.now();
       this.startWatchdog();
+      this.onLinkEvent('connected');
     } else {
       this.stopWatchdog();
     }
@@ -164,12 +168,14 @@ export abstract class BleLink {
 
   private onDrop(gen: number): void {
     if (gen !== this.gen || !this.wanted) return;
+    this.onLinkEvent('disconnected', 'gatt_drop');
     this.setState('lost');
     void this.connectLoop();
   };
 
   protected forceReconnect(reason: string): void {
     this.lastError = reason;
+    this.onLinkEvent('watchdog_reconnect', reason);
     const id = this.id;
     this.gen++;
     this.setState('lost');

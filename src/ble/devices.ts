@@ -1,18 +1,27 @@
 import { BleLink } from './link';
-import { parseBikeLine, parseFtmsTreadmill, parseHeartRate, parseRscMeasurement, LineBuffer } from './parsers';
+import { parseBikeLine, parseFtmsTreadmill, parseHeartRatePacket, parseRscMeasurement, LineBuffer } from './parsers';
+import { recordPolarBattery, recordPolarFirmware, recordPolarLinkEvent, recordPolarPacket } from './polarDiag';
 import { live, pushBike, pushHr, pushTreadmill } from './telemetry';
 import { transport } from './transport';
 import { getSettings } from '../store/settings';
 
 const HR_SERVICE = '0000180d-0000-1000-8000-00805f9b34fb';
 const HR_CHAR = '00002a37-0000-1000-8000-00805f9b34fb';
+const BATT_SERVICE = '0000180f-0000-1000-8000-00805f9b34fb';
+const BATT_CHAR = '00002a19-0000-1000-8000-00805f9b34fb';
+const DEVINFO_SERVICE = '0000180a-0000-1000-8000-00805f9b34fb';
+const FW_REV_CHAR = '00002a26-0000-1000-8000-00805f9b34fb';
 const HR_SILENCE_MS = 10_000;
 
 class PolarLink extends BleLink {
   protected silenceLabel = 'Polar H10';
 
   constructor() {
-    super('armory.ble.polar', { services: [HR_SERVICE], matches: (n) => /polar/i.test(n) });
+    super('armory.ble.polar', {
+      services: [HR_SERVICE],
+      optionalServices: [BATT_SERVICE, DEVINFO_SERVICE],
+      matches: (n) => /polar/i.test(n),
+    });
   }
 
   /** Polar H10 streams 1 Hz HR continuously; 10 s of silence means a dead/zombie GATT link. */
@@ -20,8 +29,42 @@ class PolarLink extends BleLink {
     return Date.now() - Math.max(this.connectedAt, live.hrAt) < HR_SILENCE_MS;
   }
 
+  protected override onLinkEvent(ev: 'connected' | 'disconnected' | 'watchdog_reconnect'): void {
+    recordPolarLinkEvent(ev);
+  }
+
+  /** Reads standard BLE Battery Service (0x180F/0x2A19) if currently connected. */
+  async readBatteryNow(): Promise<number | null> {
+    if (!this.id || !this.connected || !transport.read) return null;
+    try {
+      const dv = await transport.read(this.id, BATT_SERVICE, BATT_CHAR);
+      if (dv && dv.byteLength >= 1) {
+        const pct = dv.getUint8(0);
+        recordPolarBattery(pct);
+        return pct;
+      }
+    } catch { /* optional service */ }
+    return null;
+  }
+
   protected async subscribe(id: string): Promise<void> {
-    await transport.subscribe(id, HR_SERVICE, HR_CHAR, (dv) => pushHr(parseHeartRate(dv)));
+    await transport.subscribe(id, HR_SERVICE, HR_CHAR, (dv) => {
+      const pkt = parseHeartRatePacket(dv);
+      recordPolarPacket(pkt);
+      pushHr(pkt.hr);
+    });
+    // Non-blocking battery & firmware probe for the Polar H10 forever diagnostic log.
+    if (transport.read) {
+      void transport.read(id, BATT_SERVICE, BATT_CHAR).then((dv) => {
+        if (dv && dv.byteLength >= 1) recordPolarBattery(dv.getUint8(0));
+      }).catch(() => {});
+      void transport.read(id, DEVINFO_SERVICE, FW_REV_CHAR).then((dv) => {
+        if (dv && dv.byteLength > 0) {
+          const fw = new TextDecoder().decode(new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength)).replace(/\0/g, '').trim();
+          if (fw) recordPolarFirmware(fw);
+        }
+      }).catch(() => {});
+    }
   }
 }
 

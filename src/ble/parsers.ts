@@ -1,9 +1,38 @@
 /** Pure parsers for the BLE payloads (unit-tested). */
 
+/** Parsed standard BLE Heart Rate Measurement (0x2A37) packet including Sensor Contact bits. */
+export interface HeartRatePacket {
+  hr: number;
+  /** True when the strap supports skin-contact detection (flags bit 2 = 0x04). */
+  contactSupported: boolean;
+  /** True when skin contact is detected (flags bit 1 = 0x02); always true if unsupported. */
+  contactDetected: boolean;
+  /** Number of 16-bit R-R interval samples attached in this notification (flags bit 4 = 0x10). */
+  rrCount: number;
+}
+
+/** Parses full 0x2A37 Heart Rate Measurement payload (BPM, contact flags, and R-R interval count). */
+export function parseHeartRatePacket(dv: DataView): HeartRatePacket {
+  if (dv.byteLength < 2) {
+    return { hr: 0, contactSupported: false, contactDetected: false, rrCount: 0 };
+  }
+  const flags = dv.getUint8(0);
+  const is16Bit = (flags & 0x01) !== 0;
+  const hr = is16Bit && dv.byteLength >= 3 ? dv.getUint16(1, true) : dv.getUint8(1);
+  const contactSupported = (flags & 0x04) !== 0;
+  const contactDetected = contactSupported ? (flags & 0x02) !== 0 : hr > 0;
+  let off = is16Bit ? 3 : 2;
+  if (flags & 0x08) off += 2; // Energy Expended uint16
+  let rrCount = 0;
+  if ((flags & 0x10) && dv.byteLength > off) {
+    rrCount = Math.floor((dv.byteLength - off) / 2);
+  }
+  return { hr, contactSupported, contactDetected, rrCount };
+}
+
 /** Standard Heart Rate Measurement (0x2A37): flags bit0 selects uint16 vs uint8 BPM. */
 export function parseHeartRate(dv: DataView): number {
-  const flags = dv.getUint8(0);
-  return flags & 0x01 ? dv.getUint16(1, true) : dv.getUint8(1);
+  return parseHeartRatePacket(dv).hr;
 }
 
 /** Splits a notification stream into newline-terminated lines (NUS frames are `{...}\n`). */

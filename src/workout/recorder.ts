@@ -1,4 +1,5 @@
 import { HR_MATCH_MS, acsmTreadmillKcalPerMin, bikeFrame, bikeFresh, hrAtTime, hrBeat, live } from '../ble/telemetry';
+import { beginPolarSession, finishPolarSession } from '../ble/polarDiag';
 import { gpsFix } from './gps';
 import { pandolfKcalPerMin } from '../domain/ruckHud';
 import type { NativeBikeBucket, NativeTelemetryBatch } from '../native/service';
@@ -93,6 +94,7 @@ export class Recorder {
         this.sampleTimes[i] = this.meta.startEpochMs + i * 1000;
       }
       this.recomputeFromSamples();
+      if (this.persist) beginPolarSession(this.meta);
       return;
     }
     this.meta = {
@@ -102,7 +104,10 @@ export class Recorder {
       upload: 'none', patched: false,
       activityId: null, lastError: null,
     };
-    if (this.persist) void putMeta(this.meta);
+    if (this.persist) {
+      beginPolarSession(this.meta);
+      void putMeta(this.meta);
+    }
   }
 
   get kj(): number { return this.kjAcc; }
@@ -480,7 +485,10 @@ export class Recorder {
     } else if (this.meta.equipment === 'treadmill' && this.lastDist > 0) {
       this.meta.distanceM = Math.round(this.lastDist * 10) / 10;
     }
-    if (this.persist) void putMeta(this.meta);
+    if (this.persist) {
+      void putMeta(this.meta);
+      finishPolarSession(this.meta, this.samples);
+    }
     return this.meta;
   }
 }

@@ -2,6 +2,7 @@ import type { LiftBackup } from '../lifts/store';
 import type { LiftSettings } from '../lifts/settings';
 import type { ExRow, LiftSession, Routine, VideoMeta } from '../lifts/types';
 import type { Sample, WorkoutMeta } from '../types';
+import type { PolarForeverEntry } from '../ble/polarDiag';
 import type { Settings } from './settings';
 
 export interface FullBackup {
@@ -18,6 +19,7 @@ export interface FullBackup {
   workoutSamples: Record<string, Sample[]>;
   liftSettings: LiftSettings;
   appSettings: Omit<Settings, 'apiKey'> & { apiKey?: string };
+  polarLog?: PolarForeverEntry[];
 }
 
 /** Pure builder so v2/v3 backup snapshots can be assembled and tested without IndexedDB or DOM. */
@@ -29,6 +31,7 @@ export function assembleFullBackup(args: {
   workoutSamples: Record<string, Sample[]>;
   liftSettings: LiftSettings;
   appSettings: Settings;
+  polarLog?: PolarForeverEntry[];
   includeSecrets?: boolean;
 }): FullBackup {
   const { apiKey, ...restAppSettings } = args.appSettings;
@@ -47,6 +50,7 @@ export function assembleFullBackup(args: {
     workoutSamples: args.workoutSamples,
     liftSettings: args.liftSettings,
     appSettings,
+    ...(args.polarLog?.length ? { polarLog: args.polarLog } : {}),
   };
 }
 

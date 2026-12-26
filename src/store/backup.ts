@@ -1,3 +1,4 @@
+import { getPolarForeverLog, mergePolarForeverLog, serializePolarForeverJsonl } from '../ble/polarDiag';
 import { Emitter } from '../emitter';
 import { defaultQueueState } from '../domain/plan';
 import { build20261221Disney10kMigration, calendar, localDate } from '../intervals/calendar';
@@ -70,6 +71,7 @@ export async function buildFullBackup(opts: { includeSamples?: boolean; includeS
     liftBackup: lifts.exportAll(),
     workoutsMeta: metas,
     workoutSamples,
+    polarLog: getPolarForeverLog(),
     liftSettings: liftSettings(),
     appSettings: getSettings(),
     includeSecrets,
@@ -95,9 +97,11 @@ export async function runBackupNow(): Promise<BackupStatus> {
       routines: data.routines.length,
     };
     if (isNative()) {
+      const polarJsonl = serializePolarForeverJsonl(data.polarLog ?? []);
       const [latestRes, dailyRes] = await Promise.all([
         writeNativeBackupFile('armory-fit-latest.json', latestJson),
         writeNativeBackupFile(`armory-fit-${today}.json`, dailyJson),
+        ...(polarJsonl ? [writeNativeBackupFile('polar-forever-log.jsonl', polarJsonl)] : []),
       ]);
       if (!latestRes.saved && !dailyRes.saved) {
         st.error = latestRes.error || dailyRes.error || 'Could not write to Documents/ArmoryFit Backup';
@@ -175,6 +179,9 @@ export async function restoreFromJson(raw: string): Promise<RestoreResult> {
         if (m.equipment !== 'strength') cardioCount++;
       }),
     );
+  }
+  if (Array.isArray(b.polarLog) && b.polarLog.length) {
+    mergePolarForeverLog(b.polarLog);
   }
   if (b.liftSettings && typeof b.liftSettings === 'object') {
     updateLiftSettings(b.liftSettings);

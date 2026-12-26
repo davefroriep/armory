@@ -1,11 +1,12 @@
 import { hrLink } from '../ble/devices';
+import { analyzePolarTrends, livePolar, polarDiagChanged } from '../ble/polarDiag';
 import { chipTap } from '../ble/sources';
 import { currentStrapBeats, hrBeat, hrFresh, linkStatus, live, recentHrPoints } from '../ble/telemetry';
 import { bodyProfile, kcalFromSamples } from '../domain/energy';
 import { recoveryLimitBpm } from '../domain/gate';
 import { active } from '../lifts/active';
 import { getSettings } from '../store/settings';
-import { mmss } from './dom';
+import { esc, mmss } from './dom';
 import { ZONE_COLOR, ZONE_NAME, hrDropStats, hrZone } from './hr';
 import { openSheet } from './lifts/kit';
 
@@ -72,6 +73,7 @@ export function openHrSheet(): void {
   let dead = false;
   let offBeat = () => {};
   let offLink = () => {};
+  let offDiag = () => {};
   let timer: ReturnType<typeof setInterval> | null = null;
 
   const sh = openSheet('<div id="hrBody"></div>', {
@@ -79,6 +81,7 @@ export function openHrSheet(): void {
       dead = true;
       offBeat();
       offLink();
+      offDiag();
       if (timer) clearInterval(timer);
       activeHrSheet = null;
     },
@@ -112,6 +115,11 @@ export function openHrSheet(): void {
       <div class="zones">${[1, 2, 3, 4, 5].map((zn) => `<div class="zrow"><span>Z${zn}</span><i><u id="hrZbar${zn}" style="width:0%;background:${ZONE_COLOR[zn]}"></u></i><b id="hrZsec${zn}">0:00</b></div>`).join('')}</div>
     </div>
 
+    <details class="card hr-diag-card" id="hrDiagCard">
+      <summary><span id="hrDiagTitle">POLAR H10 HEALTH</span><b id="hrDiagSum"></b></summary>
+      <div id="hrDiagBody" class="hr-diag-body"></div>
+    </details>
+
     <div class="hr-acts" id="hrActs">
       <button class="btn primary big" type="button" data-hr-conn id="hrConnBtn" hidden></button>
       <button class="btn big" type="button" data-hr-close>Close</button>
@@ -129,12 +137,16 @@ export function openHrSheet(): void {
     const zLabel = z ? `Z${z.z} · ${ZONE_NAME[z.z]} · ${Math.round(z.pct * 100)}%` : 'No live signal';
 
     const hrStale = hrLink.connected && !hrFresh(now);
+    const battSuffix = livePolar.batteryPct != null ? ` · ${livePolar.batteryPct}%` : '';
+    const contactSuffix = hrLink.connected && livePolar.contactSupported && !livePolar.contactDetected
+      ? ' · NO CONTACT'
+      : '';
     const statusTxt = hrLink.state === 'unsupported'
       ? 'Bluetooth unavailable'
       : hrStale
-        ? `${hrLink.deviceName || 'Polar H10'} · signal stalled (reconnecting…)`
+        ? `${hrLink.deviceName || 'Polar H10'}${battSuffix} · ${contactSuffix ? 'no skin contact' : 'signal stalled'}`
         : hrLink.connected
-          ? `${hrLink.deviceName || 'Polar H10'} · connected`
+          ? `${hrLink.deviceName || 'Polar H10'}${battSuffix}${contactSuffix || ' · connected'}`
           : hrLink.state === 'connecting' || hrLink.state === 'lost'
             ? `${hrLink.deviceName || 'Polar H10'} · reconnecting…`
             : hrLink.hasDevice
@@ -196,6 +208,27 @@ export function openHrSheet(): void {
       q(`hrZsec${zn}`).textContent = mmss(secs[zn]);
     }
 
+    const tr = analyzePolarTrends();
+    const battTag = tr.latestBatteryPct != null ? `${tr.latestBatteryPct}% batt` : 'batt --';
+    const scope30 = tr.w30.sessions > 0 ? tr.w30 : tr.all;
+    q('hrDiagSum').textContent = tr.totalSessions > 0
+      ? `${scope30.avgValidHrPct.toFixed(1)}% · ${battTag}`
+      : battTag;
+    const recentRows = tr.recent.slice(0, 6).map((e) => {
+      const drops = e.midDropoutCount > 0 ? `${e.midDropoutCount}× (${e.midDropoutSec}s)` : 'Clean';
+      const ble = e.bleDisconnects + e.watchdogReconnects;
+      const bTxt = e.batteryEndPct != null ? ` · ${e.batteryEndPct}%` : '';
+      return `<div class="hr-diag-row"><span>${esc(e.date.slice(5))} · ${esc(e.name)}</span><b>${esc(drops)}${ble ? ` · ${ble} BLE` : ''}${esc(bTxt)}</b></div>`;
+    }).join('');
+    q('hrDiagBody').innerHTML = `
+      <div class="hr-diag-verdict ${tr.verdictLevel}">${esc(tr.verdict)}${livePolar.firmware ? ` · FW ${esc(livePolar.firmware)}` : ''}</div>
+      <div class="stats three flat">
+        <div><small>7D CLEAN</small><b>${tr.w7.sessions ? `${tr.w7.cleanPct}%` : '--'}</b></div>
+        <div><small>30D CONTACT</small><b>${tr.w30.contactDrops}</b></div>
+        <div><small>30D BLE DROP</small><b>${tr.w30.bleDrops}</b></div>
+      </div>
+      ${recentRows ? `<div class="hr-diag-list">${recentRows}</div>` : '<p class="hint" style="margin:6px 0 0">Completed workouts log contact drops, BLE drops, and battery % here forever.</p>'}`;
+
     const showConnBtn = (!hrLink.connected || hrStale) && hrLink.state !== 'unsupported';
     const connBtn = q('hrConnBtn');
     connBtn.hidden = !showConnBtn;
@@ -216,6 +249,8 @@ export function openHrSheet(): void {
 
   offBeat = hrBeat.on(render);
   offLink = linkStatus.on(render);
+  offDiag = polarDiagChanged.on(render);
+  if (hrLink.connected) void hrLink.readBatteryNow();
   timer = setInterval(render, 1000);
   render();
 }
