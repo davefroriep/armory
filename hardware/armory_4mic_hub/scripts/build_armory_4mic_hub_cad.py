@@ -1086,8 +1086,76 @@ def _svg_silicone_wire(pts: list[tuple[float, float]], jacket_color: str, stroke
     )
 
 
+def _svg_silk_pill(
+    cx: float,
+    cy: float,
+    text: str,
+    fg: str = "#0f172a",
+    bg: str = "#ffffff",
+    border: str = "#1e3a8a",
+    font_size: float = 10.0,
+    pad_x: float = 5.0,
+    h: float = 14.5,
+    anchor: str = "middle",
+) -> str:
+    """Crisp PCB-silkscreen pill badge with clean border & high-contrast legibility."""
+    w = max(24.0, len(text) * (font_size * 0.59) + 2.0 * pad_x)
+    if anchor == "start":
+        x0, tx = cx, cx + w * 0.5
+    elif anchor == "end":
+        x0, tx = cx - w, cx - w * 0.5
+    else:
+        x0, tx = cx - w * 0.5, cx
+    y0 = cy - h * 0.5
+    return (
+        f'<rect x="{x0:.1f}" y="{y0:.1f}" width="{w:.1f}" height="{h:.1f}" rx="3.2" '
+        f'fill="{bg}" fill-opacity="0.96" stroke="{border}" stroke-width="1.05"/>'
+        f'<text x="{tx:.1f}" y="{cy + font_size*0.35:.1f}" text-anchor="middle" '
+        f'font-size="{font_size:.1f}" font-weight="800" fill="{fg}">{text}</text>'
+    )
+
+
+def _svg_halo_text(
+    x: float,
+    y: float,
+    text: str,
+    fg: str = "#0f172a",
+    halo: str = "#ffffff",
+    font_size: float = 10.0,
+    anchor: str = "start",
+    weight: str = "800",
+    halo_w: float = 3.2,
+    family: str = "Segoe UI,Arial,sans-serif",
+) -> str:
+    """Two-pass SVG 1.1 halo text (100% CairoSVG + browser safe; never relies on SVG2 paint-order)."""
+    common = (
+        f'x="{x:.1f}" y="{y:.1f}" text-anchor="{anchor}" font-family="{family}" '
+        f'font-size="{font_size:.1f}" font-weight="{weight}"'
+    )
+    return (
+        f'<text {common} fill="none" stroke="{halo}" stroke-width="{halo_w:.1f}" stroke-linejoin="round">{text}</text>'
+        f'<text {common} fill="{fg}" stroke="none">{text}</text>'
+    )
+
+
+def _svg_mini_resistor_swatch(x0: float, cy: float, val: str, body_w: float = 42.0, body_h: float = 13.0) -> str:
+    """Small realistic 5-band blue resistor swatch for the bench legend."""
+    bands = _band_colors_5(val)
+    band_xs = [x0 + 8.0 + body_w * f for f in (0.14, 0.30, 0.46, 0.62, 0.80)]
+    bw = 3.2
+    bx0 = x0 + 8.0
+    by0 = cy - 0.5 * body_h
+    parts = [
+        f'<rect x="{x0:.1f}" y="{cy - 1.2:.1f}" width="{body_w + 16.0:.1f}" height="2.4" rx="1" fill="url(#metal-lead)" stroke="#475569" stroke-width="0.35"/>',
+        f'<rect x="{bx0:.1f}" y="{by0:.1f}" width="{body_w:.1f}" height="{body_h:.1f}" rx="4" fill="url(#res-blue)" stroke="#1e3a8a" stroke-width="0.9"/>',
+    ]
+    for bxi, col in zip(band_xs, bands):
+        parts.append(f'<rect x="{bxi:.1f}" y="{by0 + 0.6:.1f}" width="{bw:.1f}" height="{body_h - 1.2:.1f}" fill="{col}"/>')
+    return "\n".join(parts)
+
+
 def render_drc42_svgs_and_pngs():
-    """Generate Rev v1.1 DRC 42 Populated Bench, 3.5x Macro & 2-Panel BRep Blueprint SVGs + PNGs."""
+    """Generate Rev v1.3 DRC 42 Silkscreen Populated Bench, 3.5x Macro & 2-Panel BRep Blueprint SVGs + PNGs."""
     import cairosvg
     from build123d import import_step
 
@@ -1102,205 +1170,350 @@ def render_drc42_svgs_and_pngs():
                 z0_segs.append(((p0.X, p0.Y), (p1.X, p1.Y)))
 
     # =========================================================================
-    # VIEW #1: Real-Metal Populated Base & Lid Bench Diagram (v1.1 Direct-Leg!)
+    # VIEW #1: Full Silkscreen Populated Base & Workbench Population Cheat Sheet
     # =========================================================================
-    W1, H1 = 1520, 960
-    sc = 6.8
-    bx_off, by_off = 440.0, 440.0
-    lx_off, ly_off = 1140.0, 440.0
+    W1, H1 = 1600, 980
+    sc = 8.6
+    bx_off, by_off = 495.0, 515.0
 
     def bxy(x, y): return (bx_off + x * sc, by_off - y * sc)
-    def lxy(x, y): return (lx_off + x * sc, ly_off - y * sc)
 
     s1 = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W1} {H1}" width="{W1}" height="{H1}" style="background:#f8fafc;font-family:Segoe UI,Arial,sans-serif;">',
         _svg_metal_defs(),
         '<rect width="100%" height="100%" fill="#f8fafc"/>',
-        f'<text x="36" y="38" font-size="22" font-weight="800" fill="#0f172a">Armory 4-Mic Room Array Hub (Rev {REV}) — Direct-Leg Populated Bench (View #1)</text>',
-        '<text x="36" y="62" font-size="13" fill="#475569">11 Direct-to-S3 Resistor Legs (0 Wires, ≥5.08 mm Clock Pitch, 0 Diagonal Crossings) · Only 7 Short Topside Silicone Hops Across Whole Hub</text>',
-        '<text x="440" y="96" text-anchor="middle" font-size="16" font-weight="700" fill="#0f172a">POPULATED BASE (Open Top Cavity, +Y UP)</text>',
-        f'<text x="1140" y="96" text-anchor="middle" font-size="16" font-weight="700" fill="#0f172a">TOP LID EXTERIOR (16.05 mm Cutouts + {REV} Deboss)</text>',
+        f'<text x="28" y="34" font-size="22" font-weight="800" fill="#0f172a">Armory 4-Mic Room Array Hub (Rev {REV}) — Silkscreen Populated Bench Map (View #1)</text>',
+        '<text x="28" y="57" font-size="13" fill="#475569">Full Topside PCB Silkscreen · Every RefDes, Value, Polarity, Stub Hole &amp; ESP32-S3 Pin Number Labeled for Direct Bench Population</text>',
+        '<text x="495" y="106" text-anchor="middle" font-size="15.5" font-weight="800" fill="#0f172a">POPULATED BASE — TOPSIDE SILKSCREEN VIEW (+Y UP · ANTENNA &amp; CAP BAY AT TOP)</text>',
     ]
 
+    # External Joist Mounting Ears
     for sgn, xw in ((-1, X_MIN), (+1, X_MAX)):
         ex0 = xw - EAR_OUT if sgn < 0 else xw
         p0 = bxy(ex0, +0.5 * EAR_Y_SPAN)
-        s1.append(f'<rect x="{p0[0]:.1f}" y="{p0[1]:.1f}" width="{EAR_OUT*sc:.1f}" height="{EAR_Y_SPAN*sc:.1f}" rx="18" fill="#cbd5e1" stroke="#475569" stroke-width="1.8"/>')
+        s1.append(f'<rect x="{p0[0]:.1f}" y="{p0[1]:.1f}" width="{EAR_OUT*sc:.1f}" height="{EAR_Y_SPAN*sc:.1f}" rx="20" fill="#cbd5e1" stroke="#475569" stroke-width="1.8"/>')
         hc = bxy(xw + sgn * EAR_HOLE_X_OFF, 0.0)
-        s1.append(f'<circle cx="{hc[0]:.1f}" cy="{hc[1]:.1f}" r="{0.5*EAR_SCREW_D*sc:.1f}" fill="#f8fafc" stroke="#334155" stroke-width="1.5"/>')
+        s1.append(f'<circle cx="{hc[0]:.1f}" cy="{hc[1]:.1f}" r="{0.5*EAR_SCREW_D*sc:.1f}" fill="#f8fafc" stroke="#334155" stroke-width="1.6"/>')
+        s1.append(_svg_halo_text(hc[0], hc[1] + 35, "#8 screw", "#475569", "#cbd5e1", 9.5, "middle", "700", 2.0))
 
+    # Main Base Body & Cavity
     bp0 = bxy(X_MIN, Y_MAX)
-    s1.append(f'<rect x="{bp0[0]:.1f}" y="{bp0[1]:.1f}" width="{(X_MAX-X_MIN)*sc:.1f}" height="{(Y_MAX-Y_MIN)*sc:.1f}" rx="{CORNER_R*sc:.1f}" fill="#cbd5e1" stroke="#1e293b" stroke-width="2.2"/>')
+    s1.append(f'<rect x="{bp0[0]:.1f}" y="{bp0[1]:.1f}" width="{(X_MAX-X_MIN)*sc:.1f}" height="{(Y_MAX-Y_MIN)*sc:.1f}" rx="{CORNER_R*sc:.1f}" fill="#cbd5e1" stroke="#1e293b" stroke-width="2.4"/>')
     ip0 = bxy(X_IN_MIN, Y_IN_MAX)
     s1.append(f'<rect x="{ip0[0]:.1f}" y="{ip0[1]:.1f}" width="{(X_IN_MAX-X_IN_MIN)*sc:.1f}" height="{(Y_IN_MAX-Y_IN_MIN)*sc:.1f}" fill="#e2e8f0" stroke="#64748b" stroke-width="1.2"/>')
 
-    # 4x Honbay RJ45 Jacks
+    # Subtle GND Z=0 spine ghost line (X_GND_RIGHT = -0.20) so Dave sees the hidden straight GND bus underneath!
+    g_top = bxy(X_GND_RIGHT, +35.0)
+    g_bot = bxy(X_GND_RIGHT, -34.0)
+    s1.append(f'<line x1="{g_top[0]:.1f}" y1="{g_top[1]:.1f}" x2="{g_bot[0]:.1f}" y2="{g_bot[1]:.1f}" stroke="#64748b" stroke-width="1.3" stroke-dasharray="4 4" opacity="0.55"/>')
+
+    # 4x Honbay RJ45 Jacks with orientation & L/R silkscreen
     for j in JACK_SPECS:
         jx0, jy1 = bxy(JACK_POCKET_X0 + 0.2, j["y"] + 0.5 * JACK_BODY_Y)
-        s1.append(f'<rect x="{jx0:.1f}" y="{jy1:.1f}" width="{JACK_BODY_X*sc:.1f}" height="{JACK_BODY_Y*sc:.1f}" rx="2" fill="#1e293b" stroke="#020617" stroke-width="1.5"/>')
+        s1.append(f'<rect x="{jx0:.1f}" y="{jy1:.1f}" width="{JACK_BODY_X*sc:.1f}" height="{JACK_BODY_Y*sc:.1f}" rx="3" fill="#1e293b" stroke="#020617" stroke-width="1.6"/>')
         mx0, my1 = bxy(JACK_POCKET_X0 + 2.2, j["y"] + 5.8)
         s1.append(f'<rect x="{mx0:.1f}" y="{my1:.1f}" width="{11.6*sc:.1f}" height="{11.6*sc:.1f}" fill="#0f172a" stroke="#475569" stroke-width="1"/>')
         lx0, ly1 = bxy(JACK_POCKET_X0 + 13.4, j["y"] + 3.0)
         s1.append(f'<rect x="{lx0:.1f}" y="{ly1:.1f}" width="{2.2*sc:.1f}" height="{6.0*sc:.1f}" fill="#334155"/>')
         for k in range(8):
-            gp0 = bxy(JACK_POCKET_X0 + 2.6, j["y"] - 4.4 + k * 1.25)
-            s1.append(f'<line x1="{gp0[0]:.1f}" y1="{gp0[1]:.1f}" x2="{gp0[0]+22:.1f}" y2="{gp0[1]:.1f}" stroke="#f59e0b" stroke-width="1.4"/>')
-        lc = bxy(JACK_CTR_X + 1.5, j["y"])
-        s1.append(f'<text x="{lc[0]:.1f}" y="{lc[1]-3:.1f}" text-anchor="middle" font-size="13" font-weight="800" fill="#f8fafc">{j["id"]}</text>')
-        s1.append(f'<text x="{lc[0]:.1f}" y="{lc[1]+12:.1f}" text-anchor="middle" font-size="11" fill="#94a3b8">{j["station"]}</text>')
+            gp0 = bxy(JACK_POCKET_X0 + 2.5, j["y"] - 4.4 + k * 1.25)
+            s1.append(f'<line x1="{gp0[0]:.1f}" y1="{gp0[1]:.1f}" x2="{gp0[0]+22:.1f}" y2="{gp0[1]:.1f}" stroke="#f59e0b" stroke-width="1.4" opacity="0.85"/>')
+        lc = bxy(JACK_CTR_X + 1.4, j["y"])
+        lr_col = "#38bdf8" if j["lr_mode"] == "GND" else "#c084fc"
+        s1.append(f'<text x="{lc[0]:.1f}" y="{lc[1]-14:.1f}" text-anchor="middle" font-size="16" font-weight="800" fill="#f8fafc">{j["id"]} · {j["station"]}</text>')
+        s1.append(f'<text x="{lc[0]:.1f}" y="{lc[1]+4:.1f}" text-anchor="middle" font-size="11" font-weight="700" fill="{lr_col}">{j["i2s"]} (L/R={j["lr_mode"]})</text>')
+        s1.append(f'<text x="{lc[0]:.1f}" y="{lc[1]+21:.1f}" text-anchor="middle" font-size="9.5" font-weight="600" fill="#94a3b8">◄ open · latch ►</text>')
 
-    gk = bxy(X_MIN - 2.0, +24.20)
-    s1.append(f'<text x="{gk[0]-12:.1f}" y="{gk[1]-58:.1f}" text-anchor="end" font-size="12" font-weight="700" fill="#dc2626">NO GLUE on -X</text>')
-    s1.append(f'<text x="{gk[0]-12:.1f}" y="{gk[1]-42:.1f}" text-anchor="end" font-size="12" fill="#dc2626">open contact face</text>')
+    # NO GLUE warning cleanly in left margin above ear
+    s1.append('<rect x="20" y="218" width="118" height="46" rx="5" fill="#fef2f2" stroke="#dc2626" stroke-width="1.3"/>')
+    s1.append('<text x="79" y="238" text-anchor="middle" font-size="11.5" font-weight="800" fill="#dc2626">NO GLUE on -X</text>')
+    s1.append('<text x="79" y="254" text-anchor="middle" font-size="10.5" font-weight="600" fill="#991b1b">open contact faces</text>')
+    s1.append('<line x1="138" y1="241" x2="178" y2="270" stroke="#dc2626" stroke-width="1.4" stroke-dasharray="3 2"/>')
 
-    # Cap Bay: C1 (47 uF) + C2 (0.1 uF 104)
+    # Cap Bay: C1 (47 uF) + C2 (0.1 uF 104) with unmistakable silkscreen polarity
     c1p, c1n = bxy(*C1_POS), bxy(*C1_NEG)
     c1_cx = 0.5 * (c1p[0] + c1n[0])
-    s1.append(f'<circle cx="{c1_cx:.1f}" cy="{c1p[1]:.1f}" r="{3.6*sc:.1f}" fill="url(#cap-can)" stroke="#475569" stroke-width="1.4"/>')
-    s1.append(f'<path d="M {c1_cx+9:.1f} {c1p[1]-20:.1f} A {3.6*sc:.1f} {3.6*sc:.1f} 0 0 1 {c1_cx+9:.1f} {c1p[1]+20:.1f}" fill="none" stroke="#cbd5e1" stroke-width="5.5"/>')
-    s1.append(f'<text x="{c1_cx-1:.1f}" y="{c1p[1]-7:.1f}" text-anchor="middle" font-size="10.5" font-weight="700" fill="#f8fafc">47µF</text>')
-    s1.append(_svg_solder_joint(*c1p, 3.0))
-    s1.append(_svg_solder_joint(*c1n, 3.0))
-    s1.append(f'<text x="{c1_cx - 3.6*sc - 14:.1f}" y="{c1p[1]+4:.1f}" font-size="13" font-weight="800" fill="#16a34a">+</text>')
-    s1.append(f'<text x="{c1_cx + 3.6*sc + 6:.1f}" y="{c1p[1]+4:.1f}" font-size="13" font-weight="800" fill="#dc2626">−</text>')
+    c1_r = 3.5 * sc
+    s1.append(f'<circle cx="{c1_cx:.1f}" cy="{c1p[1]:.1f}" r="{c1_r:.1f}" fill="url(#cap-can)" stroke="#475569" stroke-width="1.6"/>')
+    s1.append(f'<path d="M {c1_cx+11:.1f} {c1p[1]-25:.1f} A {c1_r:.1f} {c1_r:.1f} 0 0 1 {c1_cx+11:.1f} {c1p[1]+25:.1f}" fill="none" stroke="#e2e8f0" stroke-width="6.5"/>')
+    s1.append(f'<text x="{c1_cx-4:.1f}" y="{c1p[1]-3:.1f}" text-anchor="middle" font-size="11.5" font-weight="800" fill="#f8fafc">C1</text>')
+    s1.append(f'<text x="{c1_cx-4:.1f}" y="{c1p[1]+10:.1f}" text-anchor="middle" font-size="10.5" font-weight="700" fill="#cbd5e1">47µF</text>')
+    s1.append(_svg_solder_joint(*c1p, 3.6))
+    s1.append(_svg_solder_joint(*c1n, 3.6))
+    s1.append(_svg_silk_pill(c1_cx - c1_r - 8, c1p[1], "+ 3.3V", "#15803d", "#dcfce7", "#16a34a", 10.5, 6.0, 17.0, "end"))
+    s1.append(_svg_silk_pill(c1_cx + c1_r + 8, c1p[1], "− GND (stripe)", "#b91c1c", "#fee2e2", "#dc2626", 10.5, 6.0, 17.0, "start"))
 
     c2p, c2n = bxy(*C2_POS), bxy(*C2_NEG)
     c2_cx = 0.5 * (c2p[0] + c2n[0])
-    s1.append(f'<rect x="{c2p[0]:.1f}" y="{c2p[1]-1.3:.1f}" width="{c2n[0]-c2p[0]:.1f}" height="2.6" fill="url(#metal-lead)" data-metal-lead="1"/>')
-    s1.append(f'<ellipse cx="{c2_cx:.1f}" cy="{c2p[1]:.1f}" rx="{2.6*sc:.1f}" ry="{1.35*sc:.1f}" fill="url(#cer-yellow)" stroke="#854d0e" stroke-width="1"/>')
-    s1.append(f'<text x="{c2_cx:.1f}" y="{c2p[1]+4:.1f}" text-anchor="middle" font-size="11" font-weight="800" fill="#422006">104</text>')
-    s1.append(_svg_solder_joint(*c2p, 2.8))
-    s1.append(_svg_solder_joint(*c2n, 2.8))
+    s1.append(f'<rect x="{c2p[0]:.1f}" y="{c2p[1]-1.5:.1f}" width="{c2n[0]-c2p[0]:.1f}" height="3.0" fill="url(#metal-lead)" data-metal-lead="1"/>')
+    s1.append(f'<ellipse cx="{c2_cx:.1f}" cy="{c2p[1]:.1f}" rx="{2.5*sc:.1f}" ry="{1.25*sc:.1f}" fill="url(#cer-yellow)" stroke="#854d0e" stroke-width="1.2"/>')
+    s1.append(f'<text x="{c2_cx:.1f}" y="{c2p[1]+3.8:.1f}" text-anchor="middle" font-size="11" font-weight="800" fill="#422006">104</text>')
+    s1.append(_svg_solder_joint(*c2p, 3.2))
+    s1.append(_svg_solder_joint(*c2n, 3.2))
+    s1.append(_svg_silk_pill(c2_cx + 2.5 * sc + 12, c2p[1], "C2 · 0.1µF (104)", "#854d0e", "#fef9c3", "#ca8a04", 10.0, 5.5, 16.0, "start"))
 
-    # ESP32-S3-DevKitC-1 (draw board BEFORE direct resistor legs so legs visibly land on S3 pins!)
+    # ESP32-S3-DevKitC-1 PCB + Full Left-Header Silkscreen
     sp0 = bxy(S3_PCB_X0, S3_PCB_Y1)
-    s1.append(f'<rect x="{sp0[0]:.1f}" y="{sp0[1]:.1f}" width="{28.0*sc:.1f}" height="{56.87*sc:.1f}" rx="3" fill="#0f172a" stroke="#334155" stroke-width="1.6"/>')
+    s1.append(f'<rect x="{sp0[0]:.1f}" y="{sp0[1]:.1f}" width="{28.0*sc:.1f}" height="{56.87*sc:.1f}" rx="3" fill="#0f172a" stroke="#334155" stroke-width="1.8"/>')
     ap0 = bxy(S3_CTR_X - 8.8, S3_ANT_Y1)
     s1.append(f'<rect x="{ap0[0]:.1f}" y="{ap0[1]:.1f}" width="{17.6*sc:.1f}" height="{6.14*sc:.1f}" fill="#1e293b" stroke="#475569" stroke-width="1.2"/>')
+    s1.append(f'<text x="{bxy(S3_CTR_X, S3_PCB_Y1 + 3.1)[0]:.1f}" y="{bxy(S3_CTR_X, S3_PCB_Y1 + 3.1)[1]+4:.1f}" text-anchor="middle" font-size="10" font-weight="700" fill="#94a3b8">PCB ANTENNA</text>')
+
+    # WROOM-1 metal shield (kept at true physical footprint; slightly muted on left edge so J1 silkscreen pops)
     sh0 = bxy(S3_CTR_X - 8.32, S3_PCB_Y1 - 0.8)
     s1.append(f'<rect x="{sh0[0]:.1f}" y="{sh0[1]:.1f}" width="{16.64*sc:.1f}" height="{19.26*sc:.1f}" rx="2" fill="url(#shield-steel)" stroke="#475569" stroke-width="1.2"/>')
-    shc = bxy(S3_CTR_X, S3_PCB_Y1 - 10.2)
-    s1.append(f'<text x="{shc[0]:.1f}" y="{shc[1]-4:.1f}" text-anchor="middle" font-size="12" font-weight="800" fill="#0f172a">ESP32-S3</text>')
-    s1.append(f'<text x="{shc[0]:.1f}" y="{shc[1]+12:.1f}" text-anchor="middle" font-size="11" font-weight="700" fill="#1e293b">N16R8</text>')
+    shc = bxy(S3_CTR_X + 1.4, S3_PCB_Y1 - 10.2)
+    s1.append(f'<text x="{shc[0]:.1f}" y="{shc[1]-4:.1f}" text-anchor="middle" font-size="13.5" font-weight="800" fill="#0f172a">ESP32-S3</text>')
+    s1.append(f'<text x="{shc[0]:.1f}" y="{shc[1]+13:.1f}" text-anchor="middle" font-size="11.5" font-weight="700" fill="#1e293b">WROOM-1 N16R8</text>')
+
     for b_lbl, by_off_mm in (("RST", -23.5), ("BOOT", -29.0)):
-        bc = bxy(S3_CTR_X + 3.8, S3_PCB_Y1 + by_off_mm)
+        bc = bxy(S3_CTR_X + 4.8, S3_PCB_Y1 + by_off_mm)
         s1.append(f'<rect x="{bc[0]-11:.1f}" y="{bc[1]-9:.1f}" width="22" height="18" rx="2" fill="#94a3b8" stroke="#334155" stroke-width="1"/>')
         s1.append(f'<circle cx="{bc[0]:.1f}" cy="{bc[1]:.1f}" r="5.5" fill="#1e293b"/>')
-        s1.append(f'<text x="{bc[0]+15:.1f}" y="{bc[1]+4:.1f}" font-size="10" font-weight="700" fill="#cbd5e1">{b_lbl}</text>')
+        s1.append(f'<text x="{bc[0]+15:.1f}" y="{bc[1]+4:.1f}" font-size="10.5" font-weight="700" fill="#cbd5e1">{b_lbl}</text>')
     rlc = bxy(*RGB_LED_XY)
-    s1.append(f'<rect x="{rlc[0]-11:.1f}" y="{rlc[1]-11:.1f}" width="22" height="22" rx="2" fill="#f8fafc" stroke="#64748b" stroke-width="1.2"/>')
-    s1.append(f'<circle cx="{rlc[0]:.1f}" cy="{rlc[1]:.1f}" r="6" fill="#38bdf8" stroke="#0284c7" stroke-width="1"/>')
+    s1.append(f'<rect x="{rlc[0]-10:.1f}" y="{rlc[1]-10:.1f}" width="20" height="20" rx="2" fill="#f8fafc" stroke="#64748b" stroke-width="1.2"/>')
+    s1.append(f'<circle cx="{rlc[0]:.1f}" cy="{rlc[1]:.1f}" r="5.5" fill="#38bdf8" stroke="#0284c7" stroke-width="1"/>')
+    s1.append(f'<text x="{rlc[0]+14:.1f}" y="{rlc[1]+4:.1f}" font-size="9.5" font-weight="700" fill="#7dd3fc">RGB</text>')
     for ulbl, ux in (("USB", USB_L_X), ("COM", USB_R_X)):
         uc0 = bxy(ux - 4.45, S3_PCB_Y0 + 7.2)
         s1.append(f'<rect x="{uc0[0]:.1f}" y="{uc0[1]:.1f}" width="{8.89*sc:.1f}" height="{8.2*sc:.1f}" rx="2" fill="url(#shield-steel)" stroke="#334155" stroke-width="1.3"/>')
         ucc = bxy(ux, S3_PCB_Y0 + 2.8)
-        s1.append(f'<text x="{ucc[0]:.1f}" y="{ucc[1]:.1f}" text-anchor="middle" font-size="12" font-weight="800" fill="#0f172a">{ulbl}</text>')
-    for idx in range(22):
-        py = S3_PIN1_Y - idx * 2.54
-        for px_h in (S3_J1_X, S3_J3_X):
-            pp = bxy(px_h, py)
-            s1.append(f'<circle cx="{pp[0]:.1f}" cy="{pp[1]:.1f}" r="3.2" fill="#d4af37" stroke="#78350f" stroke-width="0.6"/>')
+        s1.append(f'<text x="{ucc[0]:.1f}" y="{ucc[1]+1:.1f}" text-anchor="middle" font-size="13" font-weight="800" fill="#0f172a">{ulbl}</text>')
 
-    # Draw insulated Z=11.40 mm S3 rest wall strip (X = +7.20 .. +8.60)
+    # Build lookup of active S3 J1 pins for silkscreen highlighting
+    active_j1 = {
+        1:  ("P1 3V3",  "#fbbf24"),
+        4:  ("P4 G4",   "#f8fafc"),
+        5:  ("P5 G5",   "#38bdf8"),
+        6:  ("P6 G6",   "#f8fafc"),
+        8:  ("P8 G15",  "#f8fafc"),
+        10: ("P10 G17", "#f8fafc"),
+        12: ("P12 G8",  "#f8fafc"),
+        15: ("P15 G9",  "#f8fafc"),
+        16: ("P16 G10", "#38bdf8"),
+        17: ("P17 G11", "#f8fafc"),
+        19: ("P19 G13", "#f8fafc"),
+        22: ("P22 GND", "#e2e8f0"),
+    }
+    for idx in range(22):
+        pnum = idx + 1
+        py = S3_PIN1_Y - idx * 2.54
+        pp_l = bxy(S3_J1_X, py)
+        pp_r = bxy(S3_J3_X, py)
+        if pnum in active_j1:
+            lbl, col = active_j1[pnum]
+            s1.append(f'<circle cx="{pp_l[0]:.1f}" cy="{pp_l[1]:.1f}" r="4.6" fill="#fef08a" stroke="{col}" stroke-width="1.4"/>')
+            # Crisp PCB silkscreen label immediately right of J1 pin (dark pill over shield & USB metal areas)
+            if pnum <= 8 or pnum == 22:
+                s1.append(
+                    f'<rect x="{pp_l[0]+6.5:.1f}" y="{pp_l[1]-7.0:.1f}" width="{len(lbl)*6.1+6:.1f}" height="14.0" rx="2.5" fill="#0f172a" fill-opacity="0.94"/>'
+                    f'<text x="{pp_l[0]+9.5:.1f}" y="{pp_l[1]+3.5:.1f}" font-family="Consolas,Segoe UI,monospace" font-size="10.0" font-weight="800" fill="{col}">{lbl}</text>'
+                )
+            else:
+                s1.append(
+                    f'<text x="{pp_l[0]+8.5:.1f}" y="{pp_l[1]+3.5:.1f}" font-family="Consolas,Segoe UI,monospace" font-size="10.5" font-weight="800" fill="{col}">{lbl}</text>'
+                )
+        else:
+            s1.append(f'<circle cx="{pp_l[0]:.1f}" cy="{pp_l[1]:.1f}" r="3.1" fill="#92400e" stroke="#451a03" stroke-width="0.6" opacity="0.7"/>')
+            s1.append(
+                f'<text x="{pp_l[0]+7.5:.1f}" y="{pp_l[1]+3.0:.1f}" font-family="Consolas,Segoe UI,monospace" font-size="8.5" font-weight="600" fill="#64748b">{pnum}</text>'
+            )
+        s1.append(f'<circle cx="{pp_r[0]:.1f}" cy="{pp_r[1]:.1f}" r="3.1" fill="#d4af37" stroke="#78350f" stroke-width="0.6" opacity="0.75"/>')
+
+    # Insulated Z=11.40 mm S3 rest wall strip (X = +7.20 .. +8.60)
     rw0 = bxy(S3_POCKET_X0 - 1.40, S3_POCKET_Y1)
     s1.append(f'<rect x="{rw0[0]:.1f}" y="{rw0[1]:.1f}" width="{1.40*sc:.1f}" height="{(S3_POCKET_Y1-S3_PCB_Y0)*sc:.1f}" fill="#94a3b8" stroke="#475569" stroke-width="0.8"/>')
 
-    # 9 Direct-to-S3 Series Resistors (R_RC, R1..R8) — dead horizontal right legs landing straight on S3 pins!
-    for key, pnum, ry, val, s3_lbl, _, _ in DIRECT_RES:
-        pl = bxy(X_DIRECT_L, ry)
-        pb = bxy(-4.15, ry)
-        ps = bxy(S3_J1_X, ry)
-        s1.append(_svg_direct_resistor(pl[0], pb[0], ps[0], pl[1], val, sc))
-
-    # 2 Direct-to-S3 100 kOhm Pulldowns (R_PD0, R_PD1) — staggered right from X_GND_RIGHT=-0.20 straight onto S3 G5/G10!
-    for key, pnum, ry, val, s3_lbl, _ in PD_RES:
-        pl = bxy(X_GND_RIGHT, ry)
-        pb = bxy(+3.75, ry)
-        ps = bxy(S3_J1_X, ry)
-        s1.append(_svg_direct_resistor(pl[0], pb[0], ps[0], pl[1], val, sc))
-
-    # Bare GND stub-up (GND_POST -> S3 Pin 22 GND directly!)
-    gp = bxy(*GND_POST_XY)
-    p22 = bxy(S3_J1_X, s3_j1_y(22))
-    s1.append(f'<path d="M {gp[0]:.1f},{gp[1]:.1f} L {gp[0]+18:.1f},{p22[1]:.1f} L {p22[0]:.1f},{p22[1]:.1f}" fill="none" stroke="#475569" stroke-width="3.0" stroke-linecap="round" stroke-linejoin="round" data-metal-lead="1"/>')
-    s1.append(f'<path d="M {gp[0]:.1f},{gp[1]:.1f} L {gp[0]+18:.1f},{p22[1]:.1f} L {p22[0]:.1f},{p22[1]:.1f}" fill="none" stroke="#f8fafc" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>')
-    s1.append(_svg_solder_joint(*gp, 3.2))
-    s1.append(_svg_solder_joint(*p22, 3.2))
-
-    # Left Aux Column: 2 Upright 10 kOhm L/R pull-ups (R_PU2, R_PU4) + 7 stub-up pads
-    for r_top, r_bot in (("R_PU2_T", "V3V3_2"), ("R_PU4_T", "V3V3_4")):
-        pt = bxy(X_AUX, AUX_MAP[r_top][1])
-        pb = bxy(X_AUX, AUX_MAP[r_bot][1])
-        s1.append(f'<line x1="{pt[0]:.1f}" y1="{pt[1]:.1f}" x2="{pb[0]:.1f}" y2="{pb[1]:.1f}" stroke="url(#metal-lead)" stroke-width="2.5" data-metal-lead="1"/>')
-        s1.append(f'<circle cx="{pt[0]:.1f}" cy="{0.5*(pt[1]+pb[1]):.1f}" r="{1.5*sc:.1f}" fill="url(#res-blue)" stroke="#1e3a8a" stroke-width="1.2"/>')
-        s1.append(_svg_solder_joint(*pt, 2.8))
-        s1.append(_svg_solder_joint(*pb, 2.8))
-
-    for key, ry, net, kind, _ in AUX_PINS:
-        if key not in ("R_PU2_T", "R_PU4_T"):
-            ap = bxy(X_AUX, ry)
-            s1.append(f'<circle cx="{ap[0]:.1f}" cy="{ap[1]:.1f}" r="4.2" fill="#fef3c7" stroke="#b45309" stroke-width="1.1"/>')
-            s1.append(_svg_solder_joint(*ap, 2.8))
-
-    # ONLY 5 Short Topside Silicone Hops Across the Entire Hub!
-    # 1-3: Red 3.3V daisy-chain (R_RC_L -> V3V3_2 -> V3V3_3 -> V3V3_4)
+    # Draw 7 Topside Silicone Hops FIRST (behind resistor silkscreen pills so labels stay 100% legible!)
     p_rrc = bxy(X_DIRECT_L, DIRECT_MAP["R_RC"][2])
     p_v2  = bxy(X_AUX, AUX_MAP["V3V3_2"][1])
     p_v3  = bxy(X_AUX, AUX_MAP["V3V3_3"][1])
     p_v4  = bxy(X_AUX, AUX_MAP["V3V3_4"][1])
-    s1.append(_svg_silicone_wire([p_rrc, (bxy(-12.2, 0)[0], p_rrc[1]), (bxy(-12.2, 0)[0], p_v2[1]), p_v2], "#dc2626", 2.8))
-    s1.append(_svg_silicone_wire([p_v2, (bxy(-13.8, 0)[0], p_v2[1]+10), (bxy(-13.8, 0)[0], p_v3[1]-10), p_v3], "#dc2626", 2.8))
-    s1.append(_svg_silicone_wire([p_v3, (bxy(-13.8, 0)[0], p_v3[1]+10), (bxy(-13.8, 0)[0], p_v4[1]-10), p_v4], "#dc2626", 2.8))
-    # 4: Blue I2S0_SD (SD_J1 -> SD_J2 -> S3 P5 G5)
+    s1.append(_svg_silicone_wire([p_rrc, (bxy(-12.2, 0)[0], p_rrc[1]), (bxy(-12.2, 0)[0], p_v2[1]), p_v2], "#dc2626", 3.0))
+    s1.append(_svg_silicone_wire([p_v2, (bxy(-13.8, 0)[0], p_v2[1]+10), (bxy(-13.8, 0)[0], p_v3[1]-10), p_v3], "#dc2626", 3.0))
+    s1.append(_svg_silicone_wire([p_v3, (bxy(-13.8, 0)[0], p_v3[1]+10), (bxy(-13.8, 0)[0], p_v4[1]-10), p_v4], "#dc2626", 3.0))
+
     p_sd1 = bxy(X_AUX, AUX_MAP["SD_J1"][1])
     p_sd2 = bxy(X_AUX, AUX_MAP["SD_J2"][1])
     p_g5  = bxy(S3_J1_X, s3_j1_y(5))
-    s1.append(_svg_silicone_wire([p_sd1, (bxy(-12.8, 0)[0], p_sd1[1]), (bxy(-12.8, 0)[0], p_sd2[1]), p_sd2], "#2563eb", 2.7))
-    s1.append(_svg_silicone_wire([p_sd2, (bxy(-10.8, 0)[0], p_sd2[1]), (bxy(-10.8, 0)[0], p_g5[1]), p_g5], "#2563eb", 2.7))
-    # 5: Blue I2S1_SD (SD_J3 -> SD_J4 -> S3 P16 G10)
+    s1.append(_svg_silicone_wire([p_sd1, (bxy(-12.6, 0)[0], p_sd1[1]), (bxy(-12.6, 0)[0], p_sd2[1]), p_sd2], "#2563eb", 2.9))
+    s1.append(_svg_silicone_wire([p_sd2, (bxy(-10.8, 0)[0], p_sd2[1]), (bxy(-10.8, 0)[0], p_g5[1]), p_g5], "#2563eb", 2.9))
+
     p_sd3 = bxy(X_AUX, AUX_MAP["SD_J3"][1])
     p_sd4 = bxy(X_AUX, AUX_MAP["SD_J4"][1])
     p_g10 = bxy(S3_J1_X, s3_j1_y(16))
-    s1.append(_svg_silicone_wire([p_sd3, (bxy(-12.6, 0)[0], p_sd3[1]), (bxy(-12.6, 0)[0], p_sd4[1]), p_sd4], "#0284c7", 2.7))
-    s1.append(_svg_silicone_wire([p_sd4, (bxy(-10.8, 0)[0], p_sd4[1]), (bxy(-10.8, 0)[0], p_g10[1]), p_g10], "#0284c7", 2.7))
-    for pt in (p_rrc, p_v2, p_v3, p_v4, p_sd1, p_sd2, p_g5, p_sd3, p_sd4, p_g10):
-        s1.append(_svg_solder_joint(*pt, 2.8))
+    s1.append(_svg_silicone_wire([p_sd3, (bxy(-12.6, 0)[0], p_sd3[1]), (bxy(-12.6, 0)[0], p_sd4[1]), p_sd4], "#0284c7", 2.9))
+    s1.append(_svg_silicone_wire([p_sd4, (bxy(-10.8, 0)[0], p_sd4[1]), (bxy(-10.8, 0)[0], p_g10[1]), p_g10], "#0284c7", 2.9))
 
-    # Top Lid Exterior (Right Side)
+    # 9 Direct-to-S3 Series Resistors (R_RC, R1..R8) + Color-Coded Silkscreen Badges Above Each Body
+    for key, pnum, ry, val, s3_lbl, _, _ in DIRECT_RES:
+        pl = bxy(X_DIRECT_L, ry)
+        pb = bxy(-4.15, ry)
+        ps = bxy(S3_J1_X, ry)
+        s1.append(_svg_direct_resistor(pl[0], pb[0], ps[0], pl[1], val, sc * 0.88))
+        val_short = val.replace(" ", "")
+        if key == "R_RC":
+            s1.append(_svg_silk_pill(pb[0], pl[1] - 18.5, f"{key} · {val_short}", "#92400e", "#fef3c7", "#d97706", 10.0, 5.0, 15.0))
+        else:
+            s1.append(_svg_silk_pill(pb[0], pl[1] - 18.0, f"{key} · {val_short}", "#1e3a8a", "#ffffff", "#2563eb", 9.8, 4.5, 14.2))
+
+    # 2 Direct-to-S3 100 kOhm Pulldowns (R_PD0, R_PD1) + Crisp Teal Silkscreen Labels
+    for key, pnum, ry, val, s3_lbl, _ in PD_RES:
+        pl = bxy(X_GND_RIGHT, ry)
+        pb = bxy(+3.75, ry)
+        ps = bxy(S3_J1_X, ry)
+        s1.append(_svg_direct_resistor(pl[0], pb[0], ps[0], pl[1], val, sc * 0.84))
+        s1.append(_svg_halo_text(pb[0], pl[1] - 11.2, f"{key} 100kΩ", "#0f766e", "#f8fafc", 9.4, "middle", "800", 3.4))
+
+    # Bare GND stub-up (GND_POST -> S3 Pin 22 GND directly!) + silkscreen pill
+    gp = bxy(*GND_POST_XY)
+    p22 = bxy(S3_J1_X, s3_j1_y(22))
+    s1.append(f'<path d="M {gp[0]:.1f},{gp[1]:.1f} L {gp[0]+22:.1f},{p22[1]:.1f} L {p22[0]:.1f},{p22[1]:.1f}" fill="none" stroke="#475569" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round" data-metal-lead="1"/>')
+    s1.append(f'<path d="M {gp[0]:.1f},{gp[1]:.1f} L {gp[0]+22:.1f},{p22[1]:.1f} L {p22[0]:.1f},{p22[1]:.1f}" fill="none" stroke="#f8fafc" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>')
+    s1.append(_svg_solder_joint(*gp, 3.6))
+    s1.append(_svg_solder_joint(*p22, 3.6))
+    s1.append(_svg_silk_pill(gp[0] - 8, gp[1] + 2, "GND STUB → P22", "#0f172a", "#f1f5f9", "#334155", 9.8, 5.5, 15.5, "end"))
+
+    # Left Aux Column: 2 Upright 10 kOhm L/R pull-ups (R_PU2, R_PU4) + 7 stub-up pads + crisp silkscreen labels
+    for r_name, r_top, r_bot in (("R_PU2 10kΩ", "R_PU2_T", "V3V3_2"), ("R_PU4 10kΩ", "R_PU4_T", "V3V3_4")):
+        pt = bxy(X_AUX, AUX_MAP[r_top][1])
+        pb = bxy(X_AUX, AUX_MAP[r_bot][1])
+        mid_y = 0.5 * (pt[1] + pb[1])
+        s1.append(f'<line x1="{pt[0]:.1f}" y1="{pt[1]:.1f}" x2="{pb[0]:.1f}" y2="{pb[1]:.1f}" stroke="url(#metal-lead)" stroke-width="2.8" data-metal-lead="1"/>')
+        s1.append(f'<circle cx="{pt[0]:.1f}" cy="{mid_y:.1f}" r="{1.35*sc:.1f}" fill="url(#res-blue)" stroke="#1e3a8a" stroke-width="1.3"/>')
+        s1.append(_svg_solder_joint(*pt, 3.2))
+        s1.append(_svg_solder_joint(*pb, 3.2))
+        s1.append(_svg_silk_pill(pt[0] + 15.0, mid_y - 3.0, r_name, "#6b21a8", "#f3e8ff", "#9333ea", 9.4, 4.2, 14.0, "start"))
+
+    aux_silk = {
+        "SD_J1":  ("SD1",   "#1d4ed8", 11.0,  3.5),
+        "V3V3_2": ("3V3_2", "#b91c1c", 11.0,  5.5),
+        "SD_J2":  ("SD2",   "#1d4ed8", 11.0,  3.5),
+        "V3V3_3": ("3V3_3", "#b91c1c", 11.0,  3.5),
+        "SD_J3":  ("SD3",   "#0369a1", 11.0,  3.5),
+        "V3V3_4": ("3V3_4", "#b91c1c", 11.0,  5.5),
+        "SD_J4":  ("SD4",   "#0369a1", 11.0,  3.5),
+    }
+    for key, ry, net, kind, _ in AUX_PINS:
+        if key in aux_silk:
+            ap = bxy(X_AUX, ry)
+            lbl, col, dx, dy = aux_silk[key]
+            s1.append(f'<circle cx="{ap[0]:.1f}" cy="{ap[1]:.1f}" r="4.8" fill="#fef3c7" stroke="#b45309" stroke-width="1.2"/>')
+            s1.append(_svg_solder_joint(*ap, 3.1))
+            s1.append(_svg_halo_text(ap[0] + dx, ap[1] + dy, lbl, col, "#e2e8f0", 9.6, "start", "800", 3.2))
+
+    # Re-stamp hop solder joints cleanly on top
+    for pt in (p_rrc, p_v2, p_v3, p_v4, p_sd1, p_sd2, p_g5, p_sd3, p_sd4, p_g10):
+        s1.append(_svg_solder_joint(*pt, 3.2))
+
+    # Bottom note under Base
+    s1.append('<rect x="148" y="882" width="694" height="74" rx="7" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.4"/>')
+    s1.append('<text x="164" y="904" font-size="12" font-weight="800" fill="#0f172a">POPULATION ORDER (100% ZERO-GUESSWORK)</text>')
+    s1.append('<text x="164" y="924" font-size="11.2" fill="#334155">1. Glue J1–J4 (no glue on -X face) · 2. Drop R_RC, R1–R8, R_PD0/1, upright R_PU2/4, C1/C2 (keep right legs long!)</text>')
+    s1.append('<text x="164" y="944" font-size="11.2" fill="#334155">3. Flip → press &amp; solder Z=0 wire (View #3) + tape · 4. Drop S3 → solder 11 bare legs + GND stub + 7 silicone hops</text>')
+
+    # =========================================================================
+    # RIGHT SIDE: BENCH POPULATION CHEAT SHEET (Cards 1-4)
+    # =========================================================================
+    RX0, RW = 992, 582
+
+    # Card 1: Resistor & Cap Swatch Key
+    s1.append(f'<rect x="{RX0}" y="88" width="{RW}" height="248" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>')
+    s1.append(f'<text x="{RX0+16}" y="114" font-size="14" font-weight="800" fill="#0f172a">1. COMPONENT &amp; 5-BAND RESISTOR KEY (ALLECIN ±1% Blue)</text>')
+    swatch_rows = [
+        ("10 Ω",   "1× R_RC (10 Ω)",       "Brn · Blk · Blk · Gld · Brn", "P1 (3V3) RC filter",         "#fef3c7", "#d97706"),
+        ("47 Ω",   "8× R1–R8 (47 Ω)",      "Yel · Vio · Blk · Gld · Brn", "J1–J4 SCK / WS legs",        "#eff6ff", "#2563eb"),
+        ("10 kΩ",  "2× R_PU2/4 (10 kΩ)",   "Brn · Blk · Blk · Red · Brn", "Upright at J2 &amp; J4",     "#f3e8ff", "#9333ea"),
+        ("100 kΩ", "2× R_PD0/1 (100 kΩ)",  "Brn · Blk · Blk · Org · Brn", "GND → P5 &amp; P16",         "#ccfbf1", "#0f766e"),
+    ]
+    for i, (val, qty_ref, bands_txt, role_txt, bg, bdr) in enumerate(swatch_rows):
+        ry = 144 + i * 36
+        s1.append(f'<rect x="{RX0+14}" y="{ry-14}" width="{RW-28}" height="30" rx="5" fill="{bg}" stroke="{bdr}" stroke-width="0.9"/>')
+        s1.append(_svg_mini_resistor_swatch(RX0 + 22, ry + 1, val, 42.0, 13.0))
+        s1.append(f'<text x="{RX0+86}" y="{ry+5}" font-size="11.8" font-weight="800" fill="#0f172a">{qty_ref}</text>')
+        s1.append(f'<text x="{RX0+246}" y="{ry+5}" font-family="Consolas,monospace" font-size="10.8" font-weight="700" fill="#334155">{bands_txt}</text>')
+        s1.append(f'<text x="{RX0+434}" y="{ry+5}" font-size="10.8" font-weight="600" fill="#475569">{role_txt}</text>')
+    s1.append(f'<text x="{RX0+18}" y="295" font-size="11.5" font-weight="700" fill="#0f172a">• C1 (47 µF Electrolytic): <tspan fill="#15803d">Long leg (+) LEFT → 3.3V</tspan> · <tspan fill="#b91c1c">White stripe (−) RIGHT → GND</tspan></text>')
+    s1.append(f'<text x="{RX0+18}" y="317" font-size="11.5" font-weight="700" fill="#0f172a">• C2 (0.1 µF Ceramic): Yellow disc stamped <tspan fill="#a16207">104</tspan> (either way, spans 3.3V ↔ GND)</text>')
+
+    # Card 2: S3 Left Header (J1) Pin-by-Pin Landing Table (2 crisp columns, top-to-bottom order!)
+    s1.append(f'<rect x="{RX0}" y="350" width="{RW}" height="248" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>')
+    s1.append(f'<text x="{RX0+16}" y="376" font-size="14" font-weight="800" fill="#0f172a">2. ESP32-S3 LEFT HEADER (J1) LANDING LIST (Top → Bottom)</text>')
+    pin_rows = [
+        ("P1",  "3V3", "R_RC (10Ω)",          "3.3V rail",     "#fef3c7"),
+        ("P4",  "G4",  "R2 (47Ω)",            "J1 Smith WS",   "#f8fafc"),
+        ("P5",  "G5",  "R_PD0 + Blue SD2",    "I2S0_SD (J1+2)","#e0f2fe"),
+        ("P6",  "G6",  "R1 (47Ω)",            "J1 Smith SCK",  "#f8fafc"),
+        ("P8",  "G15", "R4 (47Ω)",            "J2 Rack WS",    "#f8fafc"),
+        ("P10", "G17", "R3 (47Ω)",            "J2 Rack SCK",   "#f8fafc"),
+        ("P12", "G8",  "R6 (47Ω)",            "J3 Legs WS",    "#f8fafc"),
+        ("P15", "G9",  "R5 (47Ω)",            "J3 Legs SCK",   "#f8fafc"),
+        ("P16", "G10", "R_PD1 + Blue SD4",    "I2S1_SD (J3+4)","#e0f2fe"),
+        ("P17", "G11", "R8 (47Ω)",            "J4 Fly WS",     "#f8fafc"),
+        ("P19", "G13", "R7 (47Ω)",            "J4 Fly SCK",    "#f8fafc"),
+        ("P22", "GND", "Bare GND_POST stub",  "Unified GND",   "#f1f5f9"),
+    ]
+    for idx, (pstr, gpio, comp, sig, bg) in enumerate(pin_rows):
+        col_i = idx // 6
+        row_i = idx % 6
+        cx0 = RX0 + 14 + col_i * 281
+        cy0 = 390 + row_i * 32
+        s1.append(f'<rect x="{cx0}" y="{cy0}" width="273" height="27" rx="4" fill="{bg}" stroke="#e2e8f0" stroke-width="0.9"/>')
+        s1.append(f'<text x="{cx0+8}" y="{cy0+17.5}" font-family="Consolas,monospace" font-size="11.5" font-weight="800" fill="#0f172a">{pstr:<3} {gpio:<3}</text>')
+        s1.append(f'<text x="{cx0+76}" y="{cy0+17.5}" font-size="10.8" font-weight="700" fill="#1e3a8a">{comp}</text>')
+        s1.append(f'<text x="{cx0+266}" y="{cy0+17.5}" text-anchor="end" font-size="9.8" fill="#64748b">{sig}</text>')
+
+    # Card 3: 7 Short Topside Silicone Hops
+    s1.append(f'<rect x="{RX0}" y="612" width="{RW}" height="148" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>')
+    s1.append(f'<text x="{RX0+16}" y="638" font-size="14" font-weight="800" fill="#0f172a">3. ONLY 7 TOPSIDE 24 AWG SILICONE HOPS</text>')
+    s1.append(f'<line x1="{RX0+18}" y1="660" x2="{RX0+52}" y2="660" stroke="#dc2626" stroke-width="4.5" stroke-linecap="round"/>')
+    s1.append(f'<text x="{RX0+62}" y="664" font-size="11.8" font-weight="700" fill="#991b1b">3× Red (3.3V): <tspan font-weight="600" fill="#334155">R_RC_L→3V3_2 (20mm) · 3V3_2→3V3_3 (28mm) · 3V3_3→3V3_4 (24mm)</tspan></text>')
+    s1.append(f'<line x1="{RX0+18}" y1="690" x2="{RX0+52}" y2="690" stroke="#2563eb" stroke-width="4.5" stroke-linecap="round"/>')
+    s1.append(f'<text x="{RX0+62}" y="694" font-size="11.8" font-weight="700" fill="#1d4ed8">2× Blue (I2S0_SD): <tspan font-weight="600" fill="#334155">SD1 → SD2 (26mm) · SD2 → S3 P5 G5 (36mm, shares pad w/ R_PD0)</tspan></text>')
+    s1.append(f'<line x1="{RX0+18}" y1="720" x2="{RX0+52}" y2="720" stroke="#0284c7" stroke-width="4.5" stroke-linecap="round"/>')
+    s1.append(f'<text x="{RX0+62}" y="724" font-size="11.8" font-weight="700" fill="#0369a1">2× Blue (I2S1_SD): <tspan font-weight="600" fill="#334155">SD3 → SD4 (24mm) · SD4 → S3 P16 G10 (36mm, shares pad w/ R_PD1)</tspan></text>')
+    s1.append(f'<text x="{RX0+18}" y="748" font-size="10.8" font-weight="600" fill="#64748b">Tip: Strip 4 mm on each end; optional 8 mm stripped silicone sleeves slide onto bare 47Ω right legs.</text>')
+
+    # Card 4: Compact Lid Reference + Bench Sanity Checks
+    s1.append(f'<rect x="{RX0}" y="774" width="{RW}" height="182" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>')
+    s1.append(f'<text x="{RX0+16}" y="799" font-size="13.5" font-weight="800" fill="#0f172a">4. TOP LID ORIENTATION &amp; PRE-POWER CHECKS</text>')
+    # Compact Lid thumbnail on left of Card 4
+    sc_l = 1.65
+    lx_off, ly_off = RX0 + 88.0, 882.0
+    def lxy(x, y): return (lx_off + x * sc_l, ly_off - y * sc_l)
     lp0 = lxy(X_MIN, Y_MAX)
-    s1.append(f'<rect x="{lp0[0]:.1f}" y="{lp0[1]:.1f}" width="{(X_MAX-X_MIN)*sc:.1f}" height="{(Y_MAX-Y_MIN)*sc:.1f}" rx="{CORNER_R*sc:.1f}" fill="#334155" stroke="#0f172a" stroke-width="2.2"/>')
+    s1.append(f'<rect x="{lp0[0]:.1f}" y="{lp0[1]:.1f}" width="{(X_MAX-X_MIN)*sc_l:.1f}" height="{(Y_MAX-Y_MIN)*sc_l:.1f}" rx="{CORNER_R*sc_l:.1f}" fill="#334155" stroke="#0f172a" stroke-width="1.6"/>')
     for j in JACK_SPECS:
         cp0 = lxy(JACK_CTR_X - 0.5 * LID_CUT_X_W, j["y"] + 0.5 * LID_CUT_Y_W)
-        s1.append(f'<rect x="{cp0[0]:.1f}" y="{cp0[1]:.1f}" width="{LID_CUT_X_W*sc:.1f}" height="{LID_CUT_Y_W*sc:.1f}" rx="2" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.6"/>')
-        lbl_p = lxy(-14.2, j["y"])
-        s1.append(f'<text x="{lbl_p[0]:.1f}" y="{lbl_p[1]+6:.1f}" text-anchor="middle" font-size="18" font-weight="800" fill="#cbd5e1">{j["id"]}</text>')
+        s1.append(f'<rect x="{cp0[0]:.1f}" y="{cp0[1]:.1f}" width="{LID_CUT_X_W*sc_l:.1f}" height="{LID_CUT_Y_W*sc_l:.1f}" rx="1.5" fill="#f8fafc" stroke="#94a3b8" stroke-width="1"/>')
+        lbl_p = lxy(-13.5, j["y"])
+        s1.append(f'<text x="{lbl_p[0]:.1f}" y="{lbl_p[1]+3:.1f}" text-anchor="middle" font-size="8.5" font-weight="800" fill="#e2e8f0">{j["id"]}</text>')
     lled = lxy(*RGB_LED_XY)
-    s1.append(f'<circle cx="{lled[0]:.1f}" cy="{lled[1]:.1f}" r="{1.6*sc:.1f}" fill="#38bdf8" stroke="#f8fafc" stroke-width="1.6"/>')
-    s1.append(f'<text x="{lled[0]+18:.1f}" y="{lled[1]+4:.1f}" font-size="12" font-weight="700" fill="#e2e8f0">RGB LED</text>')
-    lt = lxy(+10.5, +34.5)
-    s1.append(f'<text x="{lt[0]:.1f}" y="{lt[1]+6:.1f}" text-anchor="middle" font-size="19" font-weight="800" fill="#cbd5e1">4-MIC HUB {REV}</text>')
+    s1.append(f'<circle cx="{lled[0]:.1f}" cy="{lled[1]:.1f}" r="3.4" fill="#38bdf8" stroke="#f8fafc" stroke-width="1"/>')
+    lt = lxy(+11.0, +33.0)
+    s1.append(f'<text x="{lt[0]:.1f}" y="{lt[1]+3:.1f}" text-anchor="middle" font-size="8.0" font-weight="800" fill="#cbd5e1">4-MIC {REV}</text>')
     for ul, ux in (("USB", USB_L_X), ("COM", USB_R_X)):
-        up = lxy(ux, -33.8)
-        s1.append(f'<text x="{up[0]:.1f}" y="{up[1]+6:.1f}" text-anchor="middle" font-size="17" font-weight="800" fill="#cbd5e1">{ul}</text>')
+        up = lxy(ux, -33.0)
+        s1.append(f'<text x="{up[0]:.1f}" y="{up[1]+3:.1f}" text-anchor="middle" font-size="8.0" font-weight="800" fill="#cbd5e1">{ul}</text>')
 
-    # Bottom Legend Banner
-    s1.append('<rect x="36" y="790" width="1448" height="145" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>')
-    s1.append(f'<text x="56" y="818" font-size="14" font-weight="800" fill="#0f172a">REV {REV} DIRECT-LEG WIRING SUMMARY (3.25 mm Flush-Pin Pockets · +0.50 mm Wider Windows · USB-C +0.50 mm)</text>')
-    s1.append('<text x="56" y="844" font-size="12.5" fill="#0f172a">• Direct Bare Resistor Legs (ZERO wires): R_RC (10Ω → P1 3V3), R1–R8 (47Ω → P4/6/8/10/12/15/17/19 at ≥5.08 mm pitch), R_PD0/1 (100kΩ → P5 G5 &amp; P16 G10).</text>')
-    s1.append('<text x="56" y="868" font-size="12.5" fill="#0f172a">• Bare GND Stub: Z=0 GND bus wire stubs up at GND_POST (-0.20, -34.0) and bends straight onto S3 P22 (GND). Upright R_PU2/4 (10kΩ) bridge J2/J4 P8 ↔ V3V3 directly.</text>')
-    s1.append('<line x1="56" y1="890" x2="96" y2="890" stroke="#dc2626" stroke-width="4"/><text x="106" y="895" font-size="12.5" fill="#0f172a">Red 24 AWG Silicone (3 hops): 3.3V bus R_RC_L → V3V3_2 → V3V3_3 → V3V3_4</text>')
-    s1.append('<line x1="650" y1="890" x2="690" y2="890" stroke="#2563eb" stroke-width="4"/><text x="700" y="895" font-size="12.5" fill="#0f172a">Blue 24 AWG Silicone (4 hops): SD_J1→SD_J2→P5 G5 &amp; SD_J3→SD_J4→P16 G10</text>')
-    s1.append('<text x="56" y="921" font-size="12.5" font-weight="700" fill="#475569">ALLECIN 5-Band ±1% Blue Resistors: 10Ω (Brn-Blk-Blk-Gld-Brn) · 47Ω (Yel-Vio-Blk-Gld-Brn) · 10kΩ (Brn-Blk-Blk-Red-Brn) · 100kΩ (Brn-Blk-Blk-Org-Brn)</text>')
+    chk_x = RX0 + 174
+    s1.append(f'<text x="{chk_x}" y="828" font-size="11.5" font-weight="700" fill="#0f172a">• Multimeter 3.3V ↔ GND before USB: <tspan fill="#15803d">expect &gt;10 kΩ (zero short)</tspan></text>')
+    s1.append(f'<text x="{chk_x}" y="852" font-size="11.5" font-weight="700" fill="#0f172a">• J1–J4 Pin 1 beep: <tspan font-weight="600" fill="#334155">Pin 1 (Org/W) = -Y inner, Pin 8 (Brn) = +Y outer</tspan></text>')
+    s1.append(f'<text x="{chk_x}" y="876" font-size="11.5" font-weight="700" fill="#0f172a">• Underside Z=0 soldering: <tspan font-weight="600" fill="#334155">330 °C, &lt;1 s dwell; seal w/ Kapton tape</tspan></text>')
+    s1.append(f'<text x="{chk_x}" y="900" font-size="11.5" font-weight="700" fill="#0f172a">• USB ports at bottom (-Y): <tspan font-weight="600" fill="#334155">Native USB (left) = audio · COM (right) = logs</tspan></text>')
+    s1.append(f'<text x="{chk_x}" y="924" font-size="11.5" font-weight="700" fill="#0f172a">• S3 unused pins: <tspan font-weight="600" fill="#475569">dim gray numbers on PCB let you count down cleanly</tspan></text>')
+    s1.append(f'<text x="{chk_x}" y="945" font-size="10.8" font-weight="600" fill="#2563eb">→ Switch to View #3 for full flipped Z=0 underside bare-wire routing map</text>')
     s1.append("</svg>")
 
     pop_svg = ARTIFACT_DIR / f"armory_4mic_hub_{REV.replace('.', '_')}_populated_bench.svg"
     pop_png = ARTIFACT_DIR / f"armory_4mic_hub_{REV.replace('.', '_')}_populated_bench.png"
     pop_svg.write_text("\n".join(s1), encoding="utf-8")
-    cairosvg.svg2png(url=str(pop_svg), write_to=str(pop_png), output_width=1520)
+    cairosvg.svg2png(url=str(pop_svg), write_to=str(pop_png), output_width=1600)
     print(f"Saved View #1: {pop_svg.name} + .png")
 
     # =========================================================================
-    # VIEW #2: 3.5x Real-Metal Direct-Leg Discrete Macro (v1.1)
+    # VIEW #2: 3.5x Real-Metal Direct-Leg Discrete Macro (v1.3)
     # =========================================================================
     W2, H2 = 1360, 940
     sc2 = 18.2
@@ -1378,11 +1591,11 @@ def render_drc42_svgs_and_pngs():
         s2.append(_svg_direct_resistor(pl[0], pb[0], ps[0], pl[1], val, sc2 * 0.72))
         s2.append(f'<text x="{mxy(-0.5, 0)[0]:.1f}" y="{pl[1]-11:.1f}" font-size="11.5" font-weight="700" fill="#0f172a">{key} ({val}) → {s3_lbl}</text>')
 
-    # Staggered R_PD0 (100 kOhm) at y=+6.54 (P5 G5)
+    # Staggered R_PD0 (100 kOhm) at y=+6.54 (P5 G5) — shifted label slightly left so zero overlap with rest wall!
     ry_pd0 = PD_RES[0][2]
     pl0, pb0, ps0 = mxy(X_GND_RIGHT, ry_pd0), mxy(+3.75, ry_pd0), mxy(S3_J1_X, ry_pd0)
     s2.append(_svg_direct_resistor(pl0[0], pb0[0], ps0[0], pl0[1], "100 kΩ", sc2 * 0.72))
-    s2.append(f'<text x="{pb0[0]:.1f}" y="{pl0[1]-18:.1f}" text-anchor="middle" font-size="11" font-weight="700" fill="#1d4ed8">R_PD0 (100kΩ) GND→G5</text>')
+    s2.append(_svg_halo_text(pb0[0] - 8.0, pl0[1] - 18.0, "R_PD0 (100kΩ) → G5", "#0f766e", "#e2e8f0", 11.0, "middle", "800", 3.0))
 
     # Upright R_PU2 (10 kOhm) + SD_J1 + SD_J2 in left aux column
     pt2, pb2 = mxy(X_AUX, AUX_MAP["R_PU2_T"][1]), mxy(X_AUX, AUX_MAP["V3V3_2"][1])
@@ -1410,8 +1623,8 @@ def render_drc42_svgs_and_pngs():
     s2.append('<text x="1078" y="248" font-size="12" fill="#334155">   wall straight onto S3 pin.</text>')
     s2.append('<text x="1078" y="274" font-size="12" fill="#334155">3. Optional: slip 8 mm stripped</text>')
     s2.append('<text x="1078" y="292" font-size="12" fill="#334155">   silicone sleeve on bare legs.</text>')
-    s2.append('<text x="1078" y="320" font-size="12" font-weight="700" fill="#0284c7">4. R_PD0/1 stagger right on</text>')
-    s2.append('<text x="1078" y="338" font-size="12" font-weight="700" fill="#0284c7">   GND bus (X=-0.20) → G5/G10.</text>')
+    s2.append('<text x="1078" y="320" font-size="12" font-weight="700" fill="#0f766e">4. R_PD0/1 stagger right on</text>')
+    s2.append('<text x="1078" y="338" font-size="12" font-weight="700" fill="#0f766e">   GND bus (X=-0.20) → G5/G10.</text>')
     s2.append("</svg>")
 
     mac_svg = ARTIFACT_DIR / f"armory_4mic_hub_{REV.replace('.', '_')}_discrete_macro.svg"
@@ -1421,7 +1634,7 @@ def render_drc42_svgs_and_pngs():
     print(f"Saved View #2: {mac_svg.name} + .png")
 
     # =========================================================================
-    # VIEW #3: 2-Panel KiCad-Style Topside + Flipped Bottom Z=0.45 mm BRep Slice (v1.1)
+    # VIEW #3: 2-Panel KiCad-Style Topside + Labeled Flipped Bottom Z=0.45 mm Slice
     # =========================================================================
     W3, H3 = 1560, 960
     sc3 = 6.8
@@ -1445,7 +1658,7 @@ def render_drc42_svgs_and_pngs():
         f'<text x="34" y="36" font-size="21" font-weight="800" fill="#0f172a">Armory 4-Mic Hub ({REV} Direct-Leg) — 2-Panel Workbench Wiring Blueprint (DRC 42)</text>',
         '<text x="34" y="58" font-size="13" fill="#475569">Panel 1: Topside Direct-Leg Map (+Y UP) · Panel 2: Flipped Bottom Z=0.45 mm Real BRep Slice (Flip Left↔Right Only, +Y Stays UP)</text>',
         '<text x="420" y="92" text-anchor="middle" font-size="15" font-weight="700" fill="#0f172a">PANEL 1: TOPSIDE DIRECT-LEG &amp; GPIO MAP (▲ ANTENNA / CAP BAY)</text>',
-        '<text x="1140" y="92" text-anchor="middle" font-size="15" font-weight="700" fill="#0f172a">PANEL 2: FLIPPED UNDERSIDE Z=0 BARE 24 AWG TRACES (BRep Slice)</text>',
+        '<text x="1140" y="92" text-anchor="middle" font-size="15" font-weight="700" fill="#0f172a">PANEL 2: FLIPPED UNDERSIDE Z=0 BARE 24 AWG TRACES (LABELED BRep SLICE)</text>',
     ]
 
     op1 = txy(X_MIN, Y_MAX)
@@ -1487,7 +1700,7 @@ def render_drc42_svgs_and_pngs():
         s3.append(f'<circle cx="{ap[0]:.1f}" cy="{ap[1]:.1f}" r="4.0" fill="#fde68a" stroke="#b45309" stroke-width="1.2"/>')
         s3.append(f'<text x="{ap[0]+7:.1f}" y="{ap[1]+3.5:.1f}" font-size="9.5" font-weight="700" fill="#92400e">{key}</text>')
 
-    # Panel 2: Real BRep Z=0.45 mm slice + color-coded traces
+    # Panel 2: Real BRep Z=0.45 mm slice + color-coded traces + underside silkscreen moat labels!
     for (x0, y0), (x1, y1) in z0_segs:
         a, b = fxy(x0, y0), fxy(x1, y1)
         s3.append(f'<line x1="{a[0]:.1f}" y1="{a[1]:.1f}" x2="{b[0]:.1f}" y2="{b[1]:.1f}" stroke="#94a3b8" stroke-width="1.0"/>')
@@ -1496,6 +1709,12 @@ def render_drc42_svgs_and_pngs():
         s3.append(f'<rect x="{p_tl[0]:.1f}" y="{p_tl[1]:.1f}" width="{(w["x1"]-w["x0"])*sc3:.1f}" height="{(w["y1"]-w["y0"])*sc3:.1f}" fill="#fef9c3" fill-opacity="0.55" stroke="#ca8a04" stroke-width="1.4" stroke-dasharray="4 2"/>')
         lbl_p = fxy(WIN_X0 - 2.0, JACK_SPECS[idx]["y"])
         s3.append(f'<text x="{lbl_p[0]+8:.1f}" y="{lbl_p[1]+4:.1f}" font-size="12" font-weight="800" fill="#854d0e">{JACK_SPECS[idx]["id"]}</text>')
+    # Label Pin 1/3/5/7 & 2/4/6/8 clearly on J1 window (clear of horizontal exit traces)
+    for pnum, dx_p, dy_p, anch in ((8, +6.5, +3.0, "start"), (7, -6.0, -5.5, "end"), (1, -6.0, +10.5, "end"), (2, +6.5, +3.0, "start")):
+        px, py = jack_pin_xy(0, pnum)
+        fp = fxy(px, py)
+        s3.append(_svg_halo_text(fp[0] + dx_p, fp[1] + dy_p, f"P{pnum}", "#854d0e", "#ffffff", 8.2, anch, "800", 2.6))
+
     for net, pts in traces.items():
         col = net_palette.get(net, "#334155")
         d = "M " + " L ".join(f"{fxy(x,y)[0]:.1f},{fxy(x,y)[1]:.1f}" for x, y in pts)
@@ -1505,10 +1724,35 @@ def render_drc42_svgs_and_pngs():
             continue
         fp = fxy(px, py)
         s3.append(f'<circle cx="{fp[0]:.1f}" cy="{fp[1]:.1f}" r="2.8" fill="#ffffff" stroke="{net_palette.get(pnet, "#334155")}" stroke-width="1.4"/>')
-    s3_f = fxy(S3_CTR_X, 0.0)
+
+    # Underside Z=0 Silkscreen Labels (flipped X, so left of X_GND_RIGHT is open solid floor!)
+    for lbl, (lx, ly), col, dx_off, dy_off, anch in (
+        ("C1− (GND)", C1_NEG, "#0f172a", -8.0, +3.2, "end"),
+        ("C2− (GND)", C2_NEG, "#0f172a", -8.0, +3.2, "end"),
+        ("C1+ (3.3V)", C1_POS, "#dc2626", +4.0, -7.5, "start"),
+        ("R_PD0 (GND)", (X_GND_RIGHT, PD_RES[0][2]), "#0f172a", -8.0, +3.2, "end"),
+        ("R_PD1 (GND)", (X_GND_RIGHT, PD_RES[1][2]), "#0f172a", -8.0, +3.2, "end"),
+        ("GND_POST (stub ↑)", GND_POST_XY, "#0f172a", -8.0, +3.2, "end"),
+    ):
+        fp = fxy(lx, ly)
+        s3.append(_svg_halo_text(fp[0] + dx_off, fp[1] + dy_off, lbl, col, "#ffffff", 8.8, anch, "800", 2.8))
+
+    for key, pnum, ry, val, s3_lbl, z0_net, _ in DIRECT_RES:
+        fp = fxy(X_DIRECT_L, ry)
+        col = net_palette.get(z0_net, "#334155")
+        s3.append(_svg_halo_text(fp[0] - 6.5, fp[1] + 3.0, key, col, "#ffffff", 8.6, "end", "800", 2.8))
+
+    for key, ry, net, kind, _ in AUX_PINS:
+        fp = fxy(X_AUX, ry)
+        short = key.replace("R_PU2_T", "PU2").replace("R_PU4_T", "PU4").replace("V3V3_", "3V").replace("SD_J", "SD")
+        col = net_palette.get(net, "#334155")
+        s3.append(_svg_halo_text(fp[0] - 6.5, fp[1] + 3.0, short, col, "#ffffff", 8.2, "end", "800", 2.6))
+
+    s3_f = fxy(S3_CTR_X + 2.0, -4.0)
     s3.append(f'<text x="{s3_f[0]:.1f}" y="{s3_f[1]-8:.1f}" text-anchor="middle" font-size="13" font-weight="800" fill="#475569">100% SOLID FLOOR</text>')
-    s3.append(f'<text x="{s3_f[0]:.1f}" y="{s3_f[1]+10:.1f}" text-anchor="middle" font-size="12" fill="#64748b">(S3 Headers Enclosed)</text>')
-    s3.append(f'<text x="{s3_f[0]:.1f}" y="{s3_f[1]+28:.1f}" text-anchor="middle" font-size="12" fill="#64748b">Zero Bottom Pins</text>')
+    s3.append(f'<text x="{s3_f[0]:.1f}" y="{s3_f[1]+10:.1f}" text-anchor="middle" font-size="11.5" fill="#64748b">(S3 Headers Enclosed)</text>')
+    s3.append(f'<text x="{s3_f[0]:.1f}" y="{s3_f[1]+26:.1f}" text-anchor="middle" font-size="11.5" fill="#64748b">Color Key: Blk=GND · Red=3.3V</text>')
+    s3.append(f'<text x="{s3_f[0]:.1f}" y="{s3_f[1]+42:.1f}" text-anchor="middle" font-size="11.5" fill="#64748b">Org=SCK · Grn=WS · Blu=SD · Prp=L/R</text>')
 
     s3.append('<rect x="34" y="810" width="1492" height="126" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>')
     s3.append(f'<text x="54" y="836" font-size="13.5" font-weight="800" fill="#0f172a">T568B DROP PINOUT (All 4 Jacks) &amp; REV {REV} GPIO MAP</text>')
