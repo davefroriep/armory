@@ -8,7 +8,7 @@
 - **Flash Studio Named Presets (Supports OFF, Brim OFF):**
   - **`armory_4mic_hub_v1_4_base.step`** (`Z_print = 0.00..18.10 mm`, flat bottom down): Filament **`PETG - Fast`** + Process **`PETG - Fast 0.24mm`**
   - **`armory_4mic_hub_v1_4_lid.step`** (`Z_print = 0.00..6.15 mm`, roof down): Filament **`PETG - Fast`** + Process **`PETG - Fast 0.24mm`**
-- **Interactive Visual Inspector (`DRC 43`):** [armory_4mic_hub_v1_4_inspector.html](file:///C:/Users/davef/.gemini/antigravity/brain/16cd61e2-9f2d-4e88-bc00-8adda46dec3d/armory_4mic_hub_v1_4_inspector.html) *(View #1 Silkscreen Bench Map & Key · View #2 3.5× Real-Metal Direct-Leg Macro · View #3 2-Panel Top + Labeled Z=0 BRep Slice · View #4 3D BRep Verification · View #5 Ground-Truth Internal Mechanics slicing through the flush RJ45 & open LED stalk)*.
+- **Interactive Visual Inspector (`DRC 43` — 7 Views w/ Layer Toggle & Cross-View Net Highlight):** [armory_4mic_hub_v1_4_inspector.html](file:///C:/Users/davef/.gemini/antigravity/brain/16cd61e2-9f2d-4e88-bc00-8adda46dec3d/armory_4mic_hub_v1_4_inspector.html) *(View #1 Silkscreen Bench Map & Key · View #2 Full X-Ray Top-Solid / Bottom-Dashed Layout + Multimeter Beep Table · View #3 Logical Electrical Schematic · View #4 3.5× Real-Metal Direct-Leg Macro · View #5 2-Panel Top + Labeled Flipped Z=0 BRep Slice · View #6 3D BRep Verify · View #7 Ground-Truth Internal Mechanics slicing through flush RJ45 & open LED stalk)*.
 
 ---
 
@@ -99,7 +99,7 @@ All `19` traces verified `>= 1.02 mm` solid PETG wall (`DRC 5`), `>= 1.10 mm` fo
 | `J2–J4 3V3` (`3×`) | `J2..J4 P7` → `V3V3_2..V3V3_4` stub-up bores | `17.3–18.3 mm` | `29 mm` ea |
 
 ### 3D. Locked `T568B` RJ45 Pinout (All 4 Jacks — Verify Pin 1–8 Beep Before Soldering)
-| RJ45 Pin | Cat5e/Cat6 Wire | Hub Connection (`Rev v1.3`) | Signal |
+| RJ45 Pin | Cat5e/Cat6 Wire | Hub Connection (`Rev v1.4`) | Signal |
 |---|---|---|---|
 | **Pin 1** | `Org/W` | `47 Ω` (`R1/R3/R5/R7`) direct → `G6/G17/G9/G13` | `SCK` (`I2S0` Master `BCLK`) |
 | **Pin 3** | `Grn/W` | `47 Ω` (`R2/R4/R6/R8`) direct → `G4/G15/G8/G11` | `WS` (`I2S0` Master `LRCLK`) |
@@ -119,4 +119,4 @@ All `19` traces verified `>= 1.02 mm` solid PETG wall (`DRC 5`), `>= 1.10 mm` fo
    - Bend `R_PU2` and `R_PU4 (10 kΩ)` into upright hairpins (`3.60 mm` leg pitch); drop top leg into `R_PU2_T`/`R_PU4_T` (`Z=0` moat) and leave bottom leg resting topside at `V3V3_2`/`V3V3_4` stub-up.
    - Drop `C1 (47 µF, − stripe toward +X)` and `C2 (104)` in the top cap bay (`-5.20 / -0.20`).
 4. **Wire & Solder `Z=0` Underside:** Flip Base upside-down, press the `19` bare `24 AWG` traces into their `0.72 × 0.95 mm` grooves (stubbing `SD_J1..4`, `V3V3_2..4`, and `GND_POST` up `~5–15 mm` on top), solder all RJ45 window pins & discrete moats (`< 1 s`, `330 °C`, `63/37`), continuity-check `3.3 V ↔ GND` (`> 10 kΩ`, zero shorts), and seal the `Z=0` underside with Kapton/vinyl tape.
-5. **Seat S3 & Land Direct Legs + 7 Silicone Hops:** Drop the `ESP32-S3-DevKitC-1` right-side up onto its `4` piers (headers hang freely in the open troughs, dual USB-C flush at `-Y`, hot-glue bare top corners only). Stair-step the `11` unclipped resistor right legs over the insulated `Z = 11.40 mm` PETG rest wall straight onto S3 `J1` pins (optional: slip an `8 mm` piece of stripped silicone jacket onto the bare spans if desired), bend the bare `GND_POST` stub onto `P22 (GND)`, solder the `3` red `3.3 V` and `4` blue `SD` topside silicone hops, snap the Lid shut, and mount to the ceiling joist via the two `#8` screw ears.
+5. **Seat S3 & Land Direct Legs + 7 Silicone Hops:** Drop the `ESP32-S3-DevKitC-1` right-side up onto its `4` piers (headers hang freely in the open troughs, dual USB-C flush at `-Y`, hot-glue bare top corners only). Stair-step the `11` unclipped resistor right legs over the insulated `Z = 11.05 mm` PETG rest wall straight onto S3 `J1` pins (optional: slip an `8 mm` piece of stripped silicone jacket onto the bare spans if desired), bend the bare `GND_POST` stub onto `P22 (GND)`, solder the `3` red `3.3 V` and `4` blue `SD` topside silicone hops, snap the Lid shut, and mount to the ceiling joist via the two `#8` screw ears.
