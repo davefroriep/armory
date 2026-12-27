@@ -129,6 +129,7 @@ public class WorkoutForegroundService extends Service {
     private final List<CardioSeg> cardioSegs = new ArrayList<>();
     private int cardioLastNotifiedIdx = -1;
     private int cardioWarnedIdx = -1;
+    private int cardioPreRampedIdx = -1;
     private boolean cardioCompleteFired = false;
     private long cardioTransitionFlashUntilMs = 0L;
 
@@ -457,6 +458,7 @@ public class WorkoutForegroundService extends Service {
                 cardioSegs.clear();
                 cardioSegs.addAll(parsed);
                 cardioActive = true;
+                cardioPreRampedIdx = -1;
                 cardioCompleteFired = false;
                 cardioTransitionFlashUntilMs = 0L;
 
@@ -476,6 +478,13 @@ public class WorkoutForegroundService extends Service {
                             && segDurMs >= (cardioWarnSec + 3L) * 1000L
                             && elapsedMs >= (cur.endMs - warnMs - EARLY_FIRE_TOLERANCE_MS);
                     cardioWarnedIdx = alreadyInWarn ? cur.index : -1;
+                    if (alreadyInWarn && "treadmill".equals(cardioEquipment) && !cardioTreadTargetUrl.isEmpty()
+                            && pos + 1 < cardioSegs.size()) {
+                        CardioSeg nextSeg = cardioSegs.get(pos + 1);
+                        if (nextSeg.mph > 0.4 && nextSeg.mph > cur.mph + 0.05) {
+                            cardioPreRampedIdx = nextSeg.index;
+                        }
+                    }
                 }
             }
 
@@ -549,11 +558,15 @@ public class WorkoutForegroundService extends Service {
                         NativeBleBridge.releaseSpinErg(handler, cardioSpinDeviceId);
                     }
                 } else if ("treadmill".equals(cardioEquipment) && !cardioTreadTargetUrl.isEmpty() && cur.mph > 0.4) {
-                    String targetUrl = String.format(Locale.US, "%s/api/target?mph=%.1f", cardioTreadTargetUrl, cur.mph);
-                    if (cur.incline >= 0.0) {
-                        targetUrl = String.format(Locale.US, "%s&incline=%.1f", targetUrl, cur.incline);
+                    if (cardioPreRampedIdx == cur.index) {
+                        cardioPreRampedIdx = -1;
+                    } else {
+                        String targetUrl = String.format(Locale.US, "%s/api/target?mph=%.1f", cardioTreadTargetUrl, cur.mph);
+                        if (cur.incline >= 0.0) {
+                            targetUrl = String.format(Locale.US, "%s&incline=%.1f", targetUrl, cur.incline);
+                        }
+                        RoomRelayBridge.httpJson(targetUrl, "POST", "{}", 2500, null);
                     }
-                    RoomRelayBridge.httpJson(targetUrl, "POST", "{}", 2500, null);
                 }
                 boolean isEaseDown = "rest".equals(cur.kind) || "float".equals(cur.kind) || "cooldown".equals(cur.kind);
                 if (cardioSound) {
@@ -580,6 +593,20 @@ public class WorkoutForegroundService extends Service {
             cardioWarnedIdx = cur.index;
             touchActivity();
             if (allowAlerts && !appVisible) {
+                if ("treadmill".equals(cardioEquipment)
+                        && !cardioTreadTargetUrl.isEmpty()
+                        && next != null
+                        && next.mph > 0.4
+                        && next.mph > cur.mph + 0.05
+                        && cardioPreRampedIdx != next.index) {
+                    cardioPreRampedIdx = next.index;
+                    String targetUrl = String.format(Locale.US, "%s/api/target?mph=%.1f", cardioTreadTargetUrl, next.mph);
+                    if (next.incline >= 0.0) {
+                        targetUrl = String.format(Locale.US, "%s&incline=%.1f", targetUrl, next.incline);
+                    }
+                    RoomRelayBridge.httpJson(targetUrl, "POST", "{}", 2500, null);
+                    WorkoutServicePlugin.emitCardioSync("preramp", next.index, -1, true);
+                }
                 if (cardioSound) {
                     WorkoutChime.playNamedCached(this, "warn", cardioVolume);
                 }
@@ -637,6 +664,7 @@ public class WorkoutForegroundService extends Service {
             cardioSegs.clear();
             cardioLastNotifiedIdx = -1;
             cardioWarnedIdx = -1;
+            cardioPreRampedIdx = -1;
             cardioCompleteFired = false;
             cardioTransitionFlashUntilMs = 0L;
         }

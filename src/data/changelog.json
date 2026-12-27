@@ -1,5 +1,15 @@
 [
   {
+    "tag": "v0.259",
+    "date": "2026-12-26",
+    "title": "Auto-Tread 5s Upward Pre-Ramp (Walk → Jog Hits Speed on 0:00)",
+    "changes": [
+      "Upward Auto-Tread transitions (such as Warm-Up → Jog, Walk → Jog, and Freestyle Rest → Run) now fire 5 seconds early alongside the pre-warning chime so the Horizon T101 belt reaches jog speed right as your work interval begins.",
+      "Downward transitions (Jog → Walk and Cool-Down) strictly wait for 0:00 so speed never drops before your work block finishes.",
+      "Applied cohesively across both foreground HUD and minimized background WorkoutForegroundService (with zero duplicate triggers on app resume, and automatic speed revert if you add +15s to a walk during the final 5 seconds)."
+    ]
+  },
+  {
     "tag": "v0.258",
     "date": "2026-12-26",
     "title": "Auto-Tread Control (Horizon T101 Upper Master) & Pause Release",

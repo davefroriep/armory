@@ -2,7 +2,9 @@ import { bikeFrame, bikeFresh, hrBeat, hrFresh, live, mergeNativeHr, pushTreadmi
 import { spinLink } from '../ble/devices';
 import { bikeStatusNote, ensureSensors, setRunGpsStatus } from '../ble/sources';
 import { createTreadmillLanFailover, type TreadmillLanFailover } from '../ble/treadmillLan';
-import { createTreadmillController, sanitizeTreadUpperUrl, type TreadmillController } from '../ble/treadmillControl';
+import {
+  createTreadmillController, sanitizeTreadUpperUrl, shouldPreRampTreadmill, type TreadmillController,
+} from '../ble/treadmillControl';
 import { audio, buzz } from '../audio/audio';
 import { computeTransitionBeacon } from '../domain/beacon';
 import { buildNativeCardioSchedule, shouldSuppressLateJsChime } from '../domain/cardioSchedule';
@@ -104,6 +106,8 @@ class Hud {
   private treadLan: TreadmillLanFailover | null = null;
   private treadCtrl: TreadmillController | null = null;
   private lastUpperProbeAt = 0;
+  private preRampedIndex = -1;
+  private freePreRampedBlockStart = -1;
   private gps: GpsTracker | null = null;
   private lastRunSource: RunSourceMode = 'smart';
   private lastManualPushSec = -1;
@@ -387,8 +391,13 @@ class Hud {
     const unload = (e: BeforeUnloadEvent) => { if (this.active) e.preventDefault(); };
     this.offCardioSync = onNativeCardioSync((ev) => {
       if (this.dead) return;
-      if (ev.action === 'transition') {
+      if (ev.action === 'preramp') {
+        if (this.eq === 'treadmill' && ev.segIndex >= 0) {
+          this.preRampedIndex = ev.segIndex;
+        }
+      } else if (ev.action === 'transition') {
         if (ev.segIndex > this.nativeHandledIndex) this.nativeHandledIndex = ev.segIndex;
+        if (this.preRampedIndex === ev.segIndex) this.preRampedIndex = -1;
         if (this.eq === 'spin' && ev.watts > 0) {
           this.lastErgMode = 1;
           this.lastErgWatts = ev.watts;
@@ -851,12 +860,14 @@ class Hud {
         void putMeta(this.rec.meta);
       }
       this.refreshFreestyleTimeline(true, this.active ? this.engine.elapsed(now) : 0);
-      if (this.engine.state === 'running') {
-        this.pushAutoTreadTarget(this.currentTreadSegment(now), { immediate: false });
-        if (this.freestyle.mode === 'rest' && this.freestyle.restCountdownSec != null) {
-          this.syncNativeCardio(false, now);
-        }
+    if (this.engine.state === 'running') {
+      this.preRampedIndex = -1;
+      this.freePreRampedBlockStart = -1;
+      this.pushAutoTreadTarget(this.currentTreadSegment(now), { immediate: false });
+      if (this.freestyle.mode === 'rest' && this.freestyle.restCountdownSec != null) {
+        this.syncNativeCardio(false, now);
       }
+    }
       this.loop();
       return;
     }
@@ -872,6 +883,7 @@ class Hud {
     }
     this.refreshProfileBars();
     if (this.engine.state === 'running') {
+      this.preRampedIndex = -1;
       this.pushAutoTreadTarget(this.currentTreadSegment(now), { immediate: false });
       this.syncNativeCardio(false, now);
     }
@@ -890,12 +902,14 @@ class Hud {
         void putMeta(this.rec.meta);
       }
       this.refreshFreestyleTimeline(true, this.active ? this.engine.elapsed(now) : 0);
-      if (this.engine.state === 'running') {
-        this.pushAutoTreadTarget(this.currentTreadSegment(now), { immediate: false });
-        if (this.freestyle.mode === 'rest' && this.freestyle.restCountdownSec != null) {
-          this.syncNativeCardio(false, now);
-        }
+    if (this.engine.state === 'running') {
+      this.preRampedIndex = -1;
+      this.freePreRampedBlockStart = -1;
+      this.pushAutoTreadTarget(this.currentTreadSegment(now), { immediate: false });
+      if (this.freestyle.mode === 'rest' && this.freestyle.restCountdownSec != null) {
+        this.syncNativeCardio(false, now);
       }
+    }
       this.loop();
       return;
     }
@@ -910,6 +924,7 @@ class Hud {
     }
     this.refreshProfileBars();
     if (this.engine.state === 'running') {
+      this.preRampedIndex = -1;
       this.pushAutoTreadTarget(this.currentTreadSegment(now), { immediate: false });
       this.syncNativeCardio(false, now);
     }
@@ -925,15 +940,22 @@ class Hud {
       const intoSec = this.active ? Math.max(0, elapsed - this.freestyle.blockStartSec) : 0;
       const res = adjustFreestyleRestTime(this.freestyle, deltaSec, intoSec, this.active);
       if (!res.changed) return;
+      const wasPreRamped = this.freePreRampedBlockStart === this.freestyle.blockStartSec;
       this.freestyle = res.state;
       this.freeWarnedBlockStart = -1;
+      this.freePreRampedBlockStart = -1;
       updateSettings({ freestyleTread: freestylePrefsFromState(this.freestyle) });
       if (this.rec && !this.guest) {
         this.rec.meta.freestyleState = this.freestyle;
         void putMeta(this.rec.meta);
       }
       this.refreshFreestyleTimeline(true, elapsed);
-      if (this.engine.state === 'running') this.syncNativeCardio(false, now);
+      if (this.engine.state === 'running') {
+        if (wasPreRamped && deltaSec > 0) {
+          this.pushAutoTreadTarget(this.currentTreadSegment(now), { immediate: true, force: true });
+        }
+        this.syncNativeCardio(false, now);
+      }
       this.loop();
       return;
     }
@@ -942,6 +964,8 @@ class Hud {
     const intoSec = ready ? 0 : loc!.into;
     const res = adjustPlannedTreadDuration(this.p.segments, idx, deltaSec, intoSec, ready);
     if (!res.changed) return;
+    const wasPreRamped = this.preRampedIndex === idx + 1;
+    this.preRampedIndex = -1;
     this.p = { ...this.p, segments: res.segments };
     this.engine.setProgram(this.p);
     if (this.rec && !this.guest) {
@@ -949,7 +973,12 @@ class Hud {
       void putMeta(this.rec.meta);
     }
     this.refreshProfileBars();
-    if (this.engine.state === 'running') this.syncNativeCardio(false, now);
+    if (this.engine.state === 'running') {
+      if (wasPreRamped && deltaSec > 0) {
+        this.pushAutoTreadTarget(this.currentTreadSegment(now), { immediate: true, force: true });
+      }
+      this.syncNativeCardio(false, now);
+    }
     this.loop();
   }
 
@@ -960,6 +989,7 @@ class Hud {
     const elapsed = active ? this.engine.elapsed(now) : 0;
     this.freestyle = toggleFreestyleMode(this.freestyle, elapsed, active);
     this.freeWarnedBlockStart = -1;
+    this.freePreRampedBlockStart = -1;
     this.nativeHandledIndex = -1;
     this.lockSince = null;
     if (active && this.engine.state === 'running') this.lastBeaconTransitionAt = now;
@@ -984,6 +1014,7 @@ class Hud {
     const intoSec = active ? Math.max(0, elapsed - this.freestyle.blockStartSec) : 0;
     this.freestyle = toggleFreestyleRestOpenEnded(this.freestyle, intoSec, active);
     this.freeWarnedBlockStart = -1;
+    this.freePreRampedBlockStart = -1;
     this.nativeHandledIndex = -1;
     updateSettings({ freestyleTread: freestylePrefsFromState(this.freestyle) });
     if (this.rec && !this.guest) {
@@ -1030,6 +1061,7 @@ class Hud {
       void putMeta(this.rec.meta);
     }
     if (getSettings().haptics) buzz([20]);
+    this.preRampedIndex = -1;
     this.rebuildTimelineDom();
     if (this.engine.state === 'running') {
       this.pushAutoTreadTarget(this.currentTreadSegment(now), { immediate: false });
@@ -1085,6 +1117,7 @@ class Hud {
           this.rec.meta.releasedGates = this.engine.exportReleased();
           void putMeta(this.rec.meta);
         }
+        this.preRampedIndex = -1;
         this.pushAutoTreadTarget(this.currentTreadSegment(), { immediate: true, force: true });
         this.syncNativeCardio(false);
         if (getSettings().haptics) buzz([60]);
@@ -1475,6 +1508,8 @@ class Hud {
     this.lastBeaconTransitionAt = null;
     this.nativeHandledIndex = -1;
     this.nativeHandledComplete = false;
+    this.preRampedIndex = -1;
+    this.freePreRampedBlockStart = -1;
     workoutKeepAlive.startWorkout('cardio', {
       title: this.guest ? `Guest · ${this.p.name}` : `Armory Fit · ${this.p.name}`,
       text: 'Starting…',
@@ -1526,6 +1561,8 @@ class Hud {
     this.engine.pause(now);
     this.pausedAtMs = now;
     this.lastBeaconTransitionAt = null;
+    this.preRampedIndex = -1;
+    this.freePreRampedBlockStart = -1;
     audio.setMetronome(false, null);
     this.releaseErg();
     this.releaseAutoTread();
@@ -1733,14 +1770,26 @@ class Hud {
     if (this.isFreeTread && running && freeTick) {
       if (freeTick.warning5s && this.freeWarnedBlockStart !== this.freestyle.blockStartSec) {
         this.freeWarnedBlockStart = this.freestyle.blockStartSec;
-        if (!isNative() || !this.nativeScheduleActive || !(typeof document !== 'undefined' && document.hidden)) {
+        const hidden = typeof document !== 'undefined' && document.hidden;
+        if (!isNative() || !this.nativeScheduleActive || !hidden) {
+          if (this.freestyle.mode === 'rest' && this.freestyle.restCountdownSec != null && shouldPreRampTreadmill({
+            curMph: this.freestyle.restMph,
+            nextMph: this.freestyle.runMph,
+            curDurationSec: this.freestyle.restCountdownSec,
+            remainingSec: freeTick.remainingSec ?? 5,
+          })) {
+            this.freePreRampedBlockStart = this.freestyle.blockStartSec;
+            this.pushAutoTreadTarget(freestyleOppositeSegment(this.freestyle), { immediate: true, force: true });
+          }
           if (st.chime) audio.warn();
           if (st.haptics) buzz([60, 40, 60]);
         }
       }
       if (freeTick.expired) {
+        const wasPreRamped = this.freePreRampedBlockStart === this.freestyle.blockStartSec;
         this.freestyle = toggleFreestyleMode(this.freestyle, elapsed, true);
         this.freeWarnedBlockStart = -1;
+        this.freePreRampedBlockStart = -1;
         this.lockSince = null;
         this.lastBeaconTransitionAt = now;
         if (this.rec && !this.guest) {
@@ -1758,7 +1807,9 @@ class Hud {
         this.nativeHandledIndex = -1;
         this.syncNativeCardio(false, now);
         if (!suppress) {
-          this.pushAutoTreadTarget(freestyleCurrentSegment(this.freestyle, elapsed, false), { immediate: true, force: true });
+          if (!wasPreRamped) {
+            this.pushAutoTreadTarget(freestyleCurrentSegment(this.freestyle, elapsed, false), { immediate: true, force: true });
+          }
           const isEaseDown = loc.seg?.kind === 'rest' || loc.seg?.kind === 'float' || loc.seg?.kind === 'cooldown';
           if (st.chime) {
             if (isEaseDown) audio.chimeDown();
@@ -1792,10 +1843,31 @@ class Hud {
     this.syncErg(running, seg);
     if (running) this.rec?.tick(elapsed, targetRpm);
 
+    // Planned treadmill 5s pre-ramp on upward speed transitions ONLY (REST/WALK -> JOG)
+    if (!this.isFreeTread && running && this.eq === 'treadmill' && loc.seg && loc.next && this.isAutoTreadActive()) {
+      const nextIdx = loc.index + 1;
+      const hidden = typeof document !== 'undefined' && document.hidden;
+      const bgOwned = isNative() && this.nativeScheduleActive && hidden;
+      const waitingOnHrNow = !!this.gateState?.waiting && !this.gateState.timerOnly;
+      const curDurSec = this.p.segments[loc.index]?.seconds ?? loc.seg.seconds;
+      if (!bgOwned && this.preRampedIndex !== nextIdx && shouldPreRampTreadmill({
+        curMph: loc.seg.mph,
+        nextMph: loc.next.mph,
+        curDurationSec: curDurSec,
+        remainingSec: loc.remaining,
+        waitingOnHr: waitingOnHrNow,
+      })) {
+        this.preRampedIndex = nextIdx;
+        this.pushAutoTreadTarget(loc.next, { immediate: true, force: true });
+      }
+    }
+
     // transitions
     if (!this.isFreeTread && running && loc.index !== this.lastIndex) {
       if (this.lastIndex >= 0 && this.p.segments.length) {
         this.lastBeaconTransitionAt = now;
+        const alreadyPreRamped = this.preRampedIndex === loc.index;
+        if (alreadyPreRamped) this.preRampedIndex = -1;
         const suppress = shouldSuppressLateJsChime({
           isNative: isNative(),
           hidden: typeof document !== 'undefined' && document.hidden,
@@ -1805,7 +1877,9 @@ class Hud {
           nativeHandledIndex: this.nativeHandledIndex,
         });
         if (!suppress) {
-          this.pushAutoTreadTarget(loc.seg, { immediate: true, force: true });
+          if (!alreadyPreRamped) {
+            this.pushAutoTreadTarget(loc.seg, { immediate: true, force: true });
+          }
           const isEaseDown = loc.seg?.kind === 'rest' || loc.seg?.kind === 'float' || loc.seg?.kind === 'cooldown';
           if (st.chime) {
             if (isEaseDown) audio.chimeDown();

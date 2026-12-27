@@ -37,7 +37,7 @@ export interface NativeRestEvent {
 }
 
 export interface NativeCardioEvent {
-  action: 'transition' | 'complete';
+  action: 'transition' | 'complete' | 'preramp';
   segIndex: number;
   watts: number;
   background: boolean;

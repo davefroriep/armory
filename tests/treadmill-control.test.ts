@@ -6,6 +6,7 @@ import {
   clampTreadTargetIncline,
   clampTreadTargetMph,
   createTreadmillController,
+  shouldPreRampTreadmill,
   type TreadHttpFn,
 } from '../src/ble/treadmillControl';
 import { buildNativeCardioSchedule } from '../src/domain/cardioSchedule';
@@ -113,5 +114,31 @@ describe('Treadmill Upper Master Auto-Tread controller', () => {
     expect(sched!.treadTargetUrl).toBe('http://192.168.1.10');
     expect(sched!.segments[1].mph).toBe(5.0);
     expect(sched!.segments[1].incline).toBe(tr.segments[1].incline ?? -1);
+  });
+
+  it('pre-ramps 5s early ONLY on upward speed transitions, never downward or short blocks', () => {
+    // WALK 3.3 -> JOG 5.5 at 5.0s remaining -> YES
+    expect(shouldPreRampTreadmill({
+      curMph: 3.3, nextMph: 5.5, curDurationSec: 60, remainingSec: 4.9,
+    })).toBe(true);
+    // Earlier than 5s remaining -> NO
+    expect(shouldPreRampTreadmill({
+      curMph: 3.3, nextMph: 5.5, curDurationSec: 60, remainingSec: 5.2,
+    })).toBe(false);
+    // JOG 5.5 -> WALK 3.3 (downward) -> NEVER pre-ramp early
+    expect(shouldPreRampTreadmill({
+      curMph: 5.5, nextMph: 3.3, curDurationSec: 180, remainingSec: 3.0,
+    })).toBe(false);
+    // Same speed (incline-only) -> NO
+    expect(shouldPreRampTreadmill({
+      curMph: 5.5, nextMph: 5.5, curDurationSec: 180, remainingSec: 3.0,
+    })).toBe(false);
+    // Waiting on HR gate or ultra-short block -> NO
+    expect(shouldPreRampTreadmill({
+      curMph: 3.3, nextMph: 5.5, curDurationSec: 60, remainingSec: 3.0, waitingOnHr: true,
+    })).toBe(false);
+    expect(shouldPreRampTreadmill({
+      curMph: 3.3, nextMph: 5.5, curDurationSec: 6, remainingSec: 3.0,
+    })).toBe(false);
   });
 });

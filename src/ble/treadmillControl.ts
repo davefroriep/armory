@@ -1,6 +1,31 @@
 import { isNative, nativeHttpJson } from '../native/service';
 
 export const DEFAULT_TREAD_UPPER_URL = 'http://192.168.1.10';
+export const TREAD_PRE_RAMP_LEAD_SEC = 5;
+
+export interface PreRampCheckArgs {
+  curMph: number | null | undefined;
+  nextMph: number | null | undefined;
+  curDurationSec: number;
+  remainingSec: number;
+  waitingOnHr?: boolean;
+  leadSec?: number;
+}
+
+/**
+ * Fires Auto-Tread 5s early ONLY on upward speed transitions (e.g. WALK 3.3 -> JOG 5.5)
+ * so the T101 belt reaches jog speed right as the work block starts. Downward transitions
+ * (JOG -> WALK / COOL-DOWN) always wait for 0:00 so speed never drops early.
+ */
+export function shouldPreRampTreadmill(a: PreRampCheckArgs): boolean {
+  const lead = a.leadSec ?? TREAD_PRE_RAMP_LEAD_SEC;
+  if (a.waitingOnHr) return false;
+  if (a.nextMph == null || !Number.isFinite(a.nextMph) || a.nextMph < 0.5) return false;
+  const cur = a.curMph != null && Number.isFinite(a.curMph) ? a.curMph : 0;
+  if (a.nextMph <= cur + 0.05) return false;
+  if (a.curDurationSec < lead + 3) return false;
+  return a.remainingSec <= lead && a.remainingSec > 0.15;
+}
 
 export type TreadTargetState =
   | 'idle'
