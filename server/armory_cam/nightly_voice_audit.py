@@ -1943,35 +1943,11 @@ def _ntfy_actions_for_report(tailnet_url: str, lan_url: str) -> str:
     return f"view, Open Report, {lan_url}"
 
 
-def assess_audit_anomalies(
-    summary: dict[str, Any],
-    live_events: Sequence[dict[str, Any]] | None = None,
-) -> dict[str, Any]:
-    """Evaluate whether the overnight audit warrants a pre-07:30 Antigravity sanity review."""
-    sc = summary.get("scorecard") or {}
-    tuning = summary.get("tuning") or {}
-    base_sweep = summary.get("baselineSweep") or {}
-    events = list(live_events or [])
-
-    reasons: list[str] = []
-    missed = int(sc.get("missed") or 0)
-    false_ducks = int(sc.get("falseDucks") or 0)
-    false_emits = int(sc.get("falseEmits") or 0)
-    total_cmds = int(sc.get("totalCommands") or 0)
-    sweep_landed = int(base_sweep.get("landed") or 0)
-
-    if missed > 0:
-        reasons.append(f"{missed} missed command(s)")
-    if false_ducks > 0 or false_emits > 0:
-        reasons.append(f"{false_ducks} false duck(s) / {false_emits} false emit(s)")
-    if tuning.get("applied") or bool(tuning.get("recommendedDelta")):
-        reasons.append("Config tuning proposed/applied")
-    if total_cmds > 0 and sweep_landed == 0:
-        reasons.append(f"Streaming sweep landed 0/{total_cmds} commands")
-
+def _compute_aec_stats(live_events: Sequence[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Summarize active Line-In AEC telemetry (`lineInDb`, `erleDb`) from `voice_events.jsonl`."""
     aec_ldbs: list[float] = []
     aec_erles: list[float] = []
-    for ev in events:
+    for ev in (live_events or []):
         if ev.get("aecActive"):
             ldb = float(ev.get("lineInDb") if ev.get("lineInDb") is not None else -99.0)
             erle = float(ev.get("erleDb") or 0.0)
@@ -1981,20 +1957,63 @@ def assess_audit_anomalies(
 
     aec_stats: dict[str, Any] = {"count": len(aec_erles)}
     if aec_erles:
-        med_ldb = round(float(np.median(aec_ldbs)), 1) if aec_ldbs else -99.0
-        p90_ldb = round(float(np.percentile(aec_ldbs, 90)), 1) if aec_ldbs else -99.0
-        med_erle = round(float(np.median(aec_erles)), 1)
-        p90_erle = round(float(np.percentile(aec_erles, 90)), 1)
         aec_stats.update(
             {
-                "lineInMedianDb": med_ldb,
-                "lineInP90Db": p90_ldb,
-                "erleMedianDb": med_erle,
-                "erleP90Db": p90_erle,
+                "lineInMedianDb": round(float(np.median(aec_ldbs)), 1) if aec_ldbs else -99.0,
+                "lineInP90Db": round(float(np.percentile(aec_ldbs, 90)), 1) if aec_ldbs else -99.0,
+                "erleMedianDb": round(float(np.median(aec_erles)), 1),
+                "erleP90Db": round(float(np.percentile(aec_erles, 90)), 1),
             }
         )
-        if len(aec_erles) >= 20 and med_ldb < -50.0 and p90_erle < 8.0:
-            reasons.append(f"Weak Line-In/ERLE while AEC active (median {med_ldb:.1f} dB, p90 ERLE {p90_erle:.1f} dB)")
+    return aec_stats
+
+
+def assess_audit_anomalies(
+    summary: dict[str, Any],
+    live_events: Sequence[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Evaluate whether the overnight audit warrants a pre-07:30 Antigravity sanity review."""
+    sc = summary.get("scorecard") or {}
+    tuning = summary.get("tuning") or {}
+    base_sweep = summary.get("baselineSweep") or {}
+    after_action = summary.get("afterAction") or {}
+    adj = after_action.get("adjustedScorecard") or {}
+    events = list(live_events or [])
+
+    reasons: list[str] = []
+    raw_missed = int(sc.get("missed") or 0)
+    raw_false_ducks = int(sc.get("falseDucks") or 0)
+    raw_false_emits = int(sc.get("falseEmits") or 0)
+    if adj:
+        missed = max(0, raw_missed - int(adj.get("excludedHallucinations") or 0))
+        false_ducks = int(adj.get("trueFalseDucks")) if adj.get("trueFalseDucks") is not None else raw_false_ducks
+        false_emits = int(adj.get("trueFalseEmits")) if adj.get("trueFalseEmits") is not None else raw_false_emits
+    else:
+        missed = raw_missed
+        false_ducks = raw_false_ducks
+        false_emits = raw_false_emits
+    total_cmds = int(sc.get("totalCommands") or 0)
+    sweep_landed = int(base_sweep.get("landed") or 0)
+
+    if missed > 0:
+        reasons.append(f"{missed} missed command(s)")
+    if false_ducks > 0 or false_emits > 0:
+        reasons.append(f"{false_ducks} false duck(s) / {false_emits} false emit(s)")
+    if tuning.get("applied") or bool(tuning.get("recommendedDelta")):
+        reasons.append("Config tuning proposed/applied")
+    if total_cmds > 0 and sweep_landed == 0 and missed > 0:
+        reasons.append(f"Streaming sweep landed 0/{total_cmds} commands")
+
+    aec_stats = _compute_aec_stats(events)
+    if (
+        int(aec_stats.get("count") or 0) >= 20
+        and float(aec_stats.get("lineInMedianDb", -99.0)) < -50.0
+        and float(aec_stats.get("erleP90Db", 0.0)) < 8.0
+    ):
+        reasons.append(
+            f"Weak Line-In/ERLE while AEC active (median {aec_stats['lineInMedianDb']:.1f} dB, "
+            f"p90 ERLE {aec_stats['erleP90Db']:.1f} dB)"
+        )
 
     veto_sum = summary.get("lineInVeto") or {}
     veto_active_min = float(veto_sum.get("activeMin") or 0.0)
@@ -2301,7 +2320,7 @@ def diagnose_audit_after_action(
     sc = summary.get("scorecard") or {}
     cmds = list(summary.get("commands") or [])
     anomalies = summary.get("anomalies") or {}
-    aec_stats = anomalies.get("aecStats") or {}
+    aec_stats = anomalies.get("aecStats") or _compute_aec_stats(events)
     tuning = summary.get("tuning") or {}
 
     ducks = [ev for ev in events if ev.get("kind") == "wake_tier1" and not _is_vetoed_wake_event(ev)]
@@ -2389,14 +2408,14 @@ def diagnose_audit_after_action(
                     f"and was dropped by Tier-2 because the mic had already disarmed."
                 )
                 proposed_fix = (
-                    "Increase post-wake end_silence_ms (390 -> 520 ms) and open a 3.0s silent local-command "
-                    "continuation window after high-confidence idle_tv_non_local drops (>= 0.72)."
+                    "Consider increasing post-wake end_silence_ms or extending the post-drop local-command "
+                    "continuation window if mid-command pauses keep splitting utterances."
                 )
                 _add_mod(
-                    "Post-wake end-silence tolerance raised (390 -> 520 ms) so mid-command pauses or self-corrections don't clip early."
+                    "Review post-wake end-silence tolerance so mid-command pauses or self-corrections don't clip early."
                 )
                 _add_mod(
-                    "3.0s silent idle local-command continuation window after high-confidence OWW (>= 0.72) catches split follow-ups without holding TV duck."
+                    "Check idle local-command continuation window after high-confidence OWW wakes so split follow-ups aren't dropped."
                 )
             else:
                 category = "command_grammar_gap_idle_drop"
@@ -2418,10 +2437,10 @@ def diagnose_audit_after_action(
                 f"OWW peak {eff_oww:.3f}); no live wake trigger occurred."
             )
             proposed_fix = (
-                "Tighten audit unbiased confirmation window around each candidate slice so adjacent commands don't validate background speech."
+                "No live voice change needed — likely background speech or offline audit prompt bleed."
             )
             _add_mod(
-                "Tightened audit unbiased verification window (-0.8s to +2.5s) to prevent adjacent real commands from validating background speech."
+                "No live voice change needed for likely background/TV crosstalk picked up by offline audit Whisper."
             )
         elif near_asr_drops:
             asr_ev = near_asr_drops[0]
@@ -2488,6 +2507,13 @@ def diagnose_audit_after_action(
     # Check if any reported "falseEmits" were actually localHandled real gym commands missed by audit Whisper
     unmatched_emit_analyses: list[dict[str, Any]] = []
     likely_real_false_emits = 0
+    credited_local_duck_indices: set[int] = set()
+    unmatched_duck_indices = [
+        di
+        for di, ev in enumerate(ducks)
+        if di not in used_di_duck
+        and not any(abs(int(ev.get("tsMs") or 0) - int(c.get("ts_ms") or 0)) <= 4_000 for c in cmds)
+    ]
     for ev in utterances:
         if not ev.get("emitted") or _is_synthetic_button_emit(ev):
             continue
@@ -2506,17 +2532,27 @@ def diagnose_audit_after_action(
         txt = str(ev.get("transcript") or "").strip()
         if ev.get("localHandled"):
             likely_real_false_emits += 1
+            # Credit any paired Tier-1 wake duck that immediately preceded this real local command
+            best_di: int | None = None
+            best_dt = 999_999
+            for di in unmatched_duck_indices:
+                if di in credited_local_duck_indices:
+                    continue
+                d_ts = int(ducks[di].get("tsMs") or 0)
+                dt = ts_ms - d_ts
+                if -3_000 <= dt <= 20_000 and abs(dt) < best_dt:
+                    best_dt = abs(dt)
+                    best_di = di
+            if best_di is not None:
+                credited_local_duck_indices.add(best_di)
             unmatched_emit_analyses.append(
                 {
                     "clock": _fmt_clock(ts_ms),
                     "transcript": txt,
                     "ackText": str(ev.get("ackText") or ""),
                     "category": "likely_real_command_missed_by_audit",
-                    "note": "Live pipeline executed a valid local command that audit Whisper likely misheard phonetically (e.g. 'Hey George').",
+                    "note": "Live pipeline executed a valid local command that offline audit Whisper did not transcribe; credited toward verified catch rate (no live voice fix needed).",
                 }
-            )
-            _add_mod(
-                "Expanded audit fuzzy wake matcher (e.g. 'Hey George' + gym command hint) so real local-handled commands aren't miscounted as false emits."
             )
         else:
             unmatched_emit_analyses.append(
@@ -2542,14 +2578,26 @@ def diagnose_audit_after_action(
 
     raw_total = int(sc.get("totalCommands") or 0)
     raw_landed = int(sc.get("landed") or 0)
+    raw_missed = int(sc.get("missed") or 0)
+    raw_false_ducks = int(sc.get("falseDucks") or 0)
     raw_false_emits = int(sc.get("falseEmits") or 0)
+    credited_local_ducks = len(credited_local_duck_indices)
     adj_total = max(0, raw_total - likely_hallucinations + likely_real_false_emits)
     adj_landed = raw_landed + likely_real_false_emits
+    adj_missed = max(0, raw_missed - likely_hallucinations)
+    adj_false_ducks = max(0, raw_false_ducks - credited_local_ducks)
     adj_false_emits = max(0, raw_false_emits - likely_real_false_emits)
     adj_rate = round((adj_landed / adj_total) * 100.0, 1) if adj_total else 100.0
 
-    if not mods and int(sc.get("missed") or 0) == 0 and raw_false_emits == 0 and int(sc.get("falseDucks") or 0) == 0:
-        headline = "Clean night — 100% of spoken wake commands landed with zero false ducks or false emits."
+    if not mods and adj_missed == 0 and adj_false_emits == 0 and adj_false_ducks == 0:
+        if likely_real_false_emits > 0 or likely_hallucinations > 0:
+            headline = (
+                f"Clean night — verified catch rate {adj_landed}/{adj_total} ({adj_rate:.1f}%) "
+                f"after excluding {likely_hallucinations} likely background/prompt hallucination(s) "
+                f"and crediting {likely_real_false_emits} local-handled command(s) missed by offline audit Whisper."
+            )
+        else:
+            headline = "Clean night — 100% of spoken wake commands landed with zero false ducks or false emits."
     else:
         headline = (
             f"Verified catch rate {adj_landed}/{adj_total} ({adj_rate:.1f}%) after excluding "
@@ -2564,9 +2612,12 @@ def diagnose_audit_after_action(
         "adjustedScorecard": {
             "realCommandsTotal": adj_total,
             "realCommandsLanded": adj_landed,
+            "realCommandsMissed": adj_missed,
             "realHitRatePct": adj_rate,
             "excludedHallucinations": likely_hallucinations,
             "creditedLocalEmits": likely_real_false_emits,
+            "creditedLocalDucks": credited_local_ducks,
+            "trueFalseDucks": adj_false_ducks,
             "trueFalseEmits": adj_false_emits,
         },
     }
@@ -2920,21 +2971,24 @@ def build_morning_ntfy_payload(summary: dict[str, Any], md_path: Path) -> dict[s
         extra_bits.append(f"Push-to-talk: {sc['manualWakeEmits']}")
     extra_suffix = f" ({', '.join(extra_bits)})" if extra_bits else ""
 
-    if int(sc["totalCommands"]) == 0:
+    disp_total = int(adj.get("realCommandsTotal", sc["totalCommands"])) if adj else int(sc["totalCommands"])
+    disp_landed = int(adj.get("realCommandsLanded", sc["landed"])) if adj else int(sc["landed"])
+    disp_missed = int(adj.get("realCommandsMissed", sc["missed"])) if adj else int(sc["missed"])
+    disp_pct = float(adj.get("realHitRatePct", sc["hitRatePct"])) if adj else float(sc["hitRatePct"])
+    disp_fd = int(adj["trueFalseDucks"]) if adj and adj.get("trueFalseDucks") is not None else int(sc["falseDucks"])
+    disp_fe = int(adj["trueFalseEmits"]) if adj and adj.get("trueFalseEmits") is not None else int(sc["falseEmits"])
+
+    if disp_total == 0:
         title = f"Armory Voice Audit ({date_str}): 0 wake cmds"
         parts = [
-            f"No wake-word commands found — False ducks/emits: {sc['falseDucks']}/{sc['falseEmits']}{extra_suffix}."
+            f"No wake-word commands found — False ducks/emits: {disp_fd}/{disp_fe}{extra_suffix}."
         ]
     else:
-        disp_landed = int(adj.get("realCommandsLanded", sc["landed"])) if adj else int(sc["landed"])
-        disp_total = int(adj.get("realCommandsTotal", sc["totalCommands"])) if adj else int(sc["totalCommands"])
-        disp_pct = float(adj.get("realHitRatePct", sc["hitRatePct"])) if adj else float(sc["hitRatePct"])
-        disp_fe = int(adj.get("trueFalseEmits", sc["falseEmits"])) if adj else int(sc["falseEmits"])
         title = f"Armory Voice Audit ({date_str}): {disp_landed}/{disp_total} ({disp_pct:.0f}%)"
         parts = [
             f"Landed {disp_landed}/{disp_total} ({disp_pct:.1f}%) — "
             f"Tier-1 duck: {sc['tier1Hits']}, Tier-2 rescue: {sc['tier2Hits']}, "
-            f"False ducks/emits: {sc['falseDucks']}/{disp_fe}{extra_suffix}."
+            f"False ducks/emits: {disp_fd}/{disp_fe}{extra_suffix}."
         ]
     if miss_analyses:
         diag_txt = "; ".join(f"{m['clock']} ({m['category']})" for m in miss_analyses[:3])
@@ -2981,7 +3035,7 @@ def build_morning_ntfy_payload(summary: dict[str, Any], md_path: Path) -> dict[s
         )
     parts.append("Tap notification to open full After-Action Report.")
 
-    tags = "white_check_mark,microphone" if sc["missed"] == 0 and sc["falseEmits"] == 0 else "microphone,bar_chart"
+    tags = "white_check_mark,microphone" if disp_missed == 0 and disp_fe == 0 and disp_fd == 0 else "microphone,bar_chart"
     priority = "default"
     return {
         "date": date_str,
@@ -3533,9 +3587,9 @@ def run_audit(
         ),
         **({"asrShadow": asr_shadow} if int(asr_shadow.get("clipCount") or 0) > 0 else {}),
     }
+    summary["afterAction"] = diagnose_audit_after_action(summary, live_events)
     anomaly_info = assess_audit_anomalies(summary, live_events)
     summary["anomalies"] = anomaly_info
-    summary["afterAction"] = diagnose_audit_after_action(summary, live_events)
 
     md_path = audits_dir / f"{report_slug}_voice_audit.md"
     json_path = audits_dir / f"{report_slug}_voice_audit.json"

@@ -14734,6 +14734,155 @@ class ArmoryCamTests(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_voice_audit_local_credit_no_false_review_and_action_endpoints(self) -> None:
+        import armory_cam_server as ac
+        import nightly_voice_audit as nva
+
+        # 1. Credited localHandled command clears paired falseDuck + falseEmit, emits 0 stale proposals, and suppresses false review
+        base_ts = 1_798_304_331_000
+        live_events = [
+            {"tsMs": base_ts, "kind": "wake_tier1", "wakeWord": "hey jarvis", "score": 0.97, "threshold": 0.46},
+            {
+                "tsMs": base_ts + 12_600,
+                "utteranceTsMs": base_ts + 4_000,
+                "kind": "utterance",
+                "tier": "tier1_oww",
+                "emitted": True,
+                "localHandled": True,
+                "transcript": "Hey Jarvis, close gym.",
+                "ackText": "✓ Gym closed",
+            },
+        ]
+        summary = {
+            "date": "2026-12-26",
+            "generatedAt": "2026-12-27T04:47:05",
+            "elapsedSec": 100.0,
+            "whisperDevice": "cuda/int8_float16",
+            "audioMinutes": 66.9,
+            "refCoveragePct": 96.7,
+            "wakeWords": ["hey jarvis"],
+            "windows": [{"startMs": base_ts - 3_600_000, "endMs": base_ts + 120_000}],
+            "scorecard": {
+                "source": "voice_events.jsonl",
+                "totalCommands": 0,
+                "landed": 0,
+                "tier1Hits": 0,
+                "tier2Hits": 0,
+                "missed": 0,
+                "falseDucks": 1,
+                "falseEmits": 1,
+                "btButtonEmits": 11,
+                "manualWakeEmits": 3,
+                "hitRatePct": 100.0,
+                "tier1RatePct": 100.0,
+                "score": -20.0,
+            },
+            "baselineSweep": {"label": "hey_jarvis_v0.1 thr=0.46", "score": 30.0, "landed": 0, "total_commands": 0},
+            "leaderboard": [],
+            "commands": [],
+            "tuning": {"applied": False, "proposed": False, "reason": "Skipped", "recommendedDelta": {}},
+        }
+        aa = nva.diagnose_audit_after_action(summary, live_events)
+        summary["afterAction"] = aa
+        adj = aa["adjustedScorecard"]
+        self.assertEqual(adj["realCommandsTotal"], 1)
+        self.assertEqual(adj["realCommandsLanded"], 1)
+        self.assertEqual(adj["creditedLocalDucks"], 1)
+        self.assertEqual(adj["trueFalseDucks"], 0)
+        self.assertEqual(adj["trueFalseEmits"], 0)
+        self.assertEqual(aa["proposedModifications"], [])
+        self.assertIn("Clean night", aa["headline"])
+
+        anom = nva.assess_audit_anomalies(summary, live_events)
+        summary["anomalies"] = anom
+        self.assertFalse(anom["needsReview"])
+        self.assertEqual(anom["reasons"], [])
+
+        ntfy = nva.build_morning_ntfy_payload(summary, Path("2026-12-26_voice_audit.md"))
+        self.assertIn("1/1 (100%)", ntfy["title"])
+        self.assertIn("False ducks/emits: 0/0", ntfy["message"])
+        self.assertIn("white_check_mark", ntfy["tags"])
+
+        # 2. Interactive /api/voice/audits/<slug>/{dismiss,reopen,apply-tune,rollback-tune}
+        tmp = Path(tempfile.mkdtemp(prefix="armory_voice_actions_"))
+        try:
+            audits_dir = tmp / "audits"
+            audits_dir.mkdir(parents=True, exist_ok=True)
+            staged_summary = dict(summary)
+            staged_summary["date"] = "2026-12-27"
+            staged_summary["tuning"] = {
+                "applied": False,
+                "proposed": True,
+                "reason": "Sweep improved Tier-1 rate (+12%)",
+                "recommendedDelta": {"wakeThreshold": 0.41},
+            }
+            staged_summary["anomalies"] = {"needsReview": True, "reasons": ["Config tuning proposed/applied"], "aecStats": {}}
+            (audits_dir / "2026-12-27_voice_audit.json").write_text(json.dumps(staged_summary), encoding="utf-8")
+            (audits_dir / "2026-12-27_voice_audit.md").write_text("# Audit 2026-12-27\n", encoding="utf-8")
+            (audits_dir / "pending_ai_review.json").write_text(
+                json.dumps({
+                    "date": "2026-12-27",
+                    "proposedDelta": {"wakeThreshold": 0.41},
+                    "tuningReason": "Sweep improved Tier-1 rate (+12%)",
+                    "reviewed": False,
+                }),
+                encoding="utf-8",
+            )
+
+            svc = ac.ArmoryCamService(
+                root_dir=tmp,
+                ntfy_topic="TestTopic",
+                voice_autostart=False,
+                share_publish_enabled=False,
+            )
+            try:
+                orig_thr = round(float(svc.voice_cfg.wake_threshold), 2)
+                app = ac.create_app(svc)
+                client = app.test_client()
+
+                # Detail includes pendingReview and liveVoiceConfig
+                det = client.get("/api/voice/audits/2026-12-27").get_json()
+                self.assertTrue(det["ok"])
+                self.assertEqual(det["pendingReview"]["proposedDelta"]["wakeThreshold"], 0.41)
+                self.assertIn("wakeThreshold", det["liveVoiceConfig"])
+
+                # Dismiss marks reviewed and clears pending_ai_review.json
+                r_dis = client.post("/api/voice/audits/2026-12-27/dismiss", json={"verdictTitle": "Looks good"})
+                self.assertEqual(r_dis.status_code, 200)
+                self.assertTrue(r_dis.get_json()["review"]["reviewed"])
+                self.assertFalse((audits_dir / "pending_ai_review.json").exists())
+
+                # Reopen removes dismissal cleanly
+                r_re = client.post("/api/voice/audits/2026-12-27/reopen", json={})
+                self.assertEqual(r_re.status_code, 200)
+                self.assertIsNone(r_re.get_json()["review"])
+
+                # Apply-tune updates live voice_cfg and creates rollback snapshot
+                r_ap = client.post("/api/voice/audits/2026-12-27/apply-tune", json={})
+                self.assertEqual(r_ap.status_code, 200)
+                ap_j = r_ap.get_json()
+                self.assertTrue(ap_j["applied"])
+                self.assertEqual(ap_j["delta"]["wakeThreshold"], 0.41)
+                self.assertAlmostEqual(float(svc.voice_cfg.wake_threshold), 0.41, places=2)
+                self.assertTrue((audits_dir / ap_j["rollbackFile"]).is_file())
+
+                # Rollback-tune restores original threshold
+                r_rb = client.post("/api/voice/audits/2026-12-27/rollback-tune", json={})
+                self.assertEqual(r_rb.status_code, 200)
+                rb_j = r_rb.get_json()
+                self.assertTrue(rb_j["ok"])
+                self.assertAlmostEqual(float(svc.voice_cfg.wake_threshold), orig_thr, places=2)
+                self.assertTrue(rb_j["review"]["rolledBack"])
+
+                # Bad slug rejected across action endpoints
+                self.assertEqual(client.post("/api/voice/audits/bad.slug!/dismiss", json={}).status_code, 400)
+                self.assertEqual(client.post("/api/voice/audits/bad.slug!/apply-tune", json={}).status_code, 400)
+                self.assertEqual(client.post("/api/voice/audits/bad.slug!/rollback-tune", json={}).status_code, 400)
+            finally:
+                svc.stop_background()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_cube_wake_verify_resume_and_error_chime_pcm(self) -> None:
         import display_control as dc
         import room_voice as rv

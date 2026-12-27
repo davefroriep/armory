@@ -19,6 +19,21 @@
   select,.btn{background:#16233b;color:var(--fg);border:1px solid var(--line);border-radius:9px;padding:8px 11px;font:600 13px/1.2 inherit;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px}
   select{max-width:260px}
   .btn:hover{background:#1f3152}
+  .btn:disabled{opacity:.55;cursor:not-allowed}
+  .btn.ok{background:rgba(34,197,94,.18);border-color:rgba(34,197,94,.55);color:#86efac}
+  .btn.ok:hover{background:rgba(34,197,94,.28)}
+  .btn.warn{background:rgba(245,158,11,.16);border-color:rgba(245,158,11,.5);color:#fcd34d}
+  .btn.warn:hover{background:rgba(245,158,11,.26)}
+  .btn.sm{padding:6px 10px;font-size:12px}
+  .act-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px}
+  .act-msg{font-size:12px;color:#94a3b8}
+  .act-msg.ok{color:#86efac}
+  .act-msg.bad{color:#fca5a5}
+  .tune-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-top:10px}
+  .tune-chip{background:var(--card2);border:1px solid var(--line);border-radius:9px;padding:8px 10px;font-size:12.5px}
+  .tune-chip .k{color:var(--mut);font-size:11px;text-transform:uppercase;letter-spacing:.03em;font-weight:700}
+  .tune-chip .v{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-weight:700;margin-top:2px;color:#f8fafc}
+  .tune-chip .arrow{color:var(--ok)}
   .pill{display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:999px;font-size:11.5px;font-weight:700;border:1px solid var(--line);background:#172338;color:#cbd5e1}
   .pill.ok{background:rgba(34,197,94,.16);border-color:rgba(34,197,94,.5);color:#86efac}
   .pill.warn{background:rgba(245,158,11,.16);border-color:rgba(245,158,11,.5);color:#fcd34d}
@@ -83,6 +98,9 @@ const sel = document.getElementById('reportSelect');
 const metaEl = document.getElementById('metaLine');
 const contentEl = document.getElementById('content');
 
+let currentData = null;
+let auditListCache = [];
+
 function esc(s){
   return String(s == null ? '' : s).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
 }
@@ -100,6 +118,8 @@ function catLabel(cat){
     split_utterance_idle_drop: ['Split Utterance / Idle Drop', 'warn'],
     command_grammar_gap_idle_drop: ['Grammar Gap / Idle Drop', 'warn'],
     likely_tv_crosstalk_or_hallucination: ['Likely TV / Audit Hallucination', 'acc'],
+    oww_woke_asr_dropped: ['OWW Woke / ASR Dropped', 'warn'],
+    oww_triggered_not_emitted: ['OWW Triggered / Not Emitted', 'warn'],
     oww_below_threshold: ['OWW Below Threshold', 'warn'],
     low_snr_or_weak_aec: ['Low SNR / Acoustic Masking', 'bad'],
     likely_real_command_missed_by_audit: ['Real Command (Audit Misheard)', 'ok'],
@@ -115,20 +135,80 @@ function initialSlug(){
   return '';
 }
 
+function renderAuditSelectOptions(audits, selectedSlug){
+  auditListCache = audits;
+  if (!audits.length) {
+    sel.innerHTML = '<option value="">No audits</option>';
+    return;
+  }
+  sel.innerHTML = audits.map(a => {
+    const l = a.adjustedLanded != null ? a.adjustedLanded : (a.landed || 0);
+    const t = a.adjustedTotal != null ? a.adjustedTotal : (a.totalCommands || 0);
+    const badge = a.hasPendingTune ? ' 🔧' : (a.reviewed ? ' ✓' : (a.needsReview ? ' ⚠' : ''));
+    return `<option value="${esc(a.slug)}">${esc(a.date)} (${l}/${t})${badge}</option>`;
+  }).join('');
+  if (selectedSlug) sel.value = selectedSlug;
+}
+
+async function refreshAuditList(selectedSlug){
+  try {
+    const listResp = await fetch('/api/voice/audits').then(x => x.json());
+    const audits = Array.isArray(listResp.audits) ? listResp.audits : [];
+    renderAuditSelectOptions(audits, selectedSlug);
+  } catch {}
+}
+
+function buildAntigravityPrompt(data){
+  const s = data.summary || {};
+  const aa = s.afterAction || {};
+  const adj = aa.adjustedScorecard || {};
+  const missA = Array.isArray(aa.missAnalyses) ? aa.missAnalyses : [];
+  const emitA = Array.isArray(aa.unmatchedEmitAnalyses) ? aa.unmatchedEmitAnalyses : [];
+  const mods = Array.isArray(aa.proposedModifications) ? aa.proposedModifications : [];
+  const lines = [
+    `Review Armory Voice Audit ${s.date || data.slug} (verified ${adj.realCommandsLanded ?? (s.scorecard||{}).landed ?? 0}/${adj.realCommandsTotal ?? (s.scorecard||{}).totalCommands ?? 0}):`,
+  ];
+  if (aa.headline) lines.push(`Summary: ${aa.headline}`);
+  for (const m of missA) {
+    lines.push(`- Miss ${m.clock} (${m.category}): "${m.transcript}" — ${m.rootCause}`);
+  }
+  for (const u of emitA) {
+    lines.push(`- Unmatched emit ${u.clock} (${u.category}): "${u.transcript}" — ${u.note}`);
+  }
+  if (mods.length) {
+    lines.push('Proposed modifications:');
+    mods.forEach((m, i) => lines.push(`${i + 1}. ${m}`));
+  }
+  lines.push('Check the live voice logs and let me know which fix makes sense to apply.');
+  return lines.join('\n');
+}
+
 function renderReport(data){
+  currentData = data;
   const s = data.summary || {};
   const sc = s.scorecard || {};
   const aa = s.afterAction || {};
   const adj = aa.adjustedScorecard || {};
   const rev = data.review || null;
+  const pendingRev = data.pendingReview || null;
+  const liveCfg = data.liveVoiceConfig || {};
   const anom = s.anomalies || {};
   const aec = anom.aecStats || {};
+  const tuning = s.tuning || {};
   const cmds = Array.isArray(s.commands) ? s.commands : [];
   const lb = Array.isArray(s.leaderboard) ? s.leaderboard.slice(0, 10) : [];
   const missA = Array.isArray(aa.missAnalyses) ? aa.missAnalyses : [];
   const emitA = Array.isArray(aa.unmatchedEmitAnalyses) ? aa.unmatchedEmitAnalyses : [];
   const mods = Array.isArray(aa.proposedModifications) ? aa.proposedModifications : [];
   const windows = Array.isArray(s.windows) ? s.windows : [];
+
+  const stagedDelta = (pendingRev && pendingRev.proposedDelta && Object.keys(pendingRev.proposedDelta).length)
+    ? pendingRev.proposedDelta
+    : ((tuning.recommendedDelta && Object.keys(tuning.recommendedDelta).length) ? tuning.recommendedDelta : {});
+  const deltaKeys = Object.keys(stagedDelta);
+  const tuneApplied = Boolean((rev && rev.tuneApplied && !rev.rolledBack) || (tuning.applied && !(rev && rev.rolledBack)));
+  const rollbackFile = (rev && rev.rollbackFile) || tuning.rollbackFile || '';
+  const hasRollback = Boolean(tuneApplied && rollbackFile);
 
   metaEl.textContent = `${s.date || data.slug} · ${Number(s.audioMinutes || 0).toFixed(1)} min audio (${windows.length} window${windows.length===1?'':'s'}) · Line-In Ref ${Number(s.refCoveragePct || 0).toFixed(1)}% · Generated ${s.generatedAt || '—'}`;
 
@@ -137,27 +217,71 @@ function renderReport(data){
     html += `<div class="banner">
       <div class="banner-title"><span>✅ ${esc(rev.verdictTitle || 'Reviewed Verdict')}</span><span class="pill ok">Verified ${esc(rev.reviewedAt || '')}</span></div>
       <div class="banner-body">${esc(rev.verdictBody || '')}</div>
+      <div class="act-row">
+        ${hasRollback ? `<button class="btn warn sm" id="bannerRollbackBtn" type="button">↩ Rollback Tune</button>` : ''}
+        ${rev.dismissedByUser ? `<button class="btn sm" id="reopenBtn" type="button">↺ Undo Dismiss</button>` : ''}
+        <span class="act-msg" id="bannerActionMsg"></span>
+      </div>
     </div>`;
-  } else if (anom.needsReview) {
+  } else if (anom.needsReview || pendingRev) {
+    const reasons = (anom.reasons && anom.reasons.length) ? anom.reasons : ((pendingRev && pendingRev.anomalies && pendingRev.anomalies.reasons) || []);
     html += `<div class="banner warn">
-      <div class="banner-title"><span>⚠️ Flagged for Review</span><span class="pill warn">${esc((anom.reasons || []).join(' · '))}</span></div>
+      <div class="banner-title"><span>⚠️ Flagged for Review</span><span class="pill warn">${esc(reasons.join(' · ') || 'Needs review')}</span></div>
       <div class="banner-body">${esc(aa.headline || 'Automated diagnostics & proposed modifications below.')}</div>
+      <div class="act-row">
+        <button class="btn ok sm" id="dismissBtn" type="button">✓ Mark Reviewed / Dismiss</button>
+        <span class="act-msg" id="bannerActionMsg"></span>
+      </div>
     </div>`;
   }
 
   const trueLanded = adj.realCommandsTotal != null ? `${adj.realCommandsLanded}/${adj.realCommandsTotal}` : `${sc.landed || 0}/${sc.totalCommands || 0}`;
   const truePct = adj.realHitRatePct != null ? `${Number(adj.realHitRatePct).toFixed(1)}%` : `${Number(sc.hitRatePct || 0).toFixed(1)}%`;
+  const trueFd = adj.trueFalseDucks != null ? adj.trueFalseDucks : (sc.falseDucks || 0);
   const trueFe = adj.trueFalseEmits != null ? adj.trueFalseEmits : (sc.falseEmits || 0);
+  const rawFd = sc.falseDucks || 0;
+  const rawFe = sc.falseEmits || 0;
+  const falseHint = (trueFd !== rawFd || trueFe !== rawFe)
+    ? `Raw audit: ${rawFd} / ${rawFe} (credited local cmd)`
+    : `Raw false emits: ${rawFe}`;
 
   html += `<div class="kpis">
     <div class="kpi"><div class="lbl">Verified Catch Rate</div><div class="val" style="color:var(--ok)">${esc(truePct)}</div><div class="hint">${esc(trueLanded)} real cmds (raw ${sc.landed||0}/${sc.totalCommands||0})</div></div>
     <div class="kpi"><div class="lbl">Tier-1 / Tier-2</div><div class="val">${sc.tier1Hits||0} / ${sc.tier2Hits||0}</div><div class="hint">OWW instant duck / silent rescue</div></div>
-    <div class="kpi"><div class="lbl">False Ducks / Emits</div><div class="val">${sc.falseDucks||0} / ${trueFe}</div><div class="hint">Raw false emits: ${sc.falseEmits||0}</div></div>
+    <div class="kpi"><div class="lbl">False Ducks / Emits</div><div class="val">${trueFd} / ${trueFe}</div><div class="hint">${esc(falseHint)}</div></div>
     <div class="kpi"><div class="lbl">Clicker / PTT</div><div class="val">${sc.btButtonEmits||0} / ${sc.manualWakeEmits||0}</div><div class="hint">Hardware triggers</div></div>
     <div class="kpi"><div class="lbl">AEC ERLE</div><div class="val">${aec.count ? `${Number(aec.erleMedianDb||0).toFixed(1)} dB` : '—'}</div><div class="hint">${aec.count ? `p90 ${Number(aec.erleP90Db||0).toFixed(1)} dB · Ref med ${Number(aec.lineInMedianDb||-99).toFixed(1)} dB` : 'No active AEC samples'}</div></div>
   </div>`;
 
-  html += `<div class="card"><h2><span>🔍 After-Action Diagnosis &amp; Proposed Modifications</span><span class="pill acc">${mods.length} proposal${mods.length===1?'':'s'}</span></h2>`;
+  if (deltaKeys.length || tuneApplied || (rev && rev.rolledBack)) {
+    const shownDelta = (rev && rev.appliedDelta && Object.keys(rev.appliedDelta).length) ? rev.appliedDelta : (tuning.delta && Object.keys(tuning.delta).length ? tuning.delta : stagedDelta);
+    const showKeys = Object.keys(shownDelta);
+    const tunePill = tuneApplied
+      ? '<span class="pill ok">Applied (Revertible)</span>'
+      : (rev && rev.rolledBack ? '<span class="pill">Rolled Back</span>' : '<span class="pill warn">Ready to Apply</span>');
+    html += `<div class="card"><h2><span>🎛️ Safe Config Tune</span>${tunePill}</h2>`;
+    html += `<div style="color:#cbd5e1;font-size:13px">${esc((pendingRev && pendingRev.tuningReason) || tuning.reason || 'Bounded voice parameter adjustment.')}</div>`;
+    if (showKeys.length) {
+      html += `<div class="tune-grid">`;
+      for (const k of showKeys) {
+        const curVal = liveCfg[k] != null ? liveCfg[k] : '—';
+        html += `<div class="tune-chip"><div class="k">${esc(k)}</div><div class="v">${esc(curVal)} <span class="arrow">→</span> ${esc(shownDelta[k])}</div></div>`;
+      }
+      html += `</div>`;
+    }
+    html += `<div class="act-row">`;
+    if (!tuneApplied && deltaKeys.length) {
+      html += `<button class="btn ok" id="applyTuneBtn" type="button">⚡ Apply Safe Tune</button>`;
+    }
+    if (hasRollback) {
+      html += `<button class="btn warn" id="rollbackTuneBtn" type="button">↩ Rollback Tune</button>`;
+    }
+    html += `<span class="act-msg" id="tuneActionMsg"></span></div></div>`;
+  }
+
+  const propPillClass = mods.length ? 'acc' : 'ok';
+  const propPillText = mods.length ? `${mods.length} follow-up${mods.length===1?'':'s'}` : 'No action needed';
+  html += `<div class="card"><h2><span>🔍 After-Action Diagnosis</span><span class="pill ${propPillClass}">${esc(propPillText)}</span></h2>`;
   if (aa.headline) html += `<div style="margin-bottom:10px;color:#cbd5e1;font-size:13px">${esc(aa.headline)}</div>`;
   if (missA.length || emitA.length) {
     html += `<div class="diag-list">`;
@@ -185,9 +309,9 @@ function renderReport(data){
     html += `<div style="color:var(--ok);font-size:13px">No missed commands or false triggers to diagnose.</div>`;
   }
   if (mods.length) {
-    html += `<h3 style="margin:14px 0 7px;font-size:13.5px;color:#7dd3fc">Actionable Modifications to Reduce Future Misses</h3><ol class="mod-list">`;
+    html += `<h3 style="margin:14px 0 7px;font-size:13.5px;color:#7dd3fc">Follow-Up Notes &amp; Code Proposals</h3><ol class="mod-list">`;
     for (const mod of mods) html += `<li>${esc(mod)}</li>`;
-    html += `</ol>`;
+    html += `</ol><div class="act-row"><button class="btn sm" id="copyPromptBtn" type="button">📋 Copy Prompt for Antigravity</button><span class="act-msg" id="copyPromptMsg"></span></div>`;
   }
   html += `</div>`;
 
@@ -203,7 +327,7 @@ function renderReport(data){
     }
     html += `</div>`;
   } else {
-    html += `<div style="color:var(--mut)">No wake-word commands detected in this session.</div>`;
+    html += `<div style="color:var(--mut)">No wake-word commands detected by offline audit Whisper in this session.</div>`;
   }
   html += `</div>`;
 
@@ -220,6 +344,66 @@ function renderReport(data){
   }
 
   contentEl.innerHTML = html;
+
+  async function runPostAction(endpoint, btn, msgEl, workingLabel){
+    if (!btn) return;
+    const orig = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = workingLabel;
+    if (msgEl) { msgEl.className = 'act-msg'; msgEl.textContent = ''; }
+    try {
+      const resp = await fetch(`/api/voice/audits/${encodeURIComponent(data.slug)}/${endpoint}`, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: '{}',
+      });
+      const res = await resp.json();
+      if (!resp.ok || !res.ok) throw new Error(res.error || `HTTP ${resp.status}`);
+      await refreshAuditList(data.slug);
+      await loadSlug(data.slug);
+    } catch (err) {
+      btn.disabled = false;
+      btn.textContent = orig;
+      if (msgEl) {
+        msgEl.className = 'act-msg bad';
+        msgEl.textContent = String(err && err.message || err);
+      }
+    }
+  }
+
+  const dismissBtn = document.getElementById('dismissBtn');
+  if (dismissBtn) {
+    dismissBtn.onclick = () => runPostAction('dismiss', dismissBtn, document.getElementById('bannerActionMsg'), 'Saving…');
+  }
+  const reopenBtn = document.getElementById('reopenBtn');
+  if (reopenBtn) {
+    reopenBtn.onclick = () => runPostAction('reopen', reopenBtn, document.getElementById('bannerActionMsg'), 'Reopening…');
+  }
+  const applyTuneBtn = document.getElementById('applyTuneBtn');
+  if (applyTuneBtn) {
+    applyTuneBtn.onclick = () => runPostAction('apply-tune', applyTuneBtn, document.getElementById('tuneActionMsg'), 'Applying…');
+  }
+  const rollbackTuneBtn = document.getElementById('rollbackTuneBtn');
+  if (rollbackTuneBtn) {
+    rollbackTuneBtn.onclick = () => runPostAction('rollback-tune', rollbackTuneBtn, document.getElementById('tuneActionMsg'), 'Rolling back…');
+  }
+  const bannerRollbackBtn = document.getElementById('bannerRollbackBtn');
+  if (bannerRollbackBtn) {
+    bannerRollbackBtn.onclick = () => runPostAction('rollback-tune', bannerRollbackBtn, document.getElementById('bannerActionMsg'), 'Rolling back…');
+  }
+  const copyPromptBtn = document.getElementById('copyPromptBtn');
+  if (copyPromptBtn) {
+    copyPromptBtn.onclick = async () => {
+      const msgEl = document.getElementById('copyPromptMsg');
+      try {
+        await navigator.clipboard.writeText(buildAntigravityPrompt(data));
+        copyPromptBtn.textContent = '✓ Copied Prompt';
+        if (msgEl) { msgEl.className = 'act-msg ok'; msgEl.textContent = 'Paste into Antigravity to act on this note.'; }
+      } catch {
+        if (msgEl) { msgEl.className = 'act-msg bad'; msgEl.textContent = 'Clipboard unavailable on HTTP; copy Raw Audit Markdown below.'; }
+      }
+    };
+  }
   const copyBtn = document.getElementById('copyMdBtn');
   if (copyBtn) {
     copyBtn.onclick = async () => {
@@ -257,13 +441,12 @@ sel.onchange = () => loadSlug(sel.value);
     const listResp = await fetch('/api/voice/audits').then(x => x.json());
     const audits = Array.isArray(listResp.audits) ? listResp.audits : [];
     if (!audits.length) {
-      sel.innerHTML = '<option value="">No audits</option>';
+      renderAuditSelectOptions([], '');
       return loadSlug('');
     }
-    sel.innerHTML = audits.map(a => `<option value="${esc(a.slug)}">${esc(a.date)} (${a.landed}/${a.totalCommands})${a.reviewed ? ' ✓' : ''}</option>`).join('');
     const wanted = initialSlug();
     const chosen = (wanted && audits.some(a => a.slug === wanted)) ? wanted : audits[0].slug;
-    sel.value = chosen;
+    renderAuditSelectOptions(audits, chosen);
     await loadSlug(chosen);
   } catch (e) {
     contentEl.innerHTML = `<div class="card empty">Failed to load audit list: ${esc(e && e.message || e)}</div>`;

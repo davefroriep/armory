@@ -19697,10 +19697,41 @@ def create_app(service: ArmoryCamService) -> Flask:
         resp.headers["Cache-Control"] = "no-store"
         return resp
 
+    def _voice_audit_safe_live_cfg() -> dict[str, Any]:
+        service._refresh_config_if_changed()
+        nva = _import_voice_audit_mod()
+        with service.lock:
+            cur = service.voice_cfg.to_dict()
+        return {k: cur.get(k) for k in ("wakeWord", *nva.SAFE_PARAM_BOUNDS) if k in cur}
+
+    def _load_voice_audit_summary(slug: str) -> tuple[str, dict[str, Any] | None, tuple[Response, int] | None]:
+        clean_slug = str(slug or "").strip()
+        if not _VOICE_AUDIT_SLUG_RE.match(clean_slug):
+            return clean_slug, None, (jsonify({"ok": False, "error": "Invalid audit slug"}), 400)
+        audits_dir = service.root / "audits"
+        json_p = audits_dir / f"{clean_slug}_voice_audit.json"
+        if not json_p.is_file():
+            return clean_slug, None, (jsonify({"ok": False, "error": f"Audit {clean_slug} not found"}), 404)
+        try:
+            summary = json.loads(json_p.read_text(encoding="utf-8"))
+        except Exception as exc:
+            return clean_slug, None, (jsonify({"ok": False, "error": f"Failed to parse audit JSON: {exc}"}), 500)
+        return clean_slug, summary, None
+
     @app.get("/api/voice/audits")
     def api_voice_audits() -> Response:
         audits_dir = service.root / "audits"
         items: list[dict[str, Any]] = []
+        pending_date = ""
+        pending_has_delta = False
+        pending_p = audits_dir / "pending_ai_review.json"
+        if pending_p.is_file():
+            try:
+                p_obj = json.loads(pending_p.read_text(encoding="utf-8"))
+                pending_date = str(p_obj.get("date") or "")
+                pending_has_delta = bool(isinstance(p_obj.get("proposedDelta"), dict) and p_obj.get("proposedDelta"))
+            except Exception:
+                pass
         if audits_dir.is_dir():
             files = sorted(audits_dir.glob("*_voice_audit.json"), key=lambda p: p.name, reverse=True)
             for p in files:
@@ -19714,6 +19745,8 @@ def create_app(service: ArmoryCamService) -> Flask:
                 date_str = str(data.get("date") or slug[:10])
                 sc = data.get("scorecard") or {}
                 anom = data.get("anomalies") or {}
+                adj = (data.get("afterAction") or {}).get("adjustedScorecard") or {}
+                tuning = data.get("tuning") or {}
                 rev_p = audits_dir / f"reviewed_{date_str}.json"
                 rev_data: dict[str, Any] = {}
                 if rev_p.is_file():
@@ -19721,18 +19754,27 @@ def create_app(service: ArmoryCamService) -> Flask:
                         rev_data = json.loads(rev_p.read_text(encoding="utf-8"))
                     except Exception:
                         rev_data = {}
+                rec_delta = tuning.get("recommendedDelta") if isinstance(tuning.get("recommendedDelta"), dict) else {}
+                has_pending_tune = bool(
+                    (rec_delta or (pending_date == date_str and pending_has_delta))
+                    and not tuning.get("applied")
+                    and not rev_data.get("tuneApplied")
+                )
                 items.append({
                     "slug": slug,
                     "date": date_str,
                     "generatedAt": data.get("generatedAt", ""),
                     "totalCommands": int(sc.get("totalCommands") or 0),
                     "landed": int(sc.get("landed") or 0),
+                    "adjustedTotal": int(adj.get("realCommandsTotal")) if adj.get("realCommandsTotal") is not None else int(sc.get("totalCommands") or 0),
+                    "adjustedLanded": int(adj.get("realCommandsLanded")) if adj.get("realCommandsLanded") is not None else int(sc.get("landed") or 0),
                     "missed": int(sc.get("missed") or 0),
                     "falseDucks": int(sc.get("falseDucks") or 0),
                     "falseEmits": int(sc.get("falseEmits") or 0),
                     "hitRatePct": float(sc.get("hitRatePct") or 0.0),
                     "needsReview": bool(anom.get("needsReview")),
                     "reviewed": bool(rev_data.get("reviewed")),
+                    "hasPendingTune": has_pending_tune,
                     "verdictTitle": str(rev_data.get("verdictTitle") or ""),
                 })
         resp = jsonify({"ok": True, "audits": items})
@@ -19741,17 +19783,10 @@ def create_app(service: ArmoryCamService) -> Flask:
 
     @app.get("/api/voice/audits/<slug>")
     def api_voice_audit_detail(slug: str) -> Response:
-        clean_slug = str(slug or "").strip()
-        if not _VOICE_AUDIT_SLUG_RE.match(clean_slug):
-            return jsonify({"ok": False, "error": "Invalid audit slug"}), 400
+        clean_slug, summary, err = _load_voice_audit_summary(slug)
+        if err is not None or summary is None:
+            return err  # type: ignore[return-value]
         audits_dir = service.root / "audits"
-        json_p = audits_dir / f"{clean_slug}_voice_audit.json"
-        if not json_p.is_file():
-            return jsonify({"ok": False, "error": f"Audit {clean_slug} not found"}), 404
-        try:
-            summary = json.loads(json_p.read_text(encoding="utf-8"))
-        except Exception as exc:
-            return jsonify({"ok": False, "error": f"Failed to parse audit JSON: {exc}"}), 500
 
         date_str = str(summary.get("date") or clean_slug[:10])
         if not summary.get("afterAction"):
@@ -19774,15 +19809,260 @@ def create_app(service: ArmoryCamService) -> Flask:
             except Exception:
                 review = None
 
+        pending_review: dict[str, Any] | None = None
+        pending_p = audits_dir / "pending_ai_review.json"
+        if pending_p.is_file():
+            try:
+                p_obj = json.loads(pending_p.read_text(encoding="utf-8"))
+                if str(p_obj.get("date") or "") == date_str:
+                    pending_review = p_obj
+            except Exception:
+                pending_review = None
+
+        live_voice_cfg: dict[str, Any] = {}
+        try:
+            live_voice_cfg = _voice_audit_safe_live_cfg()
+        except Exception:
+            live_voice_cfg = {}
+
         resp = jsonify({
             "ok": True,
             "slug": clean_slug,
             "summary": summary,
             "markdown": markdown,
             "review": review,
+            "pendingReview": pending_review,
+            "liveVoiceConfig": live_voice_cfg,
         })
         resp.headers["Cache-Control"] = "no-store"
         return resp
+
+    @app.post("/api/voice/audits/<slug>/dismiss")
+    def api_voice_audit_dismiss(slug: str) -> Response:
+        clean_slug, summary, err = _load_voice_audit_summary(slug)
+        if err is not None or summary is None:
+            return err  # type: ignore[return-value]
+        audits_dir = service.root / "audits"
+        audits_dir.mkdir(parents=True, exist_ok=True)
+        date_str = str(summary.get("date") or clean_slug[:10])
+        body = request.get_json(silent=True) or {}
+        title = str(body.get("verdictTitle") or "Acknowledged").strip()[:120] or "Acknowledged"
+        note = str(body.get("verdictBody") or "Marked reviewed from Voice Audit viewer.").strip()[:400]
+
+        rev_p = audits_dir / f"reviewed_{date_str}.json"
+        rev_data: dict[str, Any] = {}
+        if rev_p.is_file():
+            try:
+                rev_data = json.loads(rev_p.read_text(encoding="utf-8"))
+            except Exception:
+                rev_data = {}
+
+        now_iso = datetime.now().isoformat(timespec="seconds")
+        rev_data.update({
+            "date": date_str,
+            "slug": clean_slug,
+            "reviewed": True,
+            "dismissedByUser": True,
+            "reviewedAt": now_iso,
+            "verdictTitle": title,
+            "verdictBody": note,
+        })
+        rev_p.write_text(json.dumps(rev_data, indent=2), encoding="utf-8")
+
+        pending_p = audits_dir / "pending_ai_review.json"
+        if pending_p.is_file():
+            try:
+                p_obj = json.loads(pending_p.read_text(encoding="utf-8"))
+                if str(p_obj.get("date") or "") == date_str:
+                    pending_p.unlink(missing_ok=True)
+            except Exception:
+                pass
+
+        return jsonify({"ok": True, "slug": clean_slug, "review": rev_data})
+
+    @app.post("/api/voice/audits/<slug>/reopen")
+    def api_voice_audit_reopen(slug: str) -> Response:
+        clean_slug, summary, err = _load_voice_audit_summary(slug)
+        if err is not None or summary is None:
+            return err  # type: ignore[return-value]
+        audits_dir = service.root / "audits"
+        date_str = str(summary.get("date") or clean_slug[:10])
+        rev_p = audits_dir / f"reviewed_{date_str}.json"
+        review_out: dict[str, Any] | None = None
+        if rev_p.is_file():
+            try:
+                rev_data = json.loads(rev_p.read_text(encoding="utf-8"))
+            except Exception:
+                rev_data = {}
+            if rev_data.get("tuneApplied") or rev_data.get("rollbackFile"):
+                rev_data["reviewed"] = False
+                rev_data["dismissedByUser"] = False
+                rev_p.write_text(json.dumps(rev_data, indent=2), encoding="utf-8")
+                review_out = rev_data
+            else:
+                rev_p.unlink(missing_ok=True)
+        return jsonify({"ok": True, "slug": clean_slug, "review": review_out})
+
+    @app.post("/api/voice/audits/<slug>/apply-tune")
+    def api_voice_audit_apply_tune(slug: str) -> Response:
+        clean_slug, summary, err = _load_voice_audit_summary(slug)
+        if err is not None or summary is None:
+            return err  # type: ignore[return-value]
+        audits_dir = service.root / "audits"
+        audits_dir.mkdir(parents=True, exist_ok=True)
+        date_str = str(summary.get("date") or clean_slug[:10])
+        nva = _import_voice_audit_mod()
+
+        pending_p = audits_dir / "pending_ai_review.json"
+        pending_obj: dict[str, Any] = {}
+        if pending_p.is_file():
+            try:
+                p_raw = json.loads(pending_p.read_text(encoding="utf-8"))
+                if str(p_raw.get("date") or "") == date_str:
+                    pending_obj = p_raw
+            except Exception:
+                pending_obj = {}
+
+        tuning = summary.get("tuning") or {}
+        raw_delta = pending_obj.get("proposedDelta") or tuning.get("recommendedDelta") or {}
+        if not isinstance(raw_delta, dict) or not raw_delta:
+            return jsonify({"ok": False, "error": "No staged safe config tune for this report."}), 400
+
+        safe_delta: dict[str, Any] = {}
+        for k, v in raw_delta.items():
+            if k not in nva.SAFE_PARAM_BOUNDS:
+                continue
+            lo, hi = nva.SAFE_PARAM_BOUNDS[k]
+            safe_delta[k] = round(max(lo, min(hi, float(v))), 2)
+        if not safe_delta:
+            return jsonify({"ok": False, "error": "Staged delta contains no bounded voice parameters."}), 400
+
+        service._refresh_config_if_changed()
+        with service.lock:
+            prev_cfg = service.voice_cfg.to_dict()
+            ts_tag = datetime.now().strftime("%Y%m%d_%H%M%S")
+            rb_path = audits_dir / f"rollback_{ts_tag}.json"
+            reason = str(pending_obj.get("tuningReason") or tuning.get("reason") or "Applied from Voice Audit viewer")
+            rb_payload = {
+                "savedAt": datetime.now().isoformat(timespec="seconds"),
+                "date": date_str,
+                "reason": reason,
+                "previousVoiceConfig": {k: prev_cfg.get(k) for k in nva.SAFE_PARAM_BOUNDS if k in prev_cfg},
+                "fullPreviousVoiceConfig": prev_cfg,
+                "appliedDelta": safe_delta,
+            }
+            rb_path.write_text(json.dumps(rb_payload, indent=2), encoding="utf-8")
+            service.voice_cfg = service.voice.update_config(safe_delta)
+            service.save_config(only_keys={"voice"} if service.role != "all" else None)
+            after_cfg = service.voice_cfg.to_dict()
+
+        rev_p = audits_dir / f"reviewed_{date_str}.json"
+        rev_data: dict[str, Any] = {}
+        if rev_p.is_file():
+            try:
+                rev_data = json.loads(rev_p.read_text(encoding="utf-8"))
+            except Exception:
+                rev_data = {}
+        now_iso = datetime.now().isoformat(timespec="seconds")
+        delta_summary = ", ".join(f"{k}={v}" for k, v in safe_delta.items())
+        rev_data.update({
+            "date": date_str,
+            "slug": clean_slug,
+            "reviewed": True,
+            "dismissedByUser": False,
+            "reviewedAt": now_iso,
+            "tuneApplied": True,
+            "rolledBack": False,
+            "appliedDelta": safe_delta,
+            "rollbackFile": rb_path.name,
+            "verdictTitle": "Safe Tune Applied",
+            "verdictBody": f"Applied {delta_summary} (rollback saved: {rb_path.name}).",
+        })
+        rev_p.write_text(json.dumps(rev_data, indent=2), encoding="utf-8")
+        if pending_obj:
+            pending_p.unlink(missing_ok=True)
+
+        live_cfg = {k: after_cfg.get(k) for k in ("wakeWord", *nva.SAFE_PARAM_BOUNDS) if k in after_cfg}
+        return jsonify({
+            "ok": True,
+            "applied": True,
+            "slug": clean_slug,
+            "delta": safe_delta,
+            "rollbackFile": rb_path.name,
+            "liveVoiceConfig": live_cfg,
+            "review": rev_data,
+        })
+
+    @app.post("/api/voice/audits/<slug>/rollback-tune")
+    def api_voice_audit_rollback_tune(slug: str) -> Response:
+        clean_slug, summary, err = _load_voice_audit_summary(slug)
+        if err is not None or summary is None:
+            return err  # type: ignore[return-value]
+        audits_dir = service.root / "audits"
+        date_str = str(summary.get("date") or clean_slug[:10])
+        nva = _import_voice_audit_mod()
+
+        rev_p = audits_dir / f"reviewed_{date_str}.json"
+        rev_data: dict[str, Any] = {}
+        if rev_p.is_file():
+            try:
+                rev_data = json.loads(rev_p.read_text(encoding="utf-8"))
+            except Exception:
+                rev_data = {}
+
+        raw_rb = str(rev_data.get("rollbackFile") or (summary.get("tuning") or {}).get("rollbackFile") or "").strip()
+        if not raw_rb:
+            return jsonify({"ok": False, "error": "No rollback snapshot recorded for this report."}), 404
+        rb_name = Path(raw_rb).name
+        if not rb_name.startswith("rollback_") or not rb_name.endswith(".json"):
+            return jsonify({"ok": False, "error": "Invalid rollback snapshot filename."}), 400
+        rb_path = (audits_dir / rb_name).resolve()
+        if rb_path.parent != audits_dir.resolve() or not rb_path.is_file():
+            return jsonify({"ok": False, "error": f"Rollback snapshot {rb_name} not found."}), 404
+
+        try:
+            rb_doc = json.loads(rb_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            return jsonify({"ok": False, "error": f"Failed to read rollback snapshot: {exc}"}), 500
+        prev = rb_doc.get("previousVoiceConfig") or rb_doc.get("fullPreviousVoiceConfig") or {}
+        restore_patch = {
+            k: prev[k] for k in nva.SAFE_PARAM_BOUNDS if isinstance(prev, dict) and k in prev and prev[k] is not None
+        }
+        if not restore_patch:
+            return jsonify({"ok": False, "error": "Rollback snapshot had no restorable parameters."}), 400
+
+        service._refresh_config_if_changed()
+        with service.lock:
+            service.voice_cfg = service.voice.update_config(restore_patch)
+            service.save_config(only_keys={"voice"} if service.role != "all" else None)
+            after_cfg = service.voice_cfg.to_dict()
+
+        now_iso = datetime.now().isoformat(timespec="seconds")
+        restored_summary = ", ".join(f"{k}={v}" for k, v in restore_patch.items())
+        rev_data.update({
+            "date": date_str,
+            "slug": clean_slug,
+            "reviewed": True,
+            "reviewedAt": now_iso,
+            "tuneApplied": False,
+            "rolledBack": True,
+            "rolledBackAt": now_iso,
+            "restoredDelta": restore_patch,
+            "rollbackFile": rb_name,
+            "verdictTitle": "Tune Rolled Back",
+            "verdictBody": f"Restored previous voice config ({restored_summary}).",
+        })
+        rev_p.write_text(json.dumps(rev_data, indent=2), encoding="utf-8")
+
+        live_cfg = {k: after_cfg.get(k) for k in ("wakeWord", *nva.SAFE_PARAM_BOUNDS) if k in after_cfg}
+        return jsonify({
+            "ok": True,
+            "slug": clean_slug,
+            "restored": restore_patch,
+            "rollbackFile": rb_name,
+            "liveVoiceConfig": live_cfg,
+            "review": rev_data,
+        })
 
     def _load_clip_review_doc(slug: str) -> dict[str, Any]:
         rev_p = service.root / "audits" / "reviews" / f"{slug}_clip_review.json"
