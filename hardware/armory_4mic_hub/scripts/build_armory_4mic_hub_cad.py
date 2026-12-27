@@ -85,6 +85,14 @@ for _p in (str(PCB_SCRIPTS), str(WATCHDOG_SCRIPTS)):
         sys.path.insert(0, _p)
 
 from drc_engine import verify_3dpcb_drc  # noqa: E402
+from circuit_model import (  # noqa: E402
+    BeepCheckRow,
+    ChecklistItem,
+    CircuitModel,
+    ComponentDef,
+    ConnectorDef,
+    McuPinDef,
+)
 from pcb_helpers import (  # noqa: E402
     CHANNEL_D,
     CHANNEL_W,
@@ -125,6 +133,7 @@ LID_REV = "v1.4"
 BASE_STEP = MODELS_DIR / "armory_4mic_hub_v1_4_base.step"
 LID_STEP = MODELS_DIR / "armory_4mic_hub_v1_4_lid.step"
 SPEC_JSON = SCRATCH_DIR / "armory_4mic_hub_v1_4_spec.json"
+CHECKLIST_JSON = SCRATCH_DIR / "armory_4mic_hub_v1_4_checklist.json"
 
 # ---------------------------------------------------------------------------
 # Master Parametric Dimensions (mm) — Unified Mated Coordinates
@@ -1047,12 +1056,124 @@ def _canonical_net(raw_net: str) -> str:
     return raw_net
 
 
+def build_circuit_model() -> CircuitModel:
+    """
+    Single-Source-of-Truth electrical circuit model for Armory 4-Mic Hub (Rev v1.4).
+    Feeds & validates CAD Z=0 traces, Bench Map key, X-Ray Beep Table, Logical Schematic,
+    and the Inspector's collapsible Bench Checklist drawer (zero drift!).
+    """
+    connectors: list[ConnectorDef] = []
+    for ji, j in enumerate(JACK_SPECS):
+        jid = j["id"]
+        sd_net = "I2S0_SD" if ji < 2 else "I2S1_SD"
+        lr_net = "GND" if j["lr_mode"] == "GND" else f"{jid}_LR"
+        connectors.append(
+            ConnectorDef(
+                ref=jid,
+                label=f'{jid} · {j["station"]}',
+                kind="rj45_t568b",
+                pins={
+                    1: ("SCK", f"{jid}_SCK"),
+                    2: ("GND", "GND"),
+                    3: ("WS",  f"{jid}_WS"),
+                    4: ("GND", "GND"),
+                    5: ("SD",  sd_net),
+                    6: ("GND", "GND"),
+                    7: ("VDD", "3V3_MIC"),
+                    8: ("L/R", lr_net),
+                },
+                meta={"station": j["station"], "i2s": j["i2s"], "lr_mode": j["lr_mode"]},
+            )
+        )
+
+    components: list[ComponentDef] = []
+    mcu_pins: list[McuPinDef] = []
+    for key, pnum, _ry, val, s3_lbl, z0_net, note in DIRECT_RES:
+        cnet = _canonical_net(z0_net)
+        gpio_lbl = s3_lbl.split()[1]
+        mcu_net = "3V3_RAW" if key == "R_RC" else f"{cnet}_MCU"
+        components.append(ComponentDef(key, "resistor", val, cnet, mcu_net, role=note, mount="direct"))
+        mcu_pins.append(McuPinDef("J1", pnum, gpio_lbl, mcu_net, role=note))
+
+    for key, pnum, _ry, val, s3_lbl, sig_name in PD_RES:
+        gpio_lbl = s3_lbl.split()[1]
+        components.append(
+            ComponentDef(key, "resistor", val, "GND", sig_name, role=f"{sig_name} pulldown", optional=True, mount="direct")
+        )
+        mcu_pins.append(McuPinDef("J1", pnum, gpio_lbl, sig_name, role=f"{sig_name} RX Data"))
+
+    mcu_pins.append(McuPinDef("J1", 22, "GND", "GND", role="Unified GND Return"))
+    components.append(ComponentDef("R_PU2", "resistor", "10 kΩ", "J2_LR", "3V3_MIC", role="Upright at J2 & J4", mount="upright"))
+    components.append(ComponentDef("R_PU4", "resistor", "10 kΩ", "J4_LR", "3V3_MIC", role="Upright at J2 & J4", mount="upright"))
+    components.append(ComponentDef("C1", "cap_elec", "47 µF", "3V3_MIC", "GND", role="3.3V bulk filter", mount="cap_bay"))
+    components.append(ComponentDef("C2", "cap_cer", "0.1 µF", "3V3_MIC", "GND", role="3.3V HF bypass (104)", mount="cap_bay"))
+
+    # Derive clock beep checks directly from DIRECT_RES so pin changes propagate automatically!
+    dir_by_net = {r[5]: r for r in DIRECT_RES}
+    beep_checks: list[BeepCheckRow] = [
+        BeepCheckRow("S3 P1 (3V3)",  "S3 P22 (GND)", "> 10 kΩ",  "ZERO power short!",      net="3V3_MIC", severity="critical"),
+        BeepCheckRow("S3 P1 (3V3)",  "J1–J4 Pin 7",  "~10 Ω",    "R_RC + 3× Red hops",     net="3V3_MIC", severity="power"),
+        BeepCheckRow("S3 P22 (GND)", "J1–J4 P2/4/6", "0 Ω beep", "Unified Z=0 GND bus",    net="GND",     severity="normal"),
+        BeepCheckRow("S3 P22 (GND)", "J1 P8 & J3 P8","0 Ω beep", "Left-channel L/R=GND",   net="GND",     severity="normal"),
+        BeepCheckRow("J2/J4 Pin 8",  "J2/J4 Pin 7",  "~10 kΩ",   "R_PU2 / R_PU4 pull-ups", net="J2_LR",   severity="pullup"),
+    ]
+    for j in JACK_SPECS:
+        jid = j["id"]
+        r_sck = dir_by_net[f"{jid}_SCK"]
+        r_ws = dir_by_net[f"{jid}_WS"]
+        g_sck = r_sck[4].split()[1]
+        g_ws = r_ws[4].split()[1]
+        beep_checks.append(
+            BeepCheckRow(
+                f"{jid} P1 / P3",
+                f"S3 {g_sck} / {g_ws}",
+                "~47 Ω",
+                f"{r_sck[0]} (SCK) & {r_ws[0]} (WS)",
+                net=f"{jid}_SCK",
+                severity="clock",
+            )
+        )
+    beep_checks.extend([
+        BeepCheckRow("J1 & J2 Pin 5", f"S3 {PD_RES[0][4]}", "0 Ω beep", "I2S0_SD (100kΩ→GND)", net="I2S0_SD", severity="data"),
+        BeepCheckRow("J3 & J4 Pin 5", f"S3 {PD_RES[1][4]}", "0 Ω beep", "I2S1_SD (100kΩ→GND)", net="I2S1_SD", severity="data"),
+    ])
+
+    assembly_steps = [
+        ChecklistItem("step_1", "1. Dry Fit & Glue (Zero Wires)", "Beep 1 Honbay jack w/ crimped T568B cable: confirm Pin 1 = -Y inner, Pin 8 = +Y outer.", "X-Ray", "J1_SCK"),
+        ChecklistItem("step_2", "1. Dry Fit & Glue (Zero Wires)", "Seat & hot-glue J1–J4 solid along +X latch wall & dividers (ZERO glue on -X open contact face!).", "Bench Map", ""),
+        ChecklistItem("step_3", "2. Drop Discretes & Caps", "Drop R_RC (10 Ω), R1–R8 (47 Ω), R_PD0/1 (100 kΩ opt.), upright R_PU2/4 (10 kΩ), C1 (stripe→GND), C2 (104). Keep S3 right legs unclipped!", "Bench Map", "3V3_MIC"),
+        ChecklistItem("step_4", "3. Underside Z=0 Bare 24 AWG", "Flip Base left↔right (keep antenna UP), press 19 bare 24 AWG traces into Z=0 grooves, stub SD1–4, 3V3_2–4 & GND_POST up.", "Flipped Z=0", "GND"),
+        ChecklistItem("step_5", "3. Underside Z=0 Bare 24 AWG", "Solder RJ45 windows & moats (< 1 s, 330 °C), verify zero solder bridges, seal underside with Kapton/vinyl tape.", "Flipped Z=0", ""),
+        ChecklistItem("step_6", "4. Seat S3 & Topside Landings", "Drop ESP32-S3 right-side up onto piers (USB-C flush at -Y), hot-glue top bare corners only.", "Bench Map", ""),
+        ChecklistItem("step_7", "4. Seat S3 & Topside Landings", "Land 11 bare resistor right legs straight onto S3 J1 pins + bend bare GND_POST stub onto P22 GND.", "Macro", "GND"),
+        ChecklistItem("step_8", "4. Seat S3 & Topside Landings", "Solder 3× Red 3.3V hops (R_RC→3V3_2→3V3_3→3V3_4) & 4× Blue SD hops (SD1→SD2→G5, SD3→SD4→G10).", "X-Ray", "I2S0_SD"),
+        ChecklistItem("step_9", "5. Final Close & Mount", "Pass all Pre-Power Multimeter checks below before plugging USB! Snap Lid shut (open LED stalk over RGB) & mount to joist.", "Internal Mechanics", ""),
+    ]
+
+    return CircuitModel(
+        project="Armory 4-Mic Hub",
+        rev=REV,
+        mcu_profile="ESP32-S3-N16R8",
+        power_rails=["3V3_RAW", "3V3_MIC"],
+        gnd_net="GND",
+        connectors=connectors,
+        components=components,
+        mcu_pins=mcu_pins,
+        extra_beep_checks=beep_checks,
+        assembly_steps=assembly_steps,
+    )
+
+
 def render_drc42_svgs_and_pngs():
-    """Generate Rev v1.4 Gate 5 SVGs + PNGs (Bench Map, X-Ray Overlay, Schematic, Macro, 2-Panel BRep)."""
+    """Generate Rev v1.4 Gate 5 SVGs + PNGs + single-source Checklist JSON (Bench Map, X-Ray, Schematic, Macro, 2-Panel BRep)."""
     import cairosvg
     from build123d import import_step
 
     traces, all_pins, windows, _ = build_z0_netlist()
+    cm = build_circuit_model()
+    cm.validate_circuit(cad_trace_nets=set(traces.keys()), canonicalize_fn=_canonical_net)
+    cm.save_checklist_json(CHECKLIST_JSON)
+    print(f"[PASS] Single-Source CircuitModel verified (0 GPIO hazards, 0 shorts, 100% CAD parity) -> {CHECKLIST_JSON.name}")
     base_solid = import_step(str(BASE_STEP))
     sec_z0 = section(base_solid, section_by=Plane.XY.offset(0.45))
     z0_segs = []
@@ -1329,19 +1450,25 @@ def render_drc42_svgs_and_pngs():
 
     s1.append(f'<rect x="{RX0}" y="88" width="{RW}" height="248" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>')
     s1.append(f'<text x="{RX0+16}" y="114" font-size="14" font-weight="800" fill="#0f172a">1. COMPONENT &amp; 5-BAND RESISTOR KEY (ALLECIN ±1% Blue)</text>')
-    swatch_rows = [
-        ("10 Ω",   "1× R_RC (10 Ω)",       "Brn · Blk · Blk · Gld · Brn", "P1 (3V3) RC filter",         "#fef3c7", "#d97706"),
-        ("47 Ω",   "8× R1–R8 (47 Ω)",      "Yel · Vio · Blk · Gld · Brn", "J1–J4 SCK / WS legs",        "#eff6ff", "#2563eb"),
-        ("10 kΩ",  "2× R_PU2/4 (10 kΩ)",   "Brn · Blk · Blk · Red · Brn", "Upright at J2 &amp; J4",     "#f3e8ff", "#9333ea"),
-        ("100 kΩ", "2× R_PD0/1 (100 kΩ)",  "Brn · Blk · Blk · Org · Brn", "GND → P5 &amp; P16",         "#ccfbf1", "#0f766e"),
-    ]
-    for i, (val, qty_ref, bands_txt, role_txt, bg, bdr) in enumerate(swatch_rows):
+    val_style = {
+        "10 Ω":   ("1× R_RC (10 Ω)",      "P1 (3V3) RC filter", "#fef3c7", "#d97706"),
+        "47 Ω":   ("8× R1–R8 (47 Ω)",     "J1–J4 SCK / WS legs","#eff6ff", "#2563eb"),
+        "10 kΩ":  ("2× R_PU2/4 (10 kΩ)",  "Upright at J2 & J4", "#f3e8ff", "#9333ea"),
+        "100 kΩ": ("2× R_PD0/1 (100 kΩ)", "GND → P5 & P16",     "#ccfbf1", "#0f766e"),
+    }
+    res_groups = cm.derive_resistor_summary()
+    for i, grp in enumerate(res_groups):
+        val = grp["value"]
+        qty_ref, role_txt, bg, bdr = val_style.get(
+            val, (f'{len(grp["refs"])}× {",".join(grp["refs"][:3])} ({val})', ", ".join(grp["roles"][:2]), "#f8fafc", "#64748b")
+        )
+        bands_txt = grp["bands_text"]
         ry = 144 + i * 36
         s1.append(f'<rect x="{RX0+14}" y="{ry-14}" width="{RW-28}" height="30" rx="5" fill="{bg}" stroke="{bdr}" stroke-width="0.9"/>')
         s1.append(svg_mini_resistor_swatch(RX0 + 22, ry + 1, val, 42.0, 13.0))
-        s1.append(f'<text x="{RX0+86}" y="{ry+5}" font-size="11.8" font-weight="800" fill="#0f172a">{qty_ref}</text>')
-        s1.append(f'<text x="{RX0+246}" y="{ry+5}" font-family="Consolas,monospace" font-size="10.8" font-weight="700" fill="#334155">{bands_txt}</text>')
-        s1.append(f'<text x="{RX0+434}" y="{ry+5}" font-size="10.8" font-weight="600" fill="#475569">{role_txt}</text>')
+        s1.append(f'<text x="{RX0+86}" y="{ry+5}" font-size="11.8" font-weight="800" fill="#0f172a">{html.escape(qty_ref)}</text>')
+        s1.append(f'<text x="{RX0+246}" y="{ry+5}" font-family="Consolas,monospace" font-size="10.8" font-weight="700" fill="#334155">{html.escape(bands_txt)}</text>')
+        s1.append(f'<text x="{RX0+434}" y="{ry+5}" font-size="10.8" font-weight="600" fill="#475569">{html.escape(role_txt)}</text>')
     s1.append(f'<text x="{RX0+18}" y="295" font-size="11.5" font-weight="700" fill="#0f172a">• C1 (47 µF Electrolytic): <tspan fill="#15803d">Long leg (+) LEFT → 3.3V</tspan> · <tspan fill="#b91c1c">White stripe (−) RIGHT → GND</tspan></text>')
     s1.append(f'<text x="{RX0+18}" y="317" font-size="11.5" font-weight="700" fill="#0f172a">• C2 (0.1 µF Ceramic): Yellow disc stamped <tspan fill="#a16207">104</tspan> (either way, spans 3.3V ↔ GND)</text>')
 
@@ -1596,26 +1723,27 @@ def render_drc42_svgs_and_pngs():
     sx.append(f'<text x="{RX0+340}" y="404" font-size="10.8" font-weight="800" fill="#f8fafc">EXPECT</text>')
     sx.append(f'<text x="{RX0+420}" y="404" font-size="10.8" font-weight="800" fill="#f8fafc">VERIFIES</text>')
 
-    beep_rows = [
-        ("S3 P1 (3V3)",      "S3 P22 (GND)",      "> 10 kΩ",  "ZERO power short!",       "#fef2f2", "#b91c1c"),
-        ("S3 P1 (3V3)",      "J1–J4 Pin 7",       "~10 Ω",    "R_RC + 3× Red hops",      "#fffbeb", "#92400e"),
-        ("S3 P22 (GND)",     "J1–J4 P2/4/6",      "0 Ω beep", "Unified Z=0 GND bus",     "#f8fafc", "#0f172a"),
-        ("S3 P22 (GND)",     "J1 P8 & J3 P8",     "0 Ω beep", "Left-channel L/R=GND",    "#f8fafc", "#0f172a"),
-        ("J2/J4 Pin 8",      "J2/J4 Pin 7",       "~10 kΩ",   "R_PU2 / R_PU4 pull-ups",  "#faf5ff", "#7e22ce"),
-        ("J1 P1 / P3",       "S3 G6 / G4",        "~47 Ω",    "R1 (SCK) & R2 (WS)",      "#f0fdf4", "#15803d"),
-        ("J2 P1 / P3",       "S3 G17 / G15",      "~47 Ω",    "R3 (SCK) & R4 (WS)",      "#f0fdf4", "#15803d"),
-        ("J3 P1 / P3",       "S3 G9 / G8",        "~47 Ω",    "R5 (SCK) & R6 (WS)",      "#f0fdf4", "#15803d"),
-        ("J4 P1 / P3",       "S3 G13 / G11",      "~47 Ω",    "R7 (SCK) & R8 (WS)",      "#f0fdf4", "#15803d"),
-        ("J1 & J2 Pin 5",    "S3 P5 (G5)",        "0 Ω beep", "I2S0_SD (100kΩ→GND)",     "#eff6ff", "#1d4ed8"),
-        ("J3 & J4 Pin 5",    "S3 P16 (G10)",      "0 Ω beep", "I2S1_SD (100kΩ→GND)",     "#f0f9ff", "#0369a1"),
-    ]
-    for i, (pa, pb, exp, ver, bg, col) in enumerate(beep_rows):
+    sev_palette = {
+        "critical": ("#fef2f2", "#b91c1c"),
+        "power":    ("#fffbeb", "#92400e"),
+        "normal":   ("#f8fafc", "#0f172a"),
+        "pullup":   ("#faf5ff", "#7e22ce"),
+        "clock":    ("#f0fdf4", "#15803d"),
+        "data":     ("#eff6ff", "#1d4ed8"),
+    }
+    for i, brow in enumerate(cm.derive_beep_checks()):
+        bg, col = sev_palette.get(brow.severity, ("#f8fafc", "#0f172a"))
+        if brow.net == "I2S1_SD":
+            bg, col = "#f0f9ff", "#0369a1"
         ry = 418 + i * 32
+        net_attr = f' data-net="{html.escape(brow.net)}"' if brow.net else ""
+        sx.append(f'<g{net_attr}>')
         sx.append(f'<rect x="{RX0+14}" y="{ry}" width="{RW-28}" height="28" rx="4" fill="{bg}" stroke="#e2e8f0" stroke-width="0.8"/>')
-        sx.append(f'<text x="{RX0+24}" y="{ry+18}" font-family="Consolas,monospace" font-size="10.6" font-weight="700" fill="#0f172a">{html.escape(pa)}</text>')
-        sx.append(f'<text x="{RX0+175}" y="{ry+18}" font-family="Consolas,monospace" font-size="10.6" font-weight="700" fill="#0f172a">{html.escape(pb)}</text>')
-        sx.append(f'<text x="{RX0+340}" y="{ry+18}" font-family="Consolas,monospace" font-size="10.8" font-weight="800" fill="{col}">{html.escape(exp)}</text>')
-        sx.append(f'<text x="{RX0+420}" y="{ry+18}" font-size="10.4" font-weight="600" fill="#334155">{html.escape(ver)}</text>')
+        sx.append(f'<text x="{RX0+24}" y="{ry+18}" font-family="Consolas,monospace" font-size="10.6" font-weight="700" fill="#0f172a">{html.escape(brow.probe_a)}</text>')
+        sx.append(f'<text x="{RX0+175}" y="{ry+18}" font-family="Consolas,monospace" font-size="10.6" font-weight="700" fill="#0f172a">{html.escape(brow.probe_b)}</text>')
+        sx.append(f'<text x="{RX0+340}" y="{ry+18}" font-family="Consolas,monospace" font-size="10.8" font-weight="800" fill="{col}">{html.escape(brow.expect)}</text>')
+        sx.append(f'<text x="{RX0+420}" y="{ry+18}" font-size="10.4" font-weight="600" fill="#334155">{html.escape(brow.verifies)}</text>')
+        sx.append("</g>")
 
     # Card 3: Orientation & Cross-Probe Note
     sx.append(f'<rect x="{RX0}" y="796" width="{RW}" height="160" rx="8" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.5"/>')
@@ -1705,15 +1833,19 @@ def render_drc42_svgs_and_pngs():
 
     sch.append(_mcu_pin_l(y_pwr, "P1", "3V3", "3.3 V Out", "#dc2626", "3V3_MIC"))
 
-    # --- 4x RJ45 Jack Blocks on Left (X = 36 .. 252, height 170 each, Y = 88, 282, 476, 670) ---
+    # --- 4x RJ45 Jack Blocks on Left (derived straight from DIRECT_RES & CircuitModel — zero hardcoded GPIO drift!) ---
     jack_y0s = [88.0, 282.0, 476.0, 670.0]
     JX0, JX1 = 36.0, 252.0
-    jack_wiring = [
-        ("R1", "P6",  "G6",  "R2", "P4",  "G4",  "I2S0_SD", "#2563eb"),
-        ("R3", "P10", "G17", "R4", "P8",  "G15", "I2S0_SD", "#2563eb"),
-        ("R5", "P15", "G9",  "R6", "P12", "G8",  "I2S1_SD", "#0284c7"),
-        ("R7", "P19", "G13", "R8", "P17", "G11", "I2S1_SD", "#0284c7"),
-    ]
+    dir_by_net = {r[5]: r for r in DIRECT_RES}
+    jack_wiring = []
+    for ji, j in enumerate(JACK_SPECS):
+        jid = j["id"]
+        r_sck = dir_by_net[f"{jid}_SCK"]
+        r_ws = dir_by_net[f"{jid}_WS"]
+        sck_p, sck_g = r_sck[4].split()
+        ws_p, ws_g = r_ws[4].split()
+        sd_net, sd_col = ("I2S0_SD", "#2563eb") if ji < 2 else ("I2S1_SD", "#0284c7")
+        jack_wiring.append((r_sck[0], sck_p, sck_g, r_ws[0], ws_p, ws_g, sd_net, sd_col))
 
     sd_ys = []
     for ji, j in enumerate(JACK_SPECS):
