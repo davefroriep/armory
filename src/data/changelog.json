@@ -1,5 +1,15 @@
 [
   {
+    "tag": "v0.258",
+    "date": "2026-12-26",
+    "title": "Auto-Tread Control (Horizon T101 Upper Master) & Pause Release",
+    "changes": [
+      "Wired Armory Fit's Smart Tread mode into your Horizon T101 Upper Master controller (192.168.1.10) to drive belt speed and incline automatically on start, resume, planned Galloway/Interval/Disney 10K transitions, Freestyle Run/Rest flips, and debounced cockpit ±0.1 mph / ±0.5% edits.",
+      "Added a height-locked AUTO ON / AUTO OFF toggle pill in the treadmill cockpit (plus status & toggle in the Run Source sheet) that stays hidden away from home Wi-Fi or in Manual/GPS modes, and automatically releases Auto-Tread whenever you press Pause, Finish, or tap a physical treadmill button.",
+      "Extended Android's background WorkoutForegroundService so minimized Galloway/Interval transitions continue adjusting treadmill speed and incline automatically while you watch TV or videos."
+    ]
+  },
+  {
     "tag": "v0.257",
     "date": "2026-12-25",
     "title": "Polar H10 Forever Diagnostic Log, Battery % & Contact-Loss Trends",

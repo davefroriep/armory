@@ -1,6 +1,7 @@
 import { bikeLink, spinLink } from '../ble/devices';
 import { activeBikeKind, activeBikeLink, chipTap, ensureSensors, getRunGpsStatus, isRunSourceActive } from '../ble/sources';
 import { bikeFrame, bikeFresh, linkStatus, live, resetTreadmillOdometer } from '../ble/telemetry';
+import { createTreadmillController, type TreadUpperStatus } from '../ble/treadmillControl';
 import { fmtPace } from '../domain/gps';
 import { getSettings, settingsChanged, updateSettings } from '../store/settings';
 import type { RunSourceMode } from '../types';
@@ -25,6 +26,10 @@ export function openBikeSheet(): void {
   let offLink = () => {};
   let offSettings = () => {};
   let layoutKey = '';
+  let upperStatus: TreadUpperStatus | null = null;
+  const upperCtrl = runSrcMode
+    ? createTreadmillController({ baseUrl: () => getSettings().treadUpperUrl })
+    : null;
 
   const sh = openSheet('<div id="bkBody"></div>', {
     onClose: () => {
@@ -32,6 +37,7 @@ export function openBikeSheet(): void {
       offFrame();
       offLink();
       offSettings();
+      upperCtrl?.dispose();
       activeBikeSheet = null;
     },
   });
@@ -54,6 +60,9 @@ export function openBikeSheet(): void {
           <b>${esc(s.label)}</b><small>${esc(s.sub)}</small>
         </button>`).join('')}
       </div>`;
+      const autoRow = src === 'smart'
+        ? `<div class="alist" style="margin:6px 0 8px"><button type="button" class="aitem" id="bkAutoRow" data-bk="toggle-auto"><b id="bkAutoTitle">Auto-Tread Control</b><small id="bkAutoSub">Checking 192.168.1.10…</small></button></div>`
+        : '';
       if (src === 'smart' && connected) {
         const statLabels = [['SPEED', 'bkV0'], ['PACE', 'bkV1'], ['INCLINE', 'bkV2'], ['CADENCE', 'bkV3'], ['DIST', 'bkV4'], ['CAL', 'bkV5']];
         const row = (items: string[][]): string =>
@@ -61,6 +70,7 @@ export function openBikeSheet(): void {
         host.innerHTML = `<h3 class="sh-title" id="bkTitle"></h3>
           <p class="sh-text" id="bkSub"></p>
           ${sourceList}
+          ${autoRow}
           ${row(statLabels.slice(0, 3))}
           ${row(statLabels.slice(3, 6))}
           <p class="sh-text" id="bkOdo"></p>
@@ -71,6 +81,7 @@ export function openBikeSheet(): void {
         host.innerHTML = `<h3 class="sh-title" id="bkTitle"></h3>
           <p class="sh-text" id="bkSub"></p>
           ${sourceList}
+          ${autoRow}
           <button class="btn primary big" type="button" data-bk="connect-tread">Connect Smart Treadmill</button>
           <button class="btn big" type="button" data-bk="close">Close</button>`;
       } else {
@@ -145,6 +156,21 @@ export function openBikeSheet(): void {
       if (tEl) tEl.textContent = title;
       const sEl = q('bkSub');
       if (sEl) sEl.textContent = sub;
+      const aRow = q('bkAutoRow');
+      if (aRow) {
+        const autoOn = getSettings().autoTreadEnabled;
+        aRow.classList.toggle('on', autoOn && !!upperStatus?.online);
+        const aTitle = q('bkAutoTitle');
+        const aSub = q('bkAutoSub');
+        if (aTitle) aTitle.textContent = `Auto-Tread Control · ${autoOn ? 'ON' : 'OFF'}`;
+        if (aSub) {
+          aSub.textContent = !upperStatus
+            ? `Checking ${getSettings().treadUpperUrl}…`
+            : upperStatus.online
+              ? `Online (${upperStatus.fwRev}${upperStatus.rssi != null ? ` · ${upperStatus.rssi} dBm` : ''}) · Pause releases automatically`
+              : `Offline (${getSettings().treadUpperUrl}) — home Wi-Fi required`;
+        }
+      }
       if (runSrc === 'smart' && curLink.connected) {
         const distMi = (live.dist / 1609.344).toFixed(2);
         const mph = live.spd / 1.609344;
@@ -243,6 +269,14 @@ export function openBikeSheet(): void {
     if (!b || btn?.disabled) return;
     const curLink = activeBikeLink();
     if (b === 'close') { sh.close(); return; }
+    if (b === 'toggle-auto') {
+      const next = !getSettings().autoTreadEnabled;
+      updateSettings({ autoTreadEnabled: next });
+      if (!next && upperStatus?.online) void upperCtrl?.releaseTarget();
+      toast(next ? 'Auto-Tread ON' : 'Auto-Tread OFF (released)');
+      render();
+      return;
+    }
     if (b === 'connect-tread') {
       ensureSensors({ bike: 'treadmill', useRunSource: true });
       chipTap('bike');
@@ -293,5 +327,12 @@ export function openBikeSheet(): void {
   offFrame = bikeFrame.on(render);
   offLink = linkStatus.on(render);
   offSettings = settingsChanged.on(render);
+  if (upperCtrl && getSettings().runSource === 'smart') {
+    void upperCtrl.probe(1200).then((st) => {
+      if (dead) return;
+      upperStatus = st;
+      render();
+    });
+  }
   render();
 }

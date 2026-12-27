@@ -11,6 +11,7 @@ export interface NativeCardioSegment {
   watts: number;
   rpm: number;
   mph: number;
+  incline: number;
   allOut: boolean;
   openGate: boolean;
   color: number;
@@ -20,6 +21,7 @@ export interface NativeCardioSchedule {
   title: string;
   equipment: 'airbike' | 'spin' | 'treadmill';
   spinDeviceId: string;
+  treadTargetUrl: string;
   elapsedMs: number;
   sound: boolean;
   volume: number;
@@ -50,6 +52,7 @@ export function buildNativeCardioSchedule(args: {
   goalMinutes?: number;
   equipment: 'airbike' | 'spin' | 'treadmill';
   spinDeviceId: string | null;
+  treadTargetUrl?: string | null;
   sound: boolean;
   volume: number;
   warnSec?: number;
@@ -63,6 +66,7 @@ export function buildNativeCardioSchedule(args: {
     goalMinutes = 0,
     equipment,
     spinDeviceId,
+    treadTargetUrl = null,
     sound,
     volume,
     warnSec = 5,
@@ -89,6 +93,7 @@ export function buildNativeCardioSchedule(args: {
         watts: g.watts != null ? Math.round(g.watts) : -1,
         rpm: g.rpm != null ? g.rpm : -1,
         mph: g.mph != null ? g.mph : -1,
+        incline: g.incline != null ? g.incline : -1,
         allOut: !!g.allOut,
         openGate: i === openGateIndex,
         color: hexColorToArgb(PHASE_COLOR[g.kind]),
@@ -107,6 +112,7 @@ export function buildNativeCardioSchedule(args: {
       watts: -1,
       rpm: -1,
       mph: -1,
+      incline: -1,
       allOut: false,
       openGate: false,
       color: hexColorToArgb(PHASE_COLOR.steady),
@@ -119,6 +125,7 @@ export function buildNativeCardioSchedule(args: {
     title,
     equipment,
     spinDeviceId: spinDeviceId ?? '',
+    treadTargetUrl: (treadTargetUrl ?? '').trim().replace(/\/+$/, ''),
     elapsedMs: Math.max(0, Math.round(elapsedSec * 1000)),
     sound,
     volume: Math.max(0, Math.min(1, volume)),

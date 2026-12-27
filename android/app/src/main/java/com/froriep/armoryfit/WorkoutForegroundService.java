@@ -63,6 +63,7 @@ public class WorkoutForegroundService extends Service {
         int watts;
         double rpm;
         double mph;
+        double incline;
         boolean allOut;
         boolean openGate;
         int color;
@@ -120,6 +121,7 @@ public class WorkoutForegroundService extends Service {
     private String cardioTitle = "Cardio";
     private String cardioEquipment = "airbike";
     private String cardioSpinDeviceId = "";
+    private String cardioTreadTargetUrl = "";
     private boolean cardioSound = true;
     private float cardioVolume = 0.8f;
     private int cardioWarnSec = 5;
@@ -432,6 +434,7 @@ public class WorkoutForegroundService extends Service {
                 seg.watts = o.optInt("watts", -1);
                 seg.rpm = o.optDouble("rpm", -1.0);
                 seg.mph = o.optDouble("mph", -1.0);
+                seg.incline = o.optDouble("incline", -1.0);
                 seg.allOut = o.optBoolean("allOut", false);
                 seg.openGate = o.optBoolean("openGate", false);
                 seg.color = (int) o.optLong("color", 0xFF1E9BFFL);
@@ -445,6 +448,7 @@ public class WorkoutForegroundService extends Service {
                 cardioTitle = root.optString("title", workoutTitle);
                 cardioEquipment = root.optString("equipment", "airbike");
                 cardioSpinDeviceId = root.optString("spinDeviceId", "");
+                cardioTreadTargetUrl = root.optString("treadTargetUrl", "").trim().replaceAll("/+$", "");
                 cardioSound = root.optBoolean("sound", true);
                 cardioVolume = (float) root.optDouble("volume", 0.8);
                 cardioWarnSec = Math.max(0, root.optInt("warnSec", 5));
@@ -511,6 +515,8 @@ public class WorkoutForegroundService extends Service {
                 if (allowAlerts && !appVisible) {
                     if ("spin".equals(cardioEquipment)) {
                         NativeBleBridge.releaseSpinErg(handler, cardioSpinDeviceId);
+                    } else if ("treadmill".equals(cardioEquipment) && !cardioTreadTargetUrl.isEmpty()) {
+                        RoomRelayBridge.httpJson(cardioTreadTargetUrl + "/api/target?clear=1", "POST", "{}", 2500, null);
                     }
                     if (cardioSound) {
                         WorkoutChime.playNamedCached(this, "end", cardioVolume);
@@ -542,6 +548,12 @@ public class WorkoutForegroundService extends Service {
                     } else {
                         NativeBleBridge.releaseSpinErg(handler, cardioSpinDeviceId);
                     }
+                } else if ("treadmill".equals(cardioEquipment) && !cardioTreadTargetUrl.isEmpty() && cur.mph > 0.4) {
+                    String targetUrl = String.format(Locale.US, "%s/api/target?mph=%.1f", cardioTreadTargetUrl, cur.mph);
+                    if (cur.incline >= 0.0) {
+                        targetUrl = String.format(Locale.US, "%s&incline=%.1f", targetUrl, cur.incline);
+                    }
+                    RoomRelayBridge.httpJson(targetUrl, "POST", "{}", 2500, null);
                 }
                 boolean isEaseDown = "rest".equals(cur.kind) || "float".equals(cur.kind) || "cooldown".equals(cur.kind);
                 if (cardioSound) {
@@ -621,6 +633,7 @@ public class WorkoutForegroundService extends Service {
     private void clearCardioState() {
         synchronized (cardioSegs) {
             cardioActive = false;
+            cardioTreadTargetUrl = "";
             cardioSegs.clear();
             cardioLastNotifiedIdx = -1;
             cardioWarnedIdx = -1;

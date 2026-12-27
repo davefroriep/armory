@@ -2,6 +2,7 @@ import { bikeFrame, bikeFresh, hrBeat, hrFresh, live, mergeNativeHr, pushTreadmi
 import { spinLink } from '../ble/devices';
 import { bikeStatusNote, ensureSensors, setRunGpsStatus } from '../ble/sources';
 import { createTreadmillLanFailover, type TreadmillLanFailover } from '../ble/treadmillLan';
+import { createTreadmillController, sanitizeTreadUpperUrl, type TreadmillController } from '../ble/treadmillControl';
 import { audio, buzz } from '../audio/audio';
 import { computeTransitionBeacon } from '../domain/beacon';
 import { buildNativeCardioSchedule, shouldSuppressLateJsChime } from '../domain/cardioSchedule';
@@ -101,6 +102,8 @@ class Hud {
   private offSpinLink: (() => void) | null = null;
   private offSettings: (() => void) | null = null;
   private treadLan: TreadmillLanFailover | null = null;
+  private treadCtrl: TreadmillController | null = null;
+  private lastUpperProbeAt = 0;
   private gps: GpsTracker | null = null;
   private lastRunSource: RunSourceMode = 'smart';
   private lastManualPushSec = -1;
@@ -182,6 +185,82 @@ class Hud {
     return this.eq === 'treadmill' ? getSettings().runSource : 'smart';
   }
 
+  private isAutoTreadActive(): boolean {
+    return this.eq === 'treadmill'
+      && this.runSource() === 'smart'
+      && getSettings().autoTreadEnabled
+      && this.treadCtrl?.status.online === true;
+  }
+
+  private currentTreadSegment(now = Date.now()): Segment | null {
+    if (this.eq !== 'treadmill') return null;
+    if (this.isFreeTread) {
+      return freestyleCurrentSegment(this.freestyle, this.active ? this.engine.elapsed(now) : 0, !this.active);
+    }
+    if (this.engine.state === 'ready') return this.p.segments[0] ?? null;
+    return this.engine.locate(now).seg;
+  }
+
+  private pushAutoTreadTarget(seg: Segment | null, opts: { immediate?: boolean; force?: boolean } = {}): void {
+    if (!this.isAutoTreadActive() || this.engine.state !== 'running' || !seg || seg.mph == null) return;
+    void this.treadCtrl!.setTarget(seg.mph, seg.incline ?? null, opts);
+  }
+
+  private releaseAutoTread(): void {
+    if (this.eq !== 'treadmill' || !this.treadCtrl) return;
+    if (!this.treadCtrl.status.online) {
+      this.treadCtrl.resetDedupe();
+      return;
+    }
+    void this.treadCtrl.releaseTarget();
+  }
+
+  private probeUpperMaster(force = false): void {
+    if (this.eq !== 'treadmill' || !this.treadCtrl || this.runSource() !== 'smart') return;
+    const now = Date.now();
+    if (!force && now - this.lastUpperProbeAt < 18_000) return;
+    this.lastUpperProbeAt = now;
+    const wasOnline = this.treadCtrl.status.online;
+    void this.treadCtrl.probe(1200).then((st) => {
+      if (this.dead) return;
+      this.paintAutoTreadPill();
+      if (!wasOnline && st.online && this.engine.state === 'running' && getSettings().autoTreadEnabled) {
+        this.syncNativeCardio(false);
+      }
+    });
+  }
+
+  private paintAutoTreadPill(): void {
+    const btn = this.el?.tnAuto as HTMLButtonElement | undefined;
+    if (!btn) return;
+    const show = this.eq === 'treadmill' && this.runSource() === 'smart' && this.treadCtrl?.status.online === true;
+    btn.hidden = !show;
+    if (!show) return;
+    const enabled = getSettings().autoTreadEnabled;
+    const state = this.treadCtrl?.status.targetState ?? 'idle';
+    const isManual = enabled && state === 'manual_override';
+    const txt = !enabled ? 'AUTO OFF' : isManual ? 'AUTO · MAN' : 'AUTO ON';
+    if (btn.textContent !== txt) btn.textContent = txt;
+    btn.classList.toggle('ok', enabled && !isManual);
+    btn.classList.toggle('warn', isManual);
+    btn.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+  }
+
+  private toggleAutoTread(): void {
+    if (this.eq !== 'treadmill' || this.runSource() !== 'smart') return;
+    const next = !getSettings().autoTreadEnabled;
+    updateSettings({ autoTreadEnabled: next });
+    if (getSettings().haptics) buzz([20]);
+    if (!next) {
+      this.releaseAutoTread();
+    } else if (this.engine.state === 'running') {
+      this.treadCtrl?.resetDedupe();
+      this.pushAutoTreadTarget(this.currentTreadSegment(), { immediate: true, force: true });
+    }
+    if (this.engine.state === 'running') this.syncNativeCardio(false);
+    this.paintAutoTreadPill();
+  }
+
   private resolveManualPace(tSec: number): { spdKmh: number; inclinePct: number; weightKg: number } {
     const wt = getSettings().weightKg ?? 88.5;
     if (this.isFreeTread) {
@@ -212,6 +291,7 @@ class Hud {
       setRunGpsStatus('idle');
       if (!this.treadLan) this.treadLan = createTreadmillLanFailover();
       if (this.engine.state === 'running') this.treadLan.start();
+      this.probeUpperMaster(true);
       if (this.rec) {
         this.rec.gpsSource = null;
         this.rec.manualPaceSource = null;
@@ -221,6 +301,7 @@ class Hud {
       }
     } else if (src === 'manual') {
       this.treadLan?.stop();
+      this.releaseAutoTread();
       void this.gps?.stop();
       this.gps = null;
       setRunGpsStatus('idle');
@@ -235,6 +316,7 @@ class Hud {
       }
     } else {
       this.treadLan?.stop();
+      this.releaseAutoTread();
       const freshGps = !this.gps;
       if (!this.gps) this.gps = new GpsTracker();
       if (this.rec && freshGps) this.gps.seed(this.rec.lastDist);
@@ -255,6 +337,12 @@ class Hud {
     this.lastRunSource = this.runSource();
     ensureSensors({ bike: this.eq, useRunSource: this.eq === 'treadmill' });
     workoutKeepAlive.acquireScreen('hud');
+    if (this.eq === 'treadmill') {
+      this.treadCtrl = createTreadmillController({
+        baseUrl: () => getSettings().treadUpperUrl,
+        onStatus: () => { if (!this.dead) this.paintAutoTreadPill(); },
+      });
+    }
     this.paintHud();
     if (this.eq === 'treadmill') this.syncTreadmillSourceMode();
     if (this.resumeId && !this.guest) void this.hydrateResume(this.resumeId);
@@ -265,10 +353,13 @@ class Hud {
       if (nextSrc !== this.lastRunSource) {
         this.lastRunSource = nextSrc;
         this.syncTreadmillSourceMode();
+        if (this.engine.state === 'running') this.syncNativeCardio(false);
         if (this.view === 'hud' && this.engine.state === 'ready') {
           this.paintHud();
         }
         this.loop();
+      } else {
+        this.paintAutoTreadPill();
       }
     });
     this.offSmooth = bikeFrame.on((f) => {
@@ -330,6 +421,9 @@ class Hud {
       this.offSpinLink?.();
       this.offSettings?.();
       this.treadLan?.stop();
+      this.releaseAutoTread();
+      this.treadCtrl?.dispose();
+      this.treadCtrl = null;
       void this.gps?.stop();
       setRunGpsStatus('idle');
       this.clearHoldRepeaters();
@@ -463,6 +557,7 @@ class Hud {
               <span id="tnGrade">${initIncline.toFixed(1)}%</span>
               <button type="button" class="tn-gbtn" data-tinc="${TREAD_INCLINE_STEP}" aria-label="Increase grade 0.5%">+</button>
             </span>
+            <button type="button" class="tn-pill tn-auto" id="tnAuto" hidden aria-label="Toggle Auto-Tread control">AUTO ON</button>
           </div>
           <div class="tn-clock-ctl${isTreadFree && this.freestyle.mode === 'run' ? ' open-clock' : ''}" id="tnClockCtl">
             <button type="button" class="tn-tbtn" id="tnTimeDec" data-ttime="-${TREAD_TIME_STEP}" aria-label="Subtract 15 seconds">−15s</button>
@@ -587,7 +682,7 @@ class Hud {
     for (const id of baseIds) this.el[id] = q(id);
     this.beaconCells = [...this.el.hudBeacon.querySelectorAll<HTMLElement>('i[data-idx]')];
     if (isTreadCockpit) {
-      for (const id of ['tnStatus', 'tnMph', 'tnPace', 'tnGrade', 'tnGradeWrap', 'tnClockCtl', 'tnTimeDec', 'tnTimeInc', 'tnProgFill', 'treadNext', 'txKicker', 'txPhase', 'txMeta', 'txRight', 'txArrow', 'txMph']) {
+      for (const id of ['tnStatus', 'tnMph', 'tnPace', 'tnGrade', 'tnGradeWrap', 'tnAuto', 'tnClockCtl', 'tnTimeDec', 'tnTimeInc', 'tnProgFill', 'treadNext', 'txKicker', 'txPhase', 'txMeta', 'txRight', 'txArrow', 'txMph']) {
         this.el[id] = q(id);
       }
       if (isTreadFree) this.el.tnInf = q('tnInf');
@@ -756,8 +851,11 @@ class Hud {
         void putMeta(this.rec.meta);
       }
       this.refreshFreestyleTimeline(true, this.active ? this.engine.elapsed(now) : 0);
-      if (this.engine.state === 'running' && this.freestyle.mode === 'rest' && this.freestyle.restCountdownSec != null) {
-        this.syncNativeCardio(false, now);
+      if (this.engine.state === 'running') {
+        this.pushAutoTreadTarget(this.currentTreadSegment(now), { immediate: false });
+        if (this.freestyle.mode === 'rest' && this.freestyle.restCountdownSec != null) {
+          this.syncNativeCardio(false, now);
+        }
       }
       this.loop();
       return;
@@ -773,7 +871,10 @@ class Hud {
       void putMeta(this.rec.meta);
     }
     this.refreshProfileBars();
-    if (this.engine.state === 'running') this.syncNativeCardio(false, now);
+    if (this.engine.state === 'running') {
+      this.pushAutoTreadTarget(this.currentTreadSegment(now), { immediate: false });
+      this.syncNativeCardio(false, now);
+    }
     this.loop();
   }
 
@@ -789,6 +890,12 @@ class Hud {
         void putMeta(this.rec.meta);
       }
       this.refreshFreestyleTimeline(true, this.active ? this.engine.elapsed(now) : 0);
+      if (this.engine.state === 'running') {
+        this.pushAutoTreadTarget(this.currentTreadSegment(now), { immediate: false });
+        if (this.freestyle.mode === 'rest' && this.freestyle.restCountdownSec != null) {
+          this.syncNativeCardio(false, now);
+        }
+      }
       this.loop();
       return;
     }
@@ -802,7 +909,10 @@ class Hud {
       void putMeta(this.rec.meta);
     }
     this.refreshProfileBars();
-    if (this.engine.state === 'running') this.syncNativeCardio(false, now);
+    if (this.engine.state === 'running') {
+      this.pushAutoTreadTarget(this.currentTreadSegment(now), { immediate: false });
+      this.syncNativeCardio(false, now);
+    }
     this.loop();
   }
 
@@ -859,7 +969,10 @@ class Hud {
     }
     if (active && getSettings().haptics) buzz([60]);
     this.refreshFreestyleTimeline(true, elapsed);
-    if (this.engine.state === 'running') this.syncNativeCardio(false, now);
+    if (this.engine.state === 'running') {
+      this.pushAutoTreadTarget(this.currentTreadSegment(now), { immediate: true, force: true });
+      this.syncNativeCardio(false, now);
+    }
     this.loop();
   }
 
@@ -918,7 +1031,10 @@ class Hud {
     }
     if (getSettings().haptics) buzz([20]);
     this.rebuildTimelineDom();
-    if (this.engine.state === 'running') this.syncNativeCardio(false, now);
+    if (this.engine.state === 'running') {
+      this.pushAutoTreadTarget(this.currentTreadSegment(now), { immediate: false });
+      this.syncNativeCardio(false, now);
+    }
     this.loop();
   }
 
@@ -935,7 +1051,10 @@ class Hud {
       void putMeta(this.rec.meta);
     }
     this.refreshProfileBars();
-    if (this.engine.state === 'running') this.syncNativeCardio(false);
+    if (this.engine.state === 'running') {
+      this.pushAutoTreadTarget(this.currentTreadSegment(), { immediate: false });
+      this.syncNativeCardio(false);
+    }
     this.loop();
   }
 
@@ -966,6 +1085,7 @@ class Hud {
           this.rec.meta.releasedGates = this.engine.exportReleased();
           void putMeta(this.rec.meta);
         }
+        this.pushAutoTreadTarget(this.currentTreadSegment(), { immediate: true, force: true });
         this.syncNativeCardio(false);
         if (getSettings().haptics) buzz([60]);
       }
@@ -1007,6 +1127,7 @@ class Hud {
       });
     }
     if (this.eq === 'treadmill') {
+      this.el.tnAuto?.addEventListener('click', () => this.toggleAutoTread());
       this.root.querySelectorAll<HTMLElement>('[data-tspd]').forEach((b) =>
         this.wireHoldRepeat(b, () => this.adjustTreadSpeed(Number(b.dataset.tspd))));
       this.root.querySelectorAll<HTMLElement>('[data-tinc]').forEach((b) =>
@@ -1217,6 +1338,7 @@ class Hud {
       ? Math.max(st.metroVolume, 0.9)
       : st.metroVolume;
     const elapsedSec = this.engine.elapsed(now);
+    const treadTargetUrl = this.isAutoTreadActive() ? sanitizeTreadUpperUrl(st.treadUpperUrl) : '';
     if (this.isFreeTread) {
       if (this.freestyle.mode === 'rest' && this.freestyle.restCountdownSec != null) {
         const restSeg: Segment = {
@@ -1245,6 +1367,7 @@ class Hud {
           elapsedSec: intoRest,
           equipment: this.eq,
           spinDeviceId: '',
+          treadTargetUrl,
           sound: st.chime,
           volume: chimeVol,
           warnSec: 5,
@@ -1283,6 +1406,7 @@ class Hud {
       goalMinutes: this.p.goal?.type === 'time' ? this.goal : 0,
       equipment: this.eq,
       spinDeviceId: spinId,
+      treadTargetUrl,
       sound: st.chime,
       volume: chimeVol,
       warnSec: 5,
@@ -1356,6 +1480,8 @@ class Hud {
       text: 'Starting…',
     });
     if (src === 'smart') this.treadLan?.start();
+    this.treadCtrl?.resetDedupe();
+    this.pushAutoTreadTarget(this.currentTreadSegment(now), { immediate: true, force: true });
     this.syncNativeCardio(true, now);
     this.el.go.textContent = 'PAUSE';
     this.el.go.classList.add('pause');
@@ -1402,6 +1528,7 @@ class Hud {
     this.lastBeaconTransitionAt = null;
     audio.setMetronome(false, null);
     this.releaseErg();
+    this.releaseAutoTread();
     this.treadLan?.stop();
     this.gps?.setActive(false);
     this.nativeScheduleActive = false;
@@ -1434,6 +1561,8 @@ class Hud {
     const src = this.runSource();
     if (src === 'smart') this.treadLan?.start();
     else if (src === 'gps') this.gps?.setActive(true);
+    this.treadCtrl?.resetDedupe();
+    this.pushAutoTreadTarget(this.currentTreadSegment(now), { immediate: true, force: true });
     this.syncNativeCardio(true, now);
     this.loop();
   }
@@ -1501,6 +1630,8 @@ class Hud {
       const src = this.runSource();
       if (src === 'smart') this.treadLan?.start();
       else if (src === 'gps') this.gps?.setActive(true);
+      this.treadCtrl?.resetDedupe();
+      this.pushAutoTreadTarget(this.currentTreadSegment(now), { immediate: true, force: true });
       this.syncNativeCardio(true, now);
       this.loop();
     }
@@ -1530,6 +1661,7 @@ class Hud {
     this.offRec = null;
     audio.setMetronome(false, null);
     this.releaseErg();
+    this.releaseAutoTread();
     this.el.pauseModal.hidden = true;
     this.el.doneModal.hidden = true;
     this.treadLan?.stop();
@@ -1551,6 +1683,7 @@ class Hud {
     this.offRec = null;
     audio.setMetronome(false, null);
     this.releaseErg();
+    this.releaseAutoTread();
     this.el.pauseModal.hidden = true;
     this.el.doneModal.hidden = true;
     this.treadLan?.stop();
@@ -1592,6 +1725,9 @@ class Hud {
       }
     }
     const elapsed = this.engine.elapsed(now);
+    if (this.eq === 'treadmill' && this.runSource() === 'smart' && this.treadCtrl && !this.treadCtrl.status.online) {
+      this.probeUpperMaster(false);
+    }
     const loc = this.engine.locate(now);
     let freeTick = this.isFreeTread ? checkFreestyleTick(this.freestyle, elapsed) : null;
     if (this.isFreeTread && running && freeTick) {
@@ -1622,6 +1758,7 @@ class Hud {
         this.nativeHandledIndex = -1;
         this.syncNativeCardio(false, now);
         if (!suppress) {
+          this.pushAutoTreadTarget(freestyleCurrentSegment(this.freestyle, elapsed, false), { immediate: true, force: true });
           const isEaseDown = loc.seg?.kind === 'rest' || loc.seg?.kind === 'float' || loc.seg?.kind === 'cooldown';
           if (st.chime) {
             if (isEaseDown) audio.chimeDown();
@@ -1668,6 +1805,7 @@ class Hud {
           nativeHandledIndex: this.nativeHandledIndex,
         });
         if (!suppress) {
+          this.pushAutoTreadTarget(loc.seg, { immediate: true, force: true });
           const isEaseDown = loc.seg?.kind === 'rest' || loc.seg?.kind === 'float' || loc.seg?.kind === 'cooldown';
           if (st.chime) {
             if (isEaseDown) audio.chimeDown();
@@ -1773,6 +1911,7 @@ class Hud {
         this.completeShown = true;
         this.engine.pause(now);
         audio.setMetronome(false, null);
+        this.releaseAutoTread();
         this.treadLan?.stop();
         this.gps?.setActive(false);
         const hidden = typeof document !== 'undefined' && document.hidden;
@@ -1921,6 +2060,7 @@ class Hud {
       e.tnGrade.textContent = `${gradeVal.toFixed(1)}%`;
       e.tnGradeWrap.classList.toggle('ok', treadModel.gradeState === 'ok');
       e.tnGradeWrap.classList.toggle('warn', treadModel.gradeState === 'warn');
+      this.paintAutoTreadPill();
       e.tnProgFill.style.width = isTreadFree && (!isFreeRestTimed || ready)
         ? (ready ? '0.0%' : '100.0%')
         : `${treadModel.blockProgressPct.toFixed(1)}%`;

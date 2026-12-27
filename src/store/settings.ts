@@ -110,6 +110,10 @@ export interface Settings {
   autoUpdateApk: boolean;
   /** Run telemetry source: Smart Treadmill (FTMS/T101), Manual Treadmill (prescribed pace), or Outdoor GPS. */
   runSource: RunSourceMode;
+  /** Automatically drive Horizon T101 speed & incline via Upper Master (192.168.1.10) in Smart Tread mode. */
+  autoTreadEnabled: boolean;
+  /** LAN base URL for Horizon T101 Upper Master ESP32-S3 opto controller. */
+  treadUpperUrl: string;
   /** Remembered Freestyle treadmill Run/Rest speed, incline, and rest timer preferences. */
   freestyleTread: FreestyleTreadPrefs;
 }
@@ -177,6 +181,8 @@ export const DEFAULTS: Settings = {
   planStepOverrides: {},
   autoUpdateApk: true,
   runSource: 'smart',
+  autoTreadEnabled: true,
+  treadUpperUrl: 'http://192.168.1.10',
   freestyleTread: { ...DEFAULT_FREESTYLE_TREAD_PREFS },
 };
 
@@ -316,6 +322,8 @@ function load(): Settings {
       planStepOverrides: sanitizePlanStepOverrides(parsed.planStepOverrides),
       autoUpdateApk: typeof parsed.autoUpdateApk === 'boolean' ? parsed.autoUpdateApk : DEFAULTS.autoUpdateApk,
       runSource: parsed.runSource === 'manual' || parsed.runSource === 'gps' ? parsed.runSource : 'smart',
+      autoTreadEnabled: typeof parsed.autoTreadEnabled === 'boolean' ? parsed.autoTreadEnabled : DEFAULTS.autoTreadEnabled,
+      treadUpperUrl: typeof parsed.treadUpperUrl === 'string' && parsed.treadUpperUrl.trim() ? parsed.treadUpperUrl.trim().replace(/\/+$/, '') : DEFAULTS.treadUpperUrl,
       freestyleTread: sanitizeFreestyleTreadPrefs(parsed.freestyleTread),
     };
     if (typeof localStorage === 'undefined') return base;
