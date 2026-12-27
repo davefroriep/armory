@@ -104,10 +104,10 @@ ARTIFACT_DIR = Path(r"C:\Users\davef\.gemini\antigravity\brain\16cd61e2-9f2d-4e8
 SCRATCH_DIR = ARTIFACT_DIR / "scratch"
 
 REV = "v1.3"
-LID_REV = "v1.3.1"
+LID_REV = "v1.3.2"
 BASE_STEP = MODELS_DIR / "armory_4mic_hub_v1_3_base.step"
-LID_STEP = MODELS_DIR / "armory_4mic_hub_v1_3_1_lid.step"
-SPEC_JSON = SCRATCH_DIR / "armory_4mic_hub_v1_3_1_spec.json"
+LID_STEP = MODELS_DIR / "armory_4mic_hub_v1_3_2_lid.step"
+SPEC_JSON = SCRATCH_DIR / "armory_4mic_hub_v1_3_2_spec.json"
 
 # ---------------------------------------------------------------------------
 # Master Parametric Dimensions (mm) — Unified Mated Coordinates
@@ -204,10 +204,10 @@ RGB_LED_XY = (X_MAX - 23.00, Y_MIN + 20.00)  # (+17.20, -20.00 mm)
 LED_TOP_Z = (H_BASE + TONGUE_H) - 6.50       # 13.20 mm (6.50 mm below Z+ of Base at 19.70 mm)
 LED_STALK_GAP_Z = 0.80                       # Safe air gap above SMD 5050 LED top
 LED_STALK_BOT_Z = LED_TOP_Z + LED_STALK_GAP_Z  # 14.00 mm (6.00 mm below Lid ceiling; 7.80 mm from Lid roof)
-LED_STALK_ID = 3.30                          # Ø3.30 mm hollow reflective bore
+LED_STALK_ID = 3.30                          # Ø3.30 mm hollow open through-bore
 LED_STALK_WALL = 1.40                        # 3 solid perimeter loops -> Ø6.10 mm OD
 LED_STALK_OD = LED_STALK_ID + 2.0 * LED_STALK_WALL  # 6.10 mm
-LED_DIFFUSER_T = 0.48                        # Exact 2 layers @ 0.24 mm flat white diffuser skin at Z_print=0
+LED_DIFFUSER_T = 0.00                        # Open through-hole straight through outer roof (works in black or any color!)
 
 S3_PIERS = [
     {"name": "S3_Bot_L", "rect": [+12.80, -38.40, +17.80, -33.40]},
@@ -863,7 +863,7 @@ def build_cad():
         )
         lid_mated = lid_mated - jcut
 
-    # Hollow reflective LED light-pipe chimney (Ø3.30 mm ID, Ø6.10 mm OD, 45° root flare, 0.48 mm 2-layer flat diffuser at Z_print=0)
+    # Hollow LED light-pipe chimney (Ø3.30 mm open through-bore straight through outer roof, Ø6.10 mm OD, 45° root flare)
     stalk_outer = Cylinder(
         0.5 * LED_STALK_OD,
         (LID_CEIL_Z + 0.50) - LED_STALK_BOT_Z,
@@ -877,9 +877,10 @@ def build_cad():
     ).translate((RGB_LED_XY[0], RGB_LED_XY[1], LID_CEIL_Z - 0.60))
     lid_mated = lid_mated + stalk_outer + stalk_flare
 
+    bore_top_z = (H_TOTAL + 0.50) if LED_DIFFUSER_T <= 0.0 else (H_TOTAL - LED_DIFFUSER_T)
     led_bore = Cylinder(
         0.5 * LED_STALK_ID,
-        (H_TOTAL - LED_DIFFUSER_T) - (LED_STALK_BOT_Z - 0.40),
+        bore_top_z - (LED_STALK_BOT_Z - 0.40),
         align=(Align.CENTER, Align.CENTER, Align.MIN),
     ).translate((RGB_LED_XY[0], RGB_LED_XY[1], LED_STALK_BOT_Z - 0.40))
     lid_mated = lid_mated - led_bore
