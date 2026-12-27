@@ -2473,9 +2473,17 @@ def _render_photoreal_views(rev_slug: str, traces: dict, windows: list) -> None:
         st.append(svg_organic_bare_lead([spx, (spx[0] + rng.uniform(-3, 4), spx[1] + rng.uniform(-4, 4))], width=8.4))
     for r_top, r_bot in (("R_PU2_T", "V3V3_2"), ("R_PU4_T", "V3V3_4")):
         pt, pb = ptxy(X_AUX, AUX_MAP[r_top][1]), ptxy(X_AUX, AUX_MAP[r_bot][1])
-        mx, my = pt[0] - 3.0 + rng.uniform(-2.0, 2.0), 0.5 * (pt[1] + pb[1])
-        st.append(svg_organic_bare_lead([pt, (mx - 4, my - 10), (mx + 4, my + 10), pb], width=7.0))
-        st.append(f'<g filter="url(#sh-comp)"><ellipse cx="{mx:.1f}" cy="{my:.1f}" rx="23" ry="26" fill="url(#res-body-blue)" stroke="#0f172a" stroke-width="1.6"/><ellipse cx="{mx-2:.1f}" cy="{my-4:.1f}" rx="15" ry="16" fill="#2563eb" stroke="#1e3a8a" stroke-width="1.0"/><ellipse cx="{mx-7:.1f}" cy="{my-10:.1f}" rx="7" ry="5" fill="#ffffff" opacity="0.40"/></g>')
+        mx, my = pt[0] - 8.0, 0.5 * (pt[1] + pb[1])
+        # Authentic slightly-tilted upright 10 kOhm hairpin resistor (visible blue barrel + 5-band stripes + shiny top hairpin arch!)
+        st.append(f'<g filter="url(#sh-comp)" transform="rotate(-14 {mx:.1f} {my:.1f})">')
+        st.append(f'<rect x="{mx-19:.1f}" y="{my-30:.1f}" width="38" height="58" rx="16" fill="url(#res-body-blue)" stroke="#0f172a" stroke-width="1.6"/>')
+        # 5-band 10 kOhm stripes (Brn-Blk-Blk-Red-Brn) clearly visible on tilted upright barrel!
+        for b_off, b_col in ((-18, "#78350f"), (-9, "#09090b"), (0, "#09090b"), (9, "#dc2626"), (18, "#78350f")):
+            st.append(f'<rect x="{mx-17.5:.1f}" y="{my + b_off:.1f}" width="35" height="5.5" rx="1" fill="{b_col}" opacity="0.92"/>')
+        st.append(f'<rect x="{mx-11:.1f}" y="{my-24:.1f}" width="7" height="46" rx="3.5" fill="#ffffff" opacity="0.34"/>')
+        st.append('</g>')
+        # Shiny bare steel hairpin top arch emerging from top of upright body and diving cleanly into purple R_PU2_T / R_PU4_T bore + bottom leg onto V3V3 stub!
+        st.append(svg_organic_bare_lead([pt, (mx - 3, my - 26), (mx + 6, my + 24), pb], width=7.2))
         st.append(svg_solder_blob(pb[0], pb[1], 14.5, 13.5, rot=rng.uniform(-15, 15)))
 
     p_rrc, p_v2, p_v3, p_v4 = ptxy(X_DIRECT_L, DIRECT_MAP["R_RC"][2]), ptxy(X_AUX, AUX_MAP["V3V3_2"][1]), ptxy(X_AUX, AUX_MAP["V3V3_3"][1]), ptxy(X_AUX, AUX_MAP["V3V3_4"][1])
