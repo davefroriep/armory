@@ -6,9 +6,9 @@ import { wattsForRpm } from '../domain/airbikeCurve';
 import { fmtPace } from '../domain/gps';
 import { arrange, moveProgram, restoreOrder, toggleHidden } from '../domain/library';
 import {
-  applyProgramTarget, clampProgramTarget, defaultProgramTarget, effectiveProgramTarget,
+  applyProgramPhaseOverrides, clampProgramTarget, defaultProgramTarget, effectiveProgramTarget,
   fmtDur, fmtRpm, formatProgramTarget, programsForEquipment, targetWatts, totalSeconds, workSeconds,
-  type Program,
+  type Program, type ProgramPhaseOverrides,
 } from '../domain/programs';
 import { allMeta } from '../store/db';
 import { getSettings, settingsChanged, updateSettings } from '../store/settings';
@@ -24,12 +24,17 @@ function programCard(
   raw: Program,
   today: boolean,
   storedTargets: Record<string, number>,
+  storedPhaseOverrides: Record<string, ProgramPhaseOverrides>,
   gated: boolean,
   guest: boolean,
   todayPick?: string,
   last?: WorkoutMeta,
 ): string {
-  const p = applyProgramTarget(raw, effectiveProgramTarget(raw, storedTargets));
+  const p = applyProgramPhaseOverrides(
+    raw,
+    effectiveProgramTarget(raw, storedTargets),
+    guest ? null : storedPhaseOverrides?.[raw.id],
+  );
   const total = totalSeconds(p);
   const work = workSeconds(p);
   const chips: string[] = [];
@@ -198,7 +203,7 @@ function bikeEquipmentScreen(root: HTMLElement, eq: 'airbike' | 'spin' | 'treadm
       ? arranged.visible.map((p, i) => editRow(p, i, n)).join('')
       : arranged.visible.map((p) => {
           const pick = todaySlotById.get(p.id);
-          return programCard(eq, p, !!pick, st.programTargets, gated, guest, pick, lastByProg.get(p.id));
+          return programCard(eq, p, !!pick, st.programTargets, st.programPhaseOverrides, gated, guest, pick, lastByProg.get(p.id));
         }).join('');
     const hid = arranged.hidden.length
       ? `<details class="hid" ${editing ? 'open' : ''}><summary>HIDDEN · ${arranged.hidden.length}</summary>${arranged.hidden.map(hiddenRow).join('')}</details>`

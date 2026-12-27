@@ -481,21 +481,203 @@ export function effectiveProgramTarget(p: Program, storedTargets?: Record<string
   return def;
 }
 
-export function applyProgramTarget(p: Program, target: number | null | undefined, fromIndex = 0): Program {
-  if (target == null || !Number.isFinite(target) || target <= 0) return p;
-  const val = clampProgramTarget(p, target);
+export interface PhaseSetpointOverride {
+  /** Speed (mph) for Treadmill, watts (W) for Spin, or RPM for AirBike. Non-primary phases only; primary work/steady target lives in `programTargets`. */
+  target?: number;
+  /** Treadmill grade in % (`0.0–10.0` in `0.5%` steps). */
+  incline?: number;
+  /** Phase duration in seconds (`30–900 s` in `30 s` steps), supported on `warmup` and `cooldown`. */
+  seconds?: number;
+}
+
+export type ProgramPhaseOverrides = Partial<Record<PhaseKind, PhaseSetpointOverride>>;
+
+export const PHASE_KINDS: readonly PhaseKind[] = ['warmup', 'work', 'steady', 'float', 'rest', 'cooldown'];
+
+export function isPrimaryPhase(kind: PhaseKind): boolean {
+  return kind === 'work' || kind === 'steady';
+}
+
+export function isEdgeDurationPhase(kind: PhaseKind): boolean {
+  return kind === 'warmup' || kind === 'cooldown';
+}
+
+export function clampPhaseTarget(p: Program, kind: PhaseKind, value: number): number {
+  if (isPrimaryPhase(kind)) return clampProgramTarget(p, value);
+  const isTread = p.equipment === 'treadmill' || p.segments.some((g) => g.mph != null);
+  if (isTread) {
+    const rounded = Math.round(value * 10) / 10;
+    return Math.max(0.5, Math.min(12.0, rounded));
+  }
+  const isSpin = p.equipment === 'spin' || p.segments.some((g) => g.watts != null);
+  const rounded = Math.round(value);
+  return isSpin ? Math.max(40, Math.min(550, rounded)) : Math.max(25, Math.min(85, rounded));
+}
+
+export function clampTreadIncline(value: number): number {
+  const rounded = Math.round(value * 2) / 2;
+  return Math.max(0, Math.min(10, rounded));
+}
+
+export function clampEdgeDuration(seconds: number): number {
+  const rounded = Math.round(seconds / 30) * 30;
+  return Math.max(30, Math.min(900, rounded));
+}
+
+export function segmentTargetValue(g: Segment): number | null {
+  if (g.allOut) return null;
+  if (g.mph != null) return Math.round(g.mph * 10) / 10;
+  if (g.watts != null) return Math.round(g.watts);
+  if (g.rpm != null) return Math.round(g.rpm);
+  return null;
+}
+
+export function defaultPhaseSetpoint(
+  p: Program,
+  kind: PhaseKind,
+): { target: number | null; incline: number | null; seconds: number | null } {
+  const seg = p.segments.find((g) => g.kind === kind);
+  if (!seg) return { target: null, incline: null, seconds: null };
+  return {
+    target: segmentTargetValue(seg),
+    incline: seg.incline != null ? Math.round(seg.incline * 2) / 2 : (seg.mph != null ? 0 : null),
+    seconds: isEdgeDurationPhase(kind) ? seg.seconds : null,
+  };
+}
+
+export function pruneProgramPhaseOverrides(
+  base: Program,
+  overrides: ProgramPhaseOverrides | null | undefined,
+): ProgramPhaseOverrides {
+  if (!overrides) return {};
+  const out: ProgramPhaseOverrides = {};
+  for (const kind of PHASE_KINDS) {
+    const ov = overrides[kind];
+    if (!ov) continue;
+    const def = defaultPhaseSetpoint(base, kind);
+    const cleaned: PhaseSetpointOverride = {};
+    if (!isPrimaryPhase(kind) && ov.target != null && Number.isFinite(ov.target) && ov.target > 0 && def.target != null) {
+      const val = clampPhaseTarget(base, kind, ov.target);
+      if (val !== def.target) cleaned.target = val;
+    }
+    if (ov.incline != null && Number.isFinite(ov.incline) && def.incline != null) {
+      const inc = clampTreadIncline(ov.incline);
+      if (inc !== def.incline) cleaned.incline = inc;
+    }
+    if (isEdgeDurationPhase(kind) && ov.seconds != null && Number.isFinite(ov.seconds) && ov.seconds > 0 && def.seconds != null) {
+      const sec = clampEdgeDuration(ov.seconds);
+      if (sec !== def.seconds) cleaned.seconds = sec;
+    }
+    if (Object.keys(cleaned).length > 0) out[kind] = cleaned;
+  }
+  return out;
+}
+
+export function extractProgramPhaseOverrides(base: Program, live: Program): ProgramPhaseOverrides {
+  const raw: ProgramPhaseOverrides = {};
+  for (const kind of PHASE_KINDS) {
+    let seg: Segment | undefined;
+    for (let i = live.segments.length - 1; i >= 0; i--) {
+      if (live.segments[i].kind === kind) { seg = live.segments[i]; break; }
+    }
+    if (!seg) continue;
+    const entry: PhaseSetpointOverride = {};
+    const tv = segmentTargetValue(seg);
+    if (!isPrimaryPhase(kind) && tv != null) entry.target = tv;
+    if (seg.incline != null) entry.incline = Math.round(seg.incline * 2) / 2;
+    if (isEdgeDurationPhase(kind)) entry.seconds = seg.seconds;
+    if (Object.keys(entry).length > 0) raw[kind] = entry;
+  }
+  return pruneProgramPhaseOverrides(base, raw);
+}
+
+export function programPhaseOverridesEqual(
+  a: ProgramPhaseOverrides | null | undefined,
+  b: ProgramPhaseOverrides | null | undefined,
+): boolean {
+  for (const kind of PHASE_KINDS) {
+    const oa = a?.[kind];
+    const ob = b?.[kind];
+    if ((oa?.target ?? null) !== (ob?.target ?? null)) return false;
+    if ((oa?.incline ?? null) !== (ob?.incline ?? null)) return false;
+    if ((oa?.seconds ?? null) !== (ob?.seconds ?? null)) return false;
+  }
+  return true;
+}
+
+export function applyProgramPhaseOverrides(
+  p: Program,
+  primaryTarget: number | null | undefined,
+  phaseOverrides?: ProgramPhaseOverrides | null,
+  fromIndex = 0,
+  opts?: { activeIndex?: number; intoSec?: number; resetToBase?: Program },
+): Program {
+  const hasPrimary = primaryTarget != null && Number.isFinite(primaryTarget) && primaryTarget > 0;
+  const clampedPrimary = hasPrimary ? clampProgramTarget(p, primaryTarget) : null;
+  const hasPhase = !!phaseOverrides && Object.keys(phaseOverrides).length > 0;
+  const baseRef = opts?.resetToBase;
+  if (clampedPrimary == null && !hasPhase && !baseRef) return p;
+
   const start = Math.max(0, fromIndex);
+  const activeIdx = opts?.activeIndex ?? -1;
+  const intoSec = opts?.intoSec ?? 0;
+
   return {
     ...p,
     segments: p.segments.map((g, i) => {
       if (i < start) return g;
-      if ((g.kind !== 'work' && g.kind !== 'steady') || g.allOut) return g;
-      if (g.mph != null) return { ...g, mph: val };
-      if (g.watts != null) return { ...g, watts: val };
-      if (g.rpm != null) return { ...g, rpm: val };
-      return g;
+      let next = g;
+      const ov = phaseOverrides?.[g.kind];
+      const baseDef = baseRef ? defaultPhaseSetpoint(baseRef, g.kind) : null;
+
+      if (isPrimaryPhase(g.kind)) {
+        if (!g.allOut) {
+          const val = clampedPrimary ?? (baseDef?.target != null ? clampProgramTarget(p, baseDef.target) : null);
+          if (val != null) {
+            if (next.mph != null) next = { ...next, mph: val };
+            else if (next.watts != null) next = { ...next, watts: val };
+            else if (next.rpm != null) next = { ...next, rpm: val };
+          }
+        }
+      } else if (!g.allOut) {
+        const rawTgt = ov?.target != null && Number.isFinite(ov.target) && ov.target > 0
+          ? ov.target
+          : baseDef?.target;
+        if (rawTgt != null) {
+          const val = clampPhaseTarget(p, g.kind, rawTgt);
+          if (next.mph != null) next = { ...next, mph: val };
+          else if (next.watts != null) next = { ...next, watts: val };
+          else if (next.rpm != null) next = { ...next, rpm: val };
+        }
+      }
+
+      const rawInc = ov?.incline != null && Number.isFinite(ov.incline)
+        ? ov.incline
+        : baseDef?.incline;
+      if (rawInc != null && (next.incline != null || next.mph != null)) {
+        next = { ...next, incline: clampTreadIncline(rawInc) };
+      }
+
+      if (isEdgeDurationPhase(g.kind)) {
+        const rawSec = ov?.seconds != null && Number.isFinite(ov.seconds) && ov.seconds > 0
+          ? ov.seconds
+          : baseDef?.seconds;
+        if (rawSec != null) {
+          let sec = clampEdgeDuration(rawSec);
+          if (i === activeIdx && intoSec > 0) {
+            sec = Math.max(sec, Math.ceil(intoSec) + 5);
+          }
+          next = { ...next, seconds: sec };
+        }
+      }
+
+      return next;
     }),
   };
+}
+
+export function applyProgramTarget(p: Program, target: number | null | undefined, fromIndex = 0): Program {
+  return applyProgramPhaseOverrides(p, target, null, fromIndex);
 }
 
 export function formatProgramTarget(p: Program, target: number): string {
@@ -728,6 +910,10 @@ export interface ProgramPhaseSummary {
   durationText: string;
   targetText: string;
   editable: boolean;
+  primary: boolean;
+  targetValue: number | null;
+  incline: number | null;
+  canEditDuration: boolean;
 }
 
 /** Condenses a program's segment timeline into chronological phase setpoint rows for inspection. */
@@ -744,6 +930,10 @@ export function summarizeProgramPhases(p: Program, opts?: { hrGated?: boolean })
       existing.durationText = formatPhaseDuration(existing.count, existing.seconds, existing.gateMaxSec);
       continue;
     }
+    const targetValue = segmentTargetValue(g);
+    const incline = g.incline != null ? Math.round(g.incline * 2) / 2 : (g.mph != null ? 0 : null);
+    const canEditDuration = isEdgeDurationPhase(g.kind);
+    const primary = isPrimaryPhase(g.kind) && !g.allOut;
     const row: ProgramPhaseSummary = {
       kind: g.kind,
       label: g.label,
@@ -752,7 +942,11 @@ export function summarizeProgramPhases(p: Program, opts?: { hrGated?: boolean })
       gateMaxSec: gateMax,
       durationText: formatPhaseDuration(1, g.seconds, gateMax),
       targetText: formatPhaseTarget(g),
-      editable: (g.kind === 'work' || g.kind === 'steady') && !g.allOut,
+      editable: !g.allOut && (targetValue != null || incline != null || canEditDuration),
+      primary,
+      targetValue,
+      incline,
+      canEditDuration,
     };
     byKey.set(key, row);
     rows.push(row);

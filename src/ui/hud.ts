@@ -19,9 +19,11 @@ import { computeRuckVertGainFt } from '../domain/ruckHud';
 import { recoveryLimitBpm, type RecoveryMode } from '../domain/gate';
 import { repNote, repStats, type RepStat } from '../domain/reps';
 import {
-  PHASE_COLOR, adjustProgramReps, applyProgramTarget, canAdjustProgramReps, clampProgramTarget, countWorkReps,
-  effectiveProgramTarget, evaluateCardioProgression, fmtDur, fmtRpm, formatHudRepLabel, formatHudTrimLabel,
-  programById, repBounds, targetWatts, totalSeconds, workSeconds, type Program, type Segment,
+  PHASE_COLOR, adjustProgramReps, applyProgramPhaseOverrides, applyProgramTarget, canAdjustProgramReps,
+  clampProgramTarget, countWorkReps, effectiveProgramTarget, evaluateCardioProgression,
+  extractProgramPhaseOverrides, fmtDur, fmtRpm, formatHudRepLabel, formatHudTrimLabel,
+  programById, repBounds, targetWatts, totalSeconds, workSeconds,
+  type Program, type ProgramPhaseOverrides, type Segment,
 } from '../domain/programs';
 import {
   estimateAirbikeZ5Targets, extractAirbikeZ5Observation, isAirbikeZ5Program, type Z5Observation,
@@ -54,7 +56,7 @@ import { topbar, wireChips } from './chrome';
 import { ZONE_COLOR, hrZone } from './hr';
 import { confirmSheet } from './lifts/kit';
 import { renderSummary } from './summaryView';
-import { openProgramTargetsSheet } from './targetSheet';
+import { consumePendingPhaseOverrides, openProgramTargetsSheet } from './targetSheet';
 import { LeaveGuard } from './leaveGuard';
 import { buildCardioHrTrace, buildCardioHrZones, buildCardioRepSplits, buildCardioZ2Stats } from '../wallboard/cardioMetrics';
 import type {
@@ -176,7 +178,9 @@ class Hud {
       : null;
     this.initialTarget = this.guest && overrideTarget != null ? overrideTarget : this.storedTarget;
     this.sessionTarget = overrideTarget ?? this.initialTarget;
-    this.p = applyProgramTarget(baseProgram, this.sessionTarget);
+    const pendingPhaseOv = this.guest ? null : consumePendingPhaseOverrides(baseProgram.id);
+    const savedPhaseOv = this.guest ? null : (st.programPhaseOverrides?.[baseProgram.id] ?? null);
+    this.p = applyProgramPhaseOverrides(baseProgram, this.sessionTarget, pendingPhaseOv ?? savedPhaseOv);
     this.defaultReps = countWorkReps(baseProgram);
     this.engine = new WorkoutEngine(this.p);
     this.engine.setRecoveryMode(this.guest ? 'timed' : st.recoveryMode);
@@ -1078,14 +1082,41 @@ class Hud {
     const fromIndex = this.engine.state === 'ready' ? 0 : Math.max(0, this.engine.locate(Date.now()).index);
     this.p = applyProgramTarget(this.p, this.sessionTarget, fromIndex);
     this.engine.setProgram(this.p);
-    if (this.rec && !this.guest && this.eq === 'treadmill') {
+    if (this.rec && !this.guest && !this.isFreeTread && this.p.segments.length) {
       this.rec.meta.customSegments = this.p.segments;
       void putMeta(this.rec.meta);
     }
     this.refreshProfileBars();
     if (this.engine.state === 'running') {
+      this.preRampedIndex = -1;
       this.pushAutoTreadTarget(this.currentTreadSegment(), { immediate: false });
       this.syncNativeCardio(false);
+    }
+    this.loop();
+  }
+
+  private applySessionSetpoints(nextTarget: number | null, phaseOverrides: ProgramPhaseOverrides): void {
+    const now = Date.now();
+    const ready = this.engine.state === 'ready';
+    const loc = ready ? { index: 0, into: 0 } : this.engine.locate(now);
+    const fromIndex = ready ? 0 : Math.max(0, loc.index);
+    const clampedTarget = nextTarget != null ? clampProgramTarget(this.baseProgram, nextTarget) : this.sessionTarget;
+    if (clampedTarget != null) this.sessionTarget = clampedTarget;
+    this.p = applyProgramPhaseOverrides(this.p, clampedTarget, phaseOverrides, fromIndex, {
+      activeIndex: ready ? -1 : loc.index,
+      intoSec: ready ? 0 : loc.into,
+      resetToBase: this.baseProgram,
+    });
+    this.engine.setProgram(this.p);
+    if (this.rec && !this.guest && !this.isFreeTread && this.p.segments.length) {
+      this.rec.meta.customSegments = this.p.segments;
+      void putMeta(this.rec.meta);
+    }
+    this.preRampedIndex = -1;
+    this.refreshProfileBars();
+    if (this.engine.state === 'running') {
+      this.pushAutoTreadTarget(this.currentTreadSegment(now), { immediate: false });
+      this.syncNativeCardio(false, now);
     }
     this.loop();
   }
@@ -1095,15 +1126,18 @@ class Hud {
     this.closeTargetsSheet?.();
     this.closeTargetsSheet = openProgramTargetsSheet({
       baseProgram: this.baseProgram,
+      liveProgram: this.p,
       mode: 'hud',
       guest: this.guest,
       currentTarget: this.sessionTarget,
-      onApplyToday: (val) => this.setSessionTarget(val),
-      onSaveDefault: (val) => {
-        this.storedTarget = val;
-        this.initialTarget = val;
-        this.setSessionTarget(val);
-        this.loop();
+      currentPhaseOverrides: extractProgramPhaseOverrides(this.baseProgram, this.p),
+      onApplyToday: (val, phaseOv) => this.applySessionSetpoints(val, phaseOv),
+      onSaveDefault: (val, phaseOv) => {
+        if (val != null) {
+          this.storedTarget = val;
+          this.initialTarget = val;
+        }
+        this.applySessionSetpoints(val, phaseOv);
       },
     });
   }
@@ -1474,6 +1508,9 @@ class Hud {
     const recName = this.guest ? `Guest · ${this.p.intervalsName}` : this.p.intervalsName;
     this.rec = new Recorder(id, this.eq, this.p.id, recName, null, s.hrMax, undefined, slot, !this.guest);
     this.lastManualPushSec = -1;
+    if (!this.isFreeTread && this.p.segments.length) {
+      this.rec.meta.customSegments = this.p.segments;
+    }
     if (this.eq === 'treadmill') {
       this.rec.meta.runSource = src;
       if (this.isFreeTread) {
@@ -1486,8 +1523,6 @@ class Hud {
         };
         this.freeWarnedBlockStart = -1;
         this.rec.meta.freestyleState = this.freestyle;
-      } else if (this.p.segments.length) {
-        this.rec.meta.customSegments = this.p.segments;
       }
       if (src === 'gps') {
         this.rec.meta.outdoor = true;
@@ -1498,7 +1533,9 @@ class Hud {
         resetTreadmillOdometer();
         this.rec.manualPaceSource = (tSec) => this.resolveManualPace(tSec);
       }
-      if (!this.guest) void putMeta(this.rec.meta);
+    }
+    if (!this.guest && (this.eq === 'treadmill' || this.p.segments.length)) {
+      void putMeta(this.rec.meta);
     }
     this.attachRecorderSensors();
     const now = Date.now();

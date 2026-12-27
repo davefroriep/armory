@@ -470,8 +470,8 @@ export function settingsScreen(root: HTMLElement): () => void {
     }
     if (t.closest('#forget')) void forget();
     if (t.closest('#resetTargets')) {
-      updateSettings({ programTargets: {} });
-      $('#resetOut', root).textContent = '✓ Cardio targets reset to defaults';
+      updateSettings({ programTargets: {}, programPhaseOverrides: {} });
+      $('#resetOut', root).textContent = '✓ Cardio targets & phase setpoints reset to defaults';
       toast('Cardio targets reset to defaults');
     }
     if (t.closest('#test')) void test();

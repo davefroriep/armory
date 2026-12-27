@@ -1,5 +1,15 @@
 [
   {
+    "tag": "v0.260",
+    "date": "2026-12-27",
+    "title": "Editable Phase Setpoints Across Treadmill, Spin & AirBike (Z2 & Z5)",
+    "changes": [
+      "Upgraded the ⋯ Targets & Setpoints sheet across Treadmill, Spin Bike (Auto-ERG), and Assault AirBike (both Z2 and Z5 workouts) so every phase row — Warm-Up, Jog/Work/Zone 2, Walk/Easy/Float, and Cool-Down — can be tapped and adjusted individually.",
+      "Added inline Grade (±0.5%) controls for every Treadmill phase and Warm-Up / Cool-Down Time (±30s) controls across all three cardio modalities, updating total workout time, Auto-Tread targets, Spin ERG watts, and background timers immediately.",
+      "Choose Apply for this workout (today only) or Save as default to remember custom phase targets, grades, and warm-up/cool-down durations across future sessions while keeping all mid-workout HUD ± tweaks today-only."
+    ]
+  },
+  {
     "tag": "v0.259",
     "date": "2026-12-26",
     "title": "Auto-Tread 5s Upward Pre-Ramp (Walk → Jog Hits Speed on 0:00)",

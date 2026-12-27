@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { bpmForRpm, rpmForWatts, wattsForRpm } from '../src/domain/airbikeCurve';
 import {
-  PROGRAMS, SPIN_PROGRAMS, TREADMILL_PROGRAMS, adjustProgramReps, applyProgramTarget, canAdjustProgramReps,
-  countWorkReps, defaultProgramTarget, effectiveProgramTarget, evaluateCardioProgression, formatHudRepLabel,
-  formatHudTrimLabel, formatProgramTarget, fmtRpm, programById, repBounds, resolveProgram, scaleSpinTargetsForFtp,
-  summarizeProgramPhases, targetWatts, totalSeconds, workSeconds,
+  PROGRAMS, SPIN_PROGRAMS, TREADMILL_PROGRAMS, adjustProgramReps, applyProgramPhaseOverrides, applyProgramTarget,
+  canAdjustProgramReps, clampEdgeDuration, clampPhaseTarget, clampTreadIncline, countWorkReps, defaultProgramTarget,
+  effectiveProgramTarget, evaluateCardioProgression, extractProgramPhaseOverrides, formatHudRepLabel,
+  formatHudTrimLabel, formatProgramTarget, fmtRpm, programById, programPhaseOverridesEqual,
+  pruneProgramPhaseOverrides, repBounds, resolveProgram, scaleSpinTargetsForFtp, summarizeProgramPhases,
+  targetWatts, totalSeconds, workSeconds,
 } from '../src/domain/programs';
+import { sanitizeProgramPhaseOverrides } from '../src/store/settings';
 import { locate } from '../src/domain/timeline';
 import { Emitter } from '../src/emitter';
 import { WorkoutEngine } from '../src/domain/engine';
@@ -703,17 +706,17 @@ describe('Spin Bike ERG programs & cues', () => {
 });
 
 describe('summarizeProgramPhases (Targets & Setpoints sheet)', () => {
-  it('condenses AirBike Billat 60/30 into chronological phase setpoints and updates with adjusted target', () => {
+  it('condenses AirBike Billat 60/30 into chronological phase setpoints, keeping Full rest read-only', () => {
     const base = programById('b6030')!;
     expect(base.name).toBe('Billat 60/30');
     expect(programById('spin-b6030')!.name).toBe('Billat 60/30 (ERG)');
     const fixed = summarizeProgramPhases(base, { hrGated: false });
-    expect(fixed.map((r) => [r.label, r.durationText, r.targetText, r.editable])).toEqual([
-      ['WARM-UP', '5:00', '44 RPM · 127 W', false],
-      ['WORK', '16 × 1:00', '56 RPM · 240 W', true],
-      ['FLOAT', '14 × 0:30', '40 RPM · 99 W', false],
-      ['SET REST', '3:00', 'Full rest', false],
-      ['COOL-DOWN', '2:00', '40 RPM · 99 W', false],
+    expect(fixed.map((r) => [r.label, r.durationText, r.targetText, r.editable, r.primary, r.canEditDuration])).toEqual([
+      ['WARM-UP', '5:00', '44 RPM · 127 W', true, false, true],
+      ['WORK', '16 × 1:00', '56 RPM · 240 W', true, true, false],
+      ['FLOAT', '14 × 0:30', '40 RPM · 99 W', true, false, false],
+      ['SET REST', '3:00', 'Full rest', false, false, false],
+      ['COOL-DOWN', '2:00', '40 RPM · 99 W', true, false, true],
     ]);
 
     const gatedAdjusted = summarizeProgramPhases(applyProgramTarget(base, 54), { hrGated: true });
@@ -721,15 +724,109 @@ describe('summarizeProgramPhases (Targets & Setpoints sheet)', () => {
     expect(gatedAdjusted.find((r) => r.label === 'SET REST')?.durationText).toBe('3:00–5:00');
   });
 
-  it('summarizes Spin Bike ERG protocols with watts and cadence', () => {
+  it('summarizes Spin Bike ERG protocols with watts, cadence, and editable non-work phases', () => {
     const n4 = programById('spin-n4x4')!;
     const rows = summarizeProgramPhases(applyProgramTarget(n4, 230), { hrGated: false });
-    expect(rows.map((r) => [r.label, r.durationText, r.targetText, r.editable])).toEqual([
-      ['WARM-UP', '5:00', '105 W · ~82 RPM', false],
-      ['WORK', '4 × 4:00', '230 W · ~85 RPM', true],
-      ['EASY SPIN', '3 × 3:00', '105 W · ~80 RPM', false],
-      ['COOL-DOWN', '3:00', '95 W · ~78 RPM', false],
+    expect(rows.map((r) => [r.label, r.durationText, r.targetText, r.editable, r.primary, r.canEditDuration])).toEqual([
+      ['WARM-UP', '5:00', '105 W · ~82 RPM', true, false, true],
+      ['WORK', '4 × 4:00', '230 W · ~85 RPM', true, true, false],
+      ['EASY SPIN', '3 × 3:00', '105 W · ~80 RPM', true, false, false],
+      ['COOL-DOWN', '3:00', '95 W · ~78 RPM', true, false, true],
     ]);
+  });
+
+  it('keeps HIIT all-out rounds read-only while allowing Easy Spin edits', () => {
+    const sprint = programById('sprint1020')!;
+    const rows = summarizeProgramPhases(sprint);
+    expect(rows.map((r) => [r.label, r.editable, r.primary])).toEqual([
+      ['ALL OUT', false, false],
+      ['EASY SPIN', true, false],
+    ]);
+  });
+
+  it('applies, extracts, prunes, reverts, and clamps multi-phase overrides across Treadmill, AirBike, and Spin', () => {
+    // Treadmill Galloway 3:1 (25m): speed + grade on all phases + WU/CD duration
+    const tread = programById('tread-galloway-3-1-25')!;
+    const treadEdited = applyProgramPhaseOverrides(tread, 5.7, {
+      warmup: { target: 2.8, incline: 0.5, seconds: 120 },
+      work: { incline: 1.5 },
+      rest: { target: 3.5, incline: 1.5 },
+      cooldown: { target: 2.2, incline: 0.5, seconds: 180 },
+    });
+    expect(totalSeconds(treadEdited)).toBe(totalSeconds(tread) - 60 + 60);
+    expect(treadEdited.segments[0]).toMatchObject({ kind: 'warmup', mph: 2.8, incline: 0.5, seconds: 120 });
+    expect(treadEdited.segments[1]).toMatchObject({ kind: 'work', mph: 5.7, incline: 1.5, seconds: 180 });
+    expect(treadEdited.segments[2]).toMatchObject({ kind: 'rest', mph: 3.5, incline: 1.5, seconds: 60 });
+    expect(treadEdited.segments[treadEdited.segments.length - 1]).toMatchObject({ kind: 'cooldown', mph: 2.2, incline: 0.5, seconds: 180 });
+
+    // Extraction omits primary work target (stored in programTargets) and retains non-default overrides
+    const extracted = extractProgramPhaseOverrides(tread, treadEdited);
+    expect(extracted).toEqual({
+      warmup: { target: 2.8, incline: 0.5, seconds: 120 },
+      work: { incline: 1.5 },
+      rest: { target: 3.5, incline: 1.5 },
+      cooldown: { target: 2.2, incline: 0.5, seconds: 180 },
+    });
+
+    // Reverting overrides with resetToBase restores factory values cleanly from fromIndex forward
+    const reverted = applyProgramPhaseOverrides(treadEdited, 5.5, {}, 0, { resetToBase: tread });
+    expect(extractProgramPhaseOverrides(tread, reverted)).toEqual({});
+    expect(reverted.segments[2]).toMatchObject({ mph: 3.3, incline: 1.0 });
+
+    // Active-block guard: never shrink an active warm-up below already-elapsed time + 5s
+    const midWarmup = applyProgramPhaseOverrides(tread, 5.5, { warmup: { seconds: 60 } }, 0, {
+      activeIndex: 0,
+      intoSec: 95,
+      resetToBase: tread,
+    });
+    expect(midWarmup.segments[0].seconds).toBe(100);
+
+    // AirBike Z5 (Norwegian 4x4): warm-up/easy/cool-down RPM + WU/CD duration
+    const air = programById('n4x4')!;
+    const airEdited = applyProgramPhaseOverrides(air, 58, {
+      warmup: { target: 42, seconds: 180 },
+      rest: { target: 38 },
+      cooldown: { target: 35, seconds: 120 },
+    });
+    expect(airEdited.segments[0]).toMatchObject({ rpm: 42, seconds: 180 });
+    expect(airEdited.segments[1]).toMatchObject({ rpm: 58, seconds: 240 });
+    expect(airEdited.segments[2]).toMatchObject({ rpm: 38, seconds: 180 });
+    expect(airEdited.segments[airEdited.segments.length - 1]).toMatchObject({ rpm: 35, seconds: 120 });
+
+    // Spin Z5 (Norwegian 4x4 ERG): watts + WU/CD duration
+    const spin = programById('spin-n4x4')!;
+    const spinEdited = applyProgramPhaseOverrides(spin, 235, {
+      warmup: { target: 115, seconds: 240 },
+      rest: { target: 115 },
+      cooldown: { target: 85, seconds: 150 },
+    });
+    expect(spinEdited.segments[0]).toMatchObject({ watts: 115, seconds: 240 });
+    expect(spinEdited.segments[1]).toMatchObject({ watts: 235, seconds: 240 });
+    expect(spinEdited.segments[2]).toMatchObject({ watts: 115, seconds: 180 });
+    expect(spinEdited.segments[spinEdited.segments.length - 1]).toMatchObject({ watts: 85, seconds: 150 });
+
+    // Clamping, pruning, equality, and settings sanitization
+    expect(clampPhaseTarget(tread, 'cooldown', 0.1)).toBe(0.5);
+    expect(clampPhaseTarget(spin, 'cooldown', 20)).toBe(40);
+    expect(clampPhaseTarget(air, 'rest', 10)).toBe(25);
+    expect(clampTreadIncline(12.3)).toBe(10);
+    expect(clampEdgeDuration(10)).toBe(30);
+    expect(clampEdgeDuration(1200)).toBe(900);
+    expect(pruneProgramPhaseOverrides(tread, { rest: { target: 3.3, incline: 1.0 } })).toEqual({});
+    expect(programPhaseOverridesEqual({ rest: { target: 3.5 } }, { rest: { target: 3.5 } })).toBe(true);
+    expect(programPhaseOverridesEqual({ rest: { target: 3.5 } }, { rest: { target: 3.4 } })).toBe(false);
+    expect(sanitizeProgramPhaseOverrides({
+      'tread-galloway-3-1-25': {
+        work: { target: 9.9, incline: 2.3, seconds: 120 },
+        warmup: { target: 2.74, seconds: 130 },
+        bad: { target: 5 },
+      },
+    })).toEqual({
+      'tread-galloway-3-1-25': {
+        work: { incline: 2.5 },
+        warmup: { target: 2.7, seconds: 120 },
+      },
+    });
   });
 });
 

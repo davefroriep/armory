@@ -6,6 +6,10 @@ import {
 import type { RunSourceMode } from '../types';
 import type { RecoveryMode } from '../domain/gate';
 import {
+  PHASE_KINDS, clampEdgeDuration, clampTreadIncline, isEdgeDurationPhase, isPrimaryPhase,
+  type PhaseSetpointOverride, type ProgramPhaseOverrides,
+} from '../domain/programs';
+import {
   applyPlanOverrides, defaultQueueState, planById,
   type PlanStepOverride, type QueueState, type RollingPlan,
 } from '../domain/plan';
@@ -51,6 +55,8 @@ export interface Settings {
   treadmillProgramHidden: string[] | null;
   /** Direct per-program work targets (whole RPM for AirBike, watts for Spin ERG, mph for Treadmill). */
   programTargets: Record<string, number>;
+  /** Per-program phase overrides (warm-up/rest/float/cool-down targets, treadmill grades, warm-up/cool-down durations). */
+  programPhaseOverrides: Record<string, ProgramPhaseOverrides>;
   metroEnabled: boolean;
   metroMode: MetroMode;
   metroLead: number;
@@ -146,6 +152,7 @@ export const DEFAULTS: Settings = {
   treadmillProgramOrder: [],
   treadmillProgramHidden: null,
   programTargets: {},
+  programPhaseOverrides: {},
   metroEnabled: true,
   metroMode: 'transitions',
   metroLead: 3,
@@ -222,6 +229,33 @@ function sanitizeProgramTargets(raw: unknown): Record<string, number> {
   const out: Record<string, number> = {};
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
     if (typeof v === 'number' && Number.isFinite(v) && v > 0) out[k] = Math.round(v * 10) / 10;
+  }
+  return out;
+}
+
+export function sanitizeProgramPhaseOverrides(raw: unknown): Record<string, ProgramPhaseOverrides> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, ProgramPhaseOverrides> = {};
+  for (const [progId, phases] of Object.entries(raw as Record<string, unknown>)) {
+    if (!phases || typeof phases !== 'object' || Array.isArray(phases)) continue;
+    const progOut: ProgramPhaseOverrides = {};
+    for (const kind of PHASE_KINDS) {
+      const rec = (phases as Record<string, unknown>)[kind];
+      if (!rec || typeof rec !== 'object' || Array.isArray(rec)) continue;
+      const r = rec as Record<string, unknown>;
+      const clean: PhaseSetpointOverride = {};
+      if (!isPrimaryPhase(kind) && typeof r.target === 'number' && Number.isFinite(r.target) && r.target > 0) {
+        clean.target = Math.round(r.target * 10) / 10;
+      }
+      if (typeof r.incline === 'number' && Number.isFinite(r.incline) && r.incline >= 0) {
+        clean.incline = clampTreadIncline(r.incline);
+      }
+      if (isEdgeDurationPhase(kind) && typeof r.seconds === 'number' && Number.isFinite(r.seconds) && r.seconds > 0) {
+        clean.seconds = clampEdgeDuration(r.seconds);
+      }
+      if (Object.keys(clean).length > 0) progOut[kind] = clean;
+    }
+    if (Object.keys(progOut).length > 0) out[progId] = progOut;
   }
   return out;
 }
@@ -315,6 +349,7 @@ function load(): Settings {
       gymCamPreviewUpdatedMs: typeof parsed.gymCamPreviewUpdatedMs === 'number' && Number.isFinite(parsed.gymCamPreviewUpdatedMs) ? parsed.gymCamPreviewUpdatedMs : null,
       voiceCustomAliases: sanitizeAliases(parsed.voiceCustomAliases),
       programTargets: sanitizeProgramTargets(parsed.programTargets),
+      programPhaseOverrides: sanitizeProgramPhaseOverrides(parsed.programPhaseOverrides),
       queue: q,
       coachSyncUrl: typeof parsed.coachSyncUrl === 'string' && parsed.coachSyncUrl.trim() ? parsed.coachSyncUrl.trim() : DEFAULTS.coachSyncUrl,
       appliedCoachPatches: sanitizeAppliedPatches(parsed.appliedCoachPatches),
