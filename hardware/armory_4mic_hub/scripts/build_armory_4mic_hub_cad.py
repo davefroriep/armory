@@ -103,11 +103,11 @@ MODELS_DIR = PROJECT_ROOT / "models"
 ARTIFACT_DIR = Path(r"C:\Users\davef\.gemini\antigravity\brain\16cd61e2-9f2d-4e88-bc00-8adda46dec3d")
 SCRATCH_DIR = ARTIFACT_DIR / "scratch"
 
-REV = "v1.3"
-LID_REV = "v1.3.2"
-BASE_STEP = MODELS_DIR / "armory_4mic_hub_v1_3_base.step"
-LID_STEP = MODELS_DIR / "armory_4mic_hub_v1_3_2_lid.step"
-SPEC_JSON = SCRATCH_DIR / "armory_4mic_hub_v1_3_2_spec.json"
+REV = "v1.4"
+LID_REV = "v1.4"
+BASE_STEP = MODELS_DIR / "armory_4mic_hub_v1_4_base.step"
+LID_STEP = MODELS_DIR / "armory_4mic_hub_v1_4_lid.step"
+SPEC_JSON = SCRATCH_DIR / "armory_4mic_hub_v1_4_spec.json"
 
 # ---------------------------------------------------------------------------
 # Master Parametric Dimensions (mm) — Unified Mated Coordinates
@@ -123,25 +123,26 @@ X_IN_MAX = X_MAX - WALL_X           # +37.00 (74.00 mm interior width)
 Y_IN_MIN = Y_MIN + WALL_Y_BOT       # -38.40
 Y_IN_MAX = Y_MAX - WALL_Y_TOP       # +39.20 (77.60 mm interior length)
 
-# Z-Stackup (Bottom-Up, DRC 13)
+# Z-Stackup (Bottom-Up, DRC 13 — Rev v1.4 Flush-RJ45 Profile: -2.00 mm total height!)
 WELL_FLOOR_Z = 4.50                 # Passives / resistor floor (4.50 mm thermal shield for Z=0 moats)
-JACK_FLOOR_Z = 3.25                 # Recessed RJ45 pockets (-1.25 mm vs v1.2 -> Honbay pins flush at Z=0!)
-S3_FLOOR_Z = 1.20                   # Solid watertight bottom under S3 header troughs (6 layers)
-S3_PCB_BOT_Z = 10.00                # S3 underside (8.50 mm headers hang to Z=1.50 mm, 0.30 mm air)
+JACK_FLOOR_Z = 3.25                 # Recessed RJ45 pockets (Honbay 3.25 mm pins flush at Z=0; top face at 19.65 mm!)
+S3_FLOOR_Z = 0.96                   # Solid watertight bottom under S3 header troughs (exact 4x 0.24 mm layers)
+S3_PCB_BOT_Z = 9.65                 # S3 underside (8.50 mm headers hang to Z=1.15 mm -> 0.19 mm air, 8.69 mm airgap)
 S3_PCB_T = 1.50                     # Caliper-verified S3 PCB thickness
-S3_PCB_TOP_Z = S3_PCB_BOT_Z + S3_PCB_T  # 11.50 mm
-USB_CENTER_Z = S3_PCB_TOP_Z + 2.10  # 13.60 mm (+0.50 mm test-fit align; slot 11.70..15.50 mm)
+S3_PCB_TOP_Z = S3_PCB_BOT_Z + S3_PCB_T  # 11.15 mm
+S3_REST_WALL_Z = S3_PCB_TOP_Z - 0.10    # 11.05 mm (insulated direct-leg rest flush w/ S3 top)
+USB_CENTER_Z = S3_PCB_TOP_Z + 2.10  # 13.25 mm (verified +2.10 mm above PCB top; U-cradle 11.40..15.05 mm)
 USB_SLOT_W = 9.80                   # 8.89 mm shell + 0.91 mm boot clearance
-USB_SLOT_H = 3.80                   # 11.70 .. 15.50 mm (1.00 mm solid lintel below H_BASE)
+USB_SLOT_H = 3.70                   # Bottom stadium arc 11.40..13.25, open U-cradle to H_BASE=15.05 (closed by flat Lid)
 
-H_BASE = 16.50                      # Base/Lid split line
-TONGUE_H = 3.20                     # DRC 10 positive snap tongue (16.50 .. 19.70 mm)
+H_BASE = 15.05                      # Base/Lid split line (flat Lid skirt closes top of USB-C U-cradles cleanly)
+TONGUE_H = 3.05                     # DRC 10 positive snap tongue (15.05 .. 18.10 mm)
 TONGUE_T = 1.45                     # DRC 30 structural tongue thickness
 RADIAL_CLR = 0.09                   # Tight slip clearance
 BARB_PROUD = 0.60                   # Net mechanical interference = 0.51 mm >= 0.45 mm
-ROOF_T = 1.80                       # 0.40 mm deboss -> 1.40 mm solid backing (DRC 8)
-LID_CEIL_Z = 20.00                  # 0.30 mm clear above tongue; 5.20 mm clear above WROOM-1 shield
-H_TOTAL = LID_CEIL_Z + ROOF_T       # 21.80 mm total assembled height
+ROOF_T = 1.50                       # 0.30 mm deboss -> 1.20 mm solid 5-layer backing (DRC 8)
+LID_CEIL_Z = 18.30                  # 0.20 mm clear above tongue; 3.85 mm clear above WROOM-1 shield; 13.80 mm Cap Bay
+H_TOTAL = LID_CEIL_Z + ROOF_T       # 19.80 mm total assembled height (Honbay RJ45 at 19.65 mm -> 0.15 mm FLUSH!)
 CORNER_R = 2.60                     # Outer vertical corner fillet
 ELEPHANT_CHAMFER = 0.80             # DRC 29 anti-elephant-foot chamfer at Z=0
 
@@ -161,6 +162,7 @@ JACK_BODY_Y = 15.35                 # Caliper-verified 2026-12-25 (across 2 pegs
 JACK_POCKET_X0 = -36.20
 JACK_POCKET_X1 = -19.40
 JACK_CTR_X = 0.5 * (JACK_POCKET_X0 + JACK_POCKET_X1)  # -27.80 mm
+LID_CUT_CTR_X = JACK_CTR_X + 0.25   # -27.55 mm (+0.25 mm toward S3 per Dave's v1.3.1 photo alignment check!)
 JACK_POCKET_Y_W = 15.80             # 15.35 + 0.45 mm PETG slip fit (1.80 mm solid dividers)
 LID_CUT_X_W = 17.20
 LID_CUT_Y_W = 16.05                 # 15.35 + 0.70 mm smooth Lid slip clearance (1.55 mm webs)
@@ -201,9 +203,9 @@ USB_L_X = S3_PCB_X0 + 7.58          # +16.38 mm (Native USB)
 USB_R_X = S3_PCB_X0 + 19.43         # +28.23 mm (COM / UART)
 # Caliper-verified on printed v1.3 Base + 600 DPI scan: 23.0 mm from +X main wall, 20.0 mm from -Y USB wall
 RGB_LED_XY = (X_MAX - 23.00, Y_MIN + 20.00)  # (+17.20, -20.00 mm)
-LED_TOP_Z = (H_BASE + TONGUE_H) - 6.50       # 13.20 mm (6.50 mm below Z+ of Base at 19.70 mm)
+LED_TOP_Z = S3_PCB_TOP_Z + 1.70              # 12.85 mm (13.20 mm @ 10.00 piers shifted -0.35 mm w/ S3 piers)
 LED_STALK_GAP_Z = 0.80                       # Safe air gap above SMD 5050 LED top
-LED_STALK_BOT_Z = LED_TOP_Z + LED_STALK_GAP_Z  # 14.00 mm (6.00 mm below Lid ceiling; 7.80 mm from Lid roof)
+LED_STALK_BOT_Z = LED_TOP_Z + LED_STALK_GAP_Z  # 13.65 mm (4.65 mm below Lid ceiling; 6.15 mm from Lid roof)
 LED_STALK_ID = 3.30                          # Ø3.30 mm hollow open through-bore
 LED_STALK_WALL = 1.40                        # 3 solid perimeter loops -> Ø6.10 mm OD
 LED_STALK_OD = LED_STALK_ID + 2.0 * LED_STALK_WALL  # 6.10 mm
@@ -684,20 +686,21 @@ def build_cad():
     )
     mono = mono - s3_bay
 
-    # 4. Dual True Stadium USB-C Ports (DRC 14, 100% inside Base -Y wall!)
+    # 4. Bisect at Z = H_BASE into Base + Lid (DRC 34)
+    cut_top = Box(body_w + 40.0, body_l + 40.0, H_TOTAL + 10.0).translate((body_cx, body_cy, H_BASE + 0.5 * (H_TOTAL + 10.0)))
+    cut_bot = Box(body_w + 40.0, body_l + 40.0, H_BASE + 10.0).translate((body_cx, body_cy, H_BASE - 0.5 * (H_BASE + 10.0)))
+    base = mono - cut_top
+    lid_mated = mono - cut_bot
+
+    # 5. Dual True Stadium Open-Top U-Cradle USB-C Ports (DRC 14 & DRC 21, 100% in Base; flat Lid closes top cleanly!)
     for ux in (USB_L_X, USB_R_X):
         with BuildPart() as bp_usb:
             with BuildSketch(Plane.XZ):
                 with Locations((ux, USB_CENTER_Z)):
                     SlotOverall(USB_SLOT_W, USB_SLOT_H)
             extrude(amount=WALL_Y_BOT + 1.60, both=True)
-        mono = mono - bp_usb.part.translate((0.0, Y_MIN + 0.5 * WALL_Y_BOT, 0.0))
-
-    # 5. Bisect at Z = H_BASE into Base + Lid (DRC 34)
-    cut_top = Box(body_w + 40.0, body_l + 40.0, H_TOTAL + 10.0).translate((body_cx, body_cy, H_BASE + 0.5 * (H_TOTAL + 10.0)))
-    cut_bot = Box(body_w + 40.0, body_l + 40.0, H_BASE + 10.0).translate((body_cx, body_cy, H_BASE - 0.5 * (H_BASE + 10.0)))
-    base = mono - cut_top
-    lid_mated = mono - cut_bot
+        u_open = Box(USB_SLOT_W, (WALL_Y_BOT + 1.60) * 2.0, 3.00).translate((ux, 0.0, USB_CENTER_Z + 1.50))
+        base = base - (bp_usb.part + u_open).translate((0.0, Y_MIN + 0.5 * WALL_Y_BOT, 0.0))
 
     # 6. Stepped Shoulder Tongue + 4x Slotted Cantilever Positive-Click Snaps (DRC 10 & 30)
     t_x0 = X_IN_MIN - TONGUE_T
@@ -717,8 +720,8 @@ def build_cad():
     clr_x1 = t_x1 + RADIAL_CLR
     clr_y1 = t_y1 + RADIAL_CLR
     clr_y0 = t_y0 - 0.40
-    lid_clr_outer = Box(clr_x1 - clr_x0, clr_y1 - clr_y0, TONGUE_H + 0.35).translate(
-        (0.5 * (clr_x0 + clr_x1), 0.5 * (clr_y0 + clr_y1), H_BASE - 0.10 + 0.5 * (TONGUE_H + 0.35))
+    lid_clr_outer = Box(clr_x1 - clr_x0, clr_y1 - clr_y0, TONGUE_H + 0.25).translate(
+        (0.5 * (clr_x0 + clr_x1), 0.5 * (clr_y0 + clr_y1), H_BASE - 0.10 + 0.5 * (TONGUE_H + 0.25))
     )
     lid_clr_inner = Box(X_IN_MAX - X_IN_MIN - 0.20, Y_IN_MAX - (clr_y0 - 1.0) - 0.10, TONGUE_H + 1.5).translate(
         (0.5 * (X_IN_MIN + X_IN_MAX), 0.5 * ((clr_y0 - 1.0) + Y_IN_MAX - 0.10), H_BASE + 0.5 * TONGUE_H)
@@ -793,15 +796,15 @@ def build_cad():
         )
         base = base + p_sol
 
-    # Left S3 pocket locating wall (X=+7.20..+8.60, top at Z=11.40 mm -> acts as insulated leg rest for direct-to-S3 leads!)
-    s3_wall_l = Box(1.40, (S3_POCKET_Y1 + 2.50) - (S3_PCB_Y0 - 0.20), 11.40 - S3_FLOOR_Z + 0.20).translate(
-        (S3_POCKET_X0 - 0.70, 0.5 * (S3_PCB_Y0 - 0.20 + S3_POCKET_Y1 + 2.50), S3_FLOOR_Z - 0.10 + 0.5 * (11.40 - S3_FLOOR_Z + 0.20))
+    # Left S3 pocket locating wall (X=+7.20..+8.60, top at S3_REST_WALL_Z -> insulated leg rest flush w/ S3 top!)
+    s3_wall_l = Box(1.40, (S3_POCKET_Y1 + 2.50) - (S3_PCB_Y0 - 0.20), S3_REST_WALL_Z - S3_FLOOR_Z + 0.20).translate(
+        (S3_POCKET_X0 - 0.70, 0.5 * (S3_PCB_Y0 - 0.20 + S3_POCKET_Y1 + 2.50), S3_FLOOR_Z - 0.10 + 0.5 * (S3_REST_WALL_Z - S3_FLOOR_Z + 0.20))
     )
     base = base + s3_wall_l
 
     for bx0, bx1 in ((S3_POCKET_X0 - 1.40, +12.50), (+33.10, S3_POCKET_X1 + 0.20)):
-        bs = Box(bx1 - bx0, 2.50, 13.00 - WELL_FLOOR_Z + 0.20).translate(
-            (0.5 * (bx0 + bx1), S3_POCKET_Y1 + 1.25, WELL_FLOOR_Z - 0.10 + 0.5 * (13.00 - WELL_FLOOR_Z + 0.20))
+        bs = Box(bx1 - bx0, 2.50, (S3_PCB_TOP_Z + 1.50) - WELL_FLOOR_Z + 0.20).translate(
+            (0.5 * (bx0 + bx1), S3_POCKET_Y1 + 1.25, WELL_FLOOR_Z - 0.10 + 0.5 * ((S3_PCB_TOP_Z + 1.50) - WELL_FLOOR_Z + 0.20))
         )
         base = base + bs
 
@@ -856,10 +859,10 @@ def build_cad():
 
     base, wires, routes_3d = cut_z0_trace_network(base, traces, channel_w=CHANNEL_W, channel_d=CHANNEL_D, bend_r=1.20)
 
-    # 11. Lid Roof Cutouts (Flange-Clearing RJ45 Openings, Hollow White LED Light-Pipe Stalk, Bold Debossed v1.3.1 Labels — DRC 8)
+    # 11. Lid Roof Cutouts (Flange-Clearing RJ45 Openings +0.25 mm toward S3, Open Through-Hole LED Stalk, Bold Debossed v1.4 Labels — DRC 8)
     for j in JACK_SPECS:
         jcut = Box(LID_CUT_X_W, LID_CUT_Y_W, ROOF_T + 2.00).translate(
-            (JACK_CTR_X, j["y"], LID_CEIL_Z - 0.50 + 0.5 * (ROOF_T + 2.00))
+            (LID_CUT_CTR_X, j["y"], LID_CEIL_Z - 0.50 + 0.5 * (ROOF_T + 2.00))
         )
         lid_mated = lid_mated - jcut
 
@@ -885,7 +888,7 @@ def build_cad():
     ).translate((RGB_LED_XY[0], RGB_LED_XY[1], LED_STALK_BOT_Z - 0.40))
     lid_mated = lid_mated - led_bore
 
-    deboss_d = 0.40
+    deboss_d = 0.30
     deboss_items = [
         (f"4-MIC HUB {LID_REV}", 5.4, (+10.5, +34.5), 0.0),
         ("J1", 5.2, (-14.2, JACK_SPECS[0]["y"]), 0.0),
@@ -964,7 +967,7 @@ def build_cad():
         "split_z": H_BASE,
         "mated_lid_translate_z": H_TOTAL,
         "lid_snaps": lid_snaps_spec,
-        "z_budget": {"required_stack_mm": 20.40, "max_excess_mm": 1.60},
+        "z_budget": {"required_stack_mm": 18.80, "max_excess_mm": 1.60},
         "xy_budget": {"max_area_ratio": 3.60, "max_non_cable_margin_mm": 18.50},
         "chip_pockets": [
             {"name": "ESP32-S3-N16R8", "min": [S3_POCKET_X0, S3_PCB_Y0, S3_PCB_BOT_Z], "max": [S3_POCKET_X1, S3_POCKET_Y1, H_BASE]},
@@ -984,10 +987,10 @@ def build_cad():
                 "keepouts": S3_KEEPOUTS,
                 "trap_probes": {
                     "lateral_wall_probes": [
-                        [S3_POCKET_X0 - 0.70, -10.0, 10.60],
-                        [X_IN_MAX + 1.50, -10.0, 10.60],
-                        [+10.50, S3_POCKET_Y1 + 1.25, 11.20],
-                        [+35.00, S3_POCKET_Y1 + 1.25, 11.20],
+                        [S3_POCKET_X0 - 0.70, -10.0, S3_PCB_BOT_Z + 0.60],
+                        [X_IN_MAX + 1.50, -10.0, S3_PCB_BOT_Z + 0.60],
+                        [+10.50, S3_POCKET_Y1 + 1.25, S3_PCB_BOT_Z + 1.20],
+                        [+35.00, S3_POCKET_Y1 + 1.25, S3_PCB_BOT_Z + 1.20],
                     ]
                 },
             }
