@@ -49,6 +49,7 @@ import html
 import json
 import math
 import os
+import random
 import sys
 from pathlib import Path
 
@@ -102,6 +103,15 @@ from pcb_helpers import (  # noqa: E402
     cut_z0_solder_moat_and_bore,
     cut_z0_trace_network,
     make_filleted_trace_wire,
+)
+from photoreal_bench import (  # noqa: E402
+    catmull_rom_svg_path,
+    composite_photoreal_png,
+    photoreal_defs,
+    svg_organic_bare_lead,
+    svg_photoreal_resistor_h,
+    svg_silicone_cable_organic,
+    svg_solder_blob,
 )
 from silkscreen_svg import (  # noqa: E402
     svg_dashed_z0_trace,
@@ -2286,6 +2296,264 @@ def render_drc42_svgs_and_pngs():
     bp_svg.write_text("\n".join(s3), encoding="utf-8")
     cairosvg.svg2png(url=str(bp_svg), write_to=str(bp_png), output_width=1560)
     print(f"Saved View #5 (2-Panel BRep): {bp_svg.name} + .png")
+
+    # =========================================================================
+    # VIEWS #6 & #7: HD True-to-Life Hand-Soldered Topside & Flipped Underside Z=0
+    # (100% Local Deterministic Python via photoreal_bench.py — Zero AI Hallucination)
+    # =========================================================================
+    _render_photoreal_views(rev_slug, traces, windows)
+
+
+def _render_photoreal_views(rev_slug: str, traces: dict, windows: list) -> None:
+    """Render electrically exact 2200x1920 HD Topside & Flipped Underside Z=0 hand-soldered PNGs."""
+    _, _, _, moat_specs = build_z0_netlist()
+    WP, HP = 2200, 1920
+    SCP = 18.2
+    OXP, OYP = WP * 0.50, HP * 0.515
+
+    def ptxy(x: float, y: float) -> tuple[float, float]:
+        return (OXP + x * SCP, OYP - y * SCP)
+
+    def pfxy(x: float, y: float) -> tuple[float, float]:
+        return (OXP - x * SCP, OYP - y * SCP)
+
+    # --- VIEW #6: TOPSIDE HAND-SOLDERED OPEN BASE ---
+    rng = random.Random(20261227)
+    st = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {WP} {HP}" width="{WP}" height="{HP}">', photoreal_defs("black")]
+    st.append('<g filter="url(#sh-case)">')
+    for sgn, xw in ((-1, X_MIN), (+1, X_MAX)):
+        ex0 = xw - EAR_OUT if sgn < 0 else xw
+        p0 = ptxy(ex0, +0.5 * EAR_Y_SPAN)
+        st.append(f'<rect x="{p0[0]:.1f}" y="{p0[1]:.1f}" width="{EAR_OUT*SCP:.1f}" height="{EAR_Y_SPAN*SCP:.1f}" rx="{4.5*SCP:.1f}" fill="url(#petg-infill)" stroke="#334155" stroke-width="2.6"/>')
+        hc = ptxy(xw + sgn * EAR_HOLE_X_OFF, 0.0)
+        st.append(f'<circle cx="{hc[0]:.1f}" cy="{hc[1]:.1f}" r="{0.5*EAR_SCREW_D*SCP + 3:.1f}" fill="#0f1217" stroke="#3b4454" stroke-width="2.2"/>')
+        st.append(f'<circle cx="{hc[0]:.1f}" cy="{hc[1]:.1f}" r="{0.5*EAR_SCREW_D*SCP:.1f}" fill="#2b5f7d" stroke="#020617" stroke-width="2.0"/>')
+    bp0 = ptxy(X_MIN, Y_MAX)
+    st.append(f'<rect x="{bp0[0]:.1f}" y="{bp0[1]:.1f}" width="{(X_MAX-X_MIN)*SCP:.1f}" height="{(Y_MAX-Y_MIN)*SCP:.1f}" rx="{CORNER_R*SCP:.1f}" fill="url(#petg-rim-grad)" stroke="#3f4959" stroke-width="3.0"/>')
+    st.append('</g>')
+
+    tx0, ty1 = ptxy(X_IN_MIN - TONGUE_T, Y_IN_MAX + TONGUE_T)
+    tw = ((X_IN_MAX + TONGUE_T) - (X_IN_MIN - TONGUE_T)) * SCP
+    th = ((Y_IN_MAX + TONGUE_T) - (Y_IN_MIN + 0.2)) * SCP
+    st.append(f'<rect x="{tx0:.1f}" y="{ty1:.1f}" width="{tw:.1f}" height="{th:.1f}" rx="8" fill="none" stroke="#475569" stroke-width="4.5" opacity="0.55"/>')
+    ip0 = ptxy(X_IN_MIN, Y_IN_MAX)
+    st.append(f'<rect x="{ip0[0]:.1f}" y="{ip0[1]:.1f}" width="{(X_IN_MAX-X_IN_MIN)*SCP:.1f}" height="{(Y_IN_MAX-Y_IN_MIN)*SCP:.1f}" fill="url(#petg-infill)" stroke="#090b0f" stroke-width="3.5"/>')
+    st.append(f'<rect x="{ip0[0]+4:.1f}" y="{ip0[1]+4:.1f}" width="{(X_IN_MAX-X_IN_MIN)*SCP-8:.1f}" height="24" fill="#000000" opacity="0.32"/>')
+    st.append(f'<rect x="{ip0[0]+4:.1f}" y="{ip0[1]+4:.1f}" width="22" height="{(Y_IN_MAX-Y_IN_MIN)*SCP-8:.1f}" fill="#000000" opacity="0.28"/>')
+    for ux in (USB_L_X, USB_R_X):
+        un0 = ptxy(ux - 0.5 * USB_SLOT_W, Y_IN_MIN + 0.2)
+        st.append(f'<rect x="{un0[0]:.1f}" y="{un0[1]:.1f}" width="{USB_SLOT_W*SCP:.1f}" height="{(WALL_Y_BOT + 0.5)*SCP:.1f}" fill="#2b5f7d" stroke="#0f1217" stroke-width="1.6"/>')
+
+    rw_p0 = ptxy(JACK_POCKET_X1, JACK_SPECS[0]["y"] + 0.5 * JACK_POCKET_Y_W + 1.5)
+    rw_h = ((JACK_SPECS[0]["y"] + 0.5 * JACK_POCKET_Y_W + 1.5) - (Y_IN_MIN - 0.2)) * SCP
+    st.append(f'<rect x="{rw_p0[0]:.1f}" y="{rw_p0[1]:.1f}" width="{1.4*SCP:.1f}" height="{rw_h:.1f}" fill="url(#petg-wall)" stroke="#334155" stroke-width="1.6"/>')
+    for ry in get_cradle_rail_ys():
+        rp = ptxy(CRADLE_X0, ry + 0.5 * CRADLE_W)
+        st.append(f'<rect x="{rp[0]:.1f}" y="{rp[1]:.1f}" width="{(CRADLE_X1-CRADLE_X0)*SCP:.1f}" height="{CRADLE_W*SCP:.1f}" rx="3" fill="#272e3a" stroke="#3b4557" stroke-width="1.2"/>')
+    crp = ptxy(-17.05, +37.3)
+    st.append(f'<rect x="{crp[0]:.1f}" y="{crp[1]:.1f}" width="{1.10*SCP:.1f}" height="{7.0*SCP:.1f}" rx="3" fill="#272e3a" stroke="#3b4557" stroke-width="1.2"/>')
+    s3w = ptxy(S3_POCKET_X0 - 1.40, S3_POCKET_Y1 + 2.50)
+    st.append(f'<rect x="{s3w[0]:.1f}" y="{s3w[1]:.1f}" width="{1.40*SCP:.1f}" height="{(S3_POCKET_Y1+2.50-S3_PCB_Y0)*SCP:.1f}" fill="url(#petg-wall)" stroke="#475569" stroke-width="1.8" filter="url(#sh-leg)"/>')
+    for bx0, bx1 in ((S3_POCKET_X0 - 1.40, +12.50), (+33.10, S3_POCKET_X1)):
+        bsp = ptxy(bx0, S3_POCKET_Y1 + 2.50)
+        st.append(f'<rect x="{bsp[0]:.1f}" y="{bsp[1]:.1f}" width="{(bx1-bx0)*SCP:.1f}" height="{2.50*SCP:.1f}" fill="url(#petg-wall)" stroke="#475569" stroke-width="1.5"/>')
+
+    for j in JACK_SPECS:
+        jx0, jy1 = ptxy(JACK_POCKET_X0 + 0.2, j["y"] + 0.5 * JACK_BODY_Y)
+        jw, jh = JACK_BODY_X * SCP, JACK_BODY_Y * SCP
+        st.append('<g filter="url(#sh-comp)">')
+        st.append(f'<rect x="{jx0:.1f}" y="{jy1:.1f}" width="{jw:.1f}" height="{jh:.1f}" rx="5" fill="url(#rj45-nylon)" stroke="#334155" stroke-width="2.0"/>')
+        st.append(f'<rect x="{jx0+5:.1f}" y="{jy1+5:.1f}" width="{jw-10:.1f}" height="{jh-10:.1f}" rx="3" fill="none" stroke="#3f4857" stroke-width="1.4"/>')
+        mx0, my1 = ptxy(JACK_POCKET_X0 + 2.2, j["y"] + 5.85)
+        st.append(f'<rect x="{mx0:.1f}" y="{my1:.1f}" width="{11.7*SCP:.1f}" height="{11.7*SCP:.1f}" rx="2" fill="#05070a" stroke="#252c36" stroke-width="1.6"/>')
+        lx0, ly1 = ptxy(JACK_POCKET_X0 + 13.7, j["y"] + 3.1)
+        st.append(f'<rect x="{lx0:.1f}" y="{ly1:.1f}" width="{2.2*SCP:.1f}" height="{6.2*SCP:.1f}" fill="#05070a"/>')
+        lx2, ly2 = ptxy(JACK_POCKET_X0 + 14.9, j["y"] + 1.8)
+        st.append(f'<rect x="{lx2:.1f}" y="{ly2:.1f}" width="{1.2*SCP:.1f}" height="{3.6*SCP:.1f}" fill="#05070a"/>')
+        for k in range(8):
+            gp0 = ptxy(JACK_POCKET_X0 + 2.5, j["y"] - 4.445 + k * 1.27)
+            st.append(f'<rect x="{gp0[0]:.1f}" y="{gp0[1]-3.0:.1f}" width="{5.8*SCP:.1f}" height="5.6" rx="2.0" fill="url(#copper-gold)" opacity="0.92"/>')
+            st.append(f'<rect x="{gp0[0]+14:.1f}" y="{gp0[1]-1.8:.1f}" width="{3.5*SCP:.1f}" height="1.8" rx="1.0" fill="#fef9c3" opacity="0.72"/>')
+        st.append('</g>')
+        gx, gy = ptxy(JACK_POCKET_X1 + 0.3, j["y"] + rng.uniform(-2.0, 2.0))
+        st.append(f'<ellipse cx="{gx:.1f}" cy="{gy:.1f}" rx="12" ry="44" fill="url(#hot-glue)" transform="rotate({rng.uniform(-4,4):.1f} {gx:.1f} {gy:.1f})"/>')
+        gx2, gy2 = ptxy(JACK_CTR_X + 3.0, j["y"] + 0.5 * JACK_BODY_Y + 0.4)
+        st.append(f'<ellipse cx="{gx2:.1f}" cy="{gy2:.1f}" rx="34" ry="8" fill="url(#hot-glue)"/>')
+
+    for _, ry, _, _, _ in AUX_PINS:
+        hp = ptxy(X_AUX, ry)
+        st.append(f'<circle cx="{hp[0]:.1f}" cy="{hp[1]:.1f}" r="15.5" fill="#090b0f" stroke="#334155" stroke-width="1.5"/>')
+    for _, _, ry, _, _, _, _ in DIRECT_RES:
+        hp = ptxy(X_DIRECT_L, ry)
+        st.append(f'<circle cx="{hp[0]:.1f}" cy="{hp[1]:.1f}" r="14.5" fill="#090b0f" stroke="#334155" stroke-width="1.5"/>')
+    for _, _, ry, _, _, _ in PD_RES:
+        hp = ptxy(X_GND_RIGHT, ry)
+        st.append(f'<circle cx="{hp[0]:.1f}" cy="{hp[1]:.1f}" r="14.5" fill="#090b0f" stroke="#334155" stroke-width="1.5"/>')
+    for xy_h in (C1_POS, C1_NEG, C2_POS, C2_NEG, GND_POST_XY):
+        hp = ptxy(*xy_h)
+        st.append(f'<circle cx="{hp[0]:.1f}" cy="{hp[1]:.1f}" r="14.5" fill="#090b0f" stroke="#334155" stroke-width="1.5"/>')
+
+    c1p, c1n = ptxy(*C1_POS), ptxy(*C1_NEG)
+    c1_cx, c1_cy, c1_r = 0.5 * (c1p[0] + c1n[0]) + 2.0, c1p[1] - 1.5, 3.5 * SCP
+    st.append('<g filter="url(#sh-comp)">')
+    st.append(f'<circle cx="{c1_cx:.1f}" cy="{c1_cy:.1f}" r="{c1_r:.1f}" fill="url(#elec-cap-top)" stroke="#334155" stroke-width="2.0"/>')
+    st.append(f'<path d="M {c1_cx + c1_r*0.74:.1f} {c1_cy - c1_r*0.64:.1f} A {c1_r:.1f} {c1_r:.1f} 0 0 1 {c1_cx + c1_r*0.74:.1f} {c1_cy + c1_r*0.64:.1f}" fill="none" stroke="#e2e8f0" stroke-width="13"/>')
+    st.append(f'<circle cx="{c1_cx:.1f}" cy="{c1_cy:.1f}" r="{c1_r*0.74:.1f}" fill="url(#elec-vent)" stroke="#475569" stroke-width="1.5"/>')
+    st.append(f'<line x1="{c1_cx-24:.1f}" y1="{c1_cy:.1f}" x2="{c1_cx+24:.1f}" y2="{c1_cy:.1f}" stroke="#64748b" stroke-width="2.0"/>')
+    st.append(f'<line x1="{c1_cx:.1f}" y1="{c1_cy-24:.1f}" x2="{c1_cx:.1f}" y2="{c1_cy+24:.1f}" stroke="#64748b" stroke-width="2.0"/>')
+    st.append(f'<text x="{c1_cx-2:.1f}" y="{c1_cy-10:.1f}" text-anchor="middle" font-family="Arial" font-size="14" font-weight="800" fill="#1e293b" opacity="0.65">47µF</text>')
+    st.append(f'<text x="{c1_cx-2:.1f}" y="{c1_cy+18:.1f}" text-anchor="middle" font-family="Arial" font-size="12" font-weight="700" fill="#1e293b" opacity="0.58">25V</text>')
+    st.append('</g>')
+
+    c2p, c2n = ptxy(*C2_POS), ptxy(*C2_NEG)
+    c2_cx = 0.5 * (c2p[0] + c2n[0])
+    st.append(svg_organic_bare_lead([c2p, (c2_cx - 22, c2p[1] - 2), (c2_cx + 22, c2n[1] + 2), c2n], width=6.2))
+    st.append(f'<g filter="url(#sh-comp)" transform="rotate(-3 {c2_cx:.1f} {c2p[1]:.1f})">')
+    st.append(f'<ellipse cx="{c2_cx:.1f}" cy="{c2p[1]:.1f}" rx="{2.55*SCP:.1f}" ry="{1.25*SCP:.1f}" fill="url(#cer-104)" stroke="#78350f" stroke-width="1.5"/>')
+    st.append(f'<ellipse cx="{c2_cx-12:.1f}" cy="{c2p[1]-7:.1f}" rx="18" ry="5" fill="#fef9c3" opacity="0.48"/>')
+    st.append(f'<text x="{c2_cx:.1f}" y="{c2p[1]+6:.1f}" text-anchor="middle" font-family="Consolas,monospace" font-size="18" font-weight="800" fill="#451a03" opacity="0.78">104</text>')
+    st.append('</g>')
+
+    sp0 = ptxy(S3_PCB_X0, S3_PCB_Y1)
+    st.append('<g filter="url(#sh-comp)">')
+    st.append(f'<rect x="{sp0[0]:.1f}" y="{sp0[1]:.1f}" width="{28.00*SCP:.1f}" height="{56.87*SCP:.1f}" rx="6" fill="#12161d" stroke="#2d3646" stroke-width="2.2"/>')
+    ap0 = ptxy(S3_CTR_X - 9.0, S3_ANT_Y1)
+    st.append(f'<rect x="{ap0[0]:.1f}" y="{ap0[1]:.1f}" width="{18.0*SCP:.1f}" height="{6.14*SCP:.1f}" rx="3" fill="#19202a" stroke="#334155" stroke-width="1.5"/>')
+    ax, ay = ptxy(S3_CTR_X - 7.4, S3_PCB_Y1 + 1.1)
+    ant_pts = [(ax, ay), (ax, ay - 75), (ax + 48, ay - 75), (ax + 48, ay - 18), (ax + 102, ay - 18), (ax + 102, ay - 75), (ax + 160, ay - 75), (ax + 160, ay - 18), (ax + 215, ay - 18), (ax + 215, ay - 75), (ax + 265, ay - 75)]
+    st.append('<path d="M ' + " L ".join(f"{x:.1f},{y:.1f}" for x, y in ant_pts) + '" fill="none" stroke="#d4af37" stroke-width="7.5" stroke-linecap="square" opacity="0.88"/>')
+    sh0 = ptxy(S3_CTR_X - 8.32, S3_PCB_Y1 - 0.8)
+    st.append(f'<rect x="{sh0[0]:.1f}" y="{sh0[1]:.1f}" width="{16.64*SCP:.1f}" height="{19.26*SCP:.1f}" rx="5" fill="url(#wroom-metal)" stroke="#475569" stroke-width="2.2"/>')
+    shc = ptxy(S3_CTR_X, S3_PCB_Y1 - 10.4)
+    st.append(f'<text x="{shc[0]:.1f}" y="{shc[1]-36:.1f}" text-anchor="middle" font-family="Segoe UI,Arial" font-size="22" font-weight="800" fill="#334155" opacity="0.82">ESP32-S3</text>')
+    st.append(f'<text x="{shc[0]:.1f}" y="{shc[1]-8:.1f}" text-anchor="middle" font-family="Consolas,monospace" font-size="16" font-weight="700" fill="#475569" opacity="0.78">WROOM-1-N16R8</text>')
+    st.append(f'<text x="{shc[0]:.1f}" y="{shc[1]+20:.1f}" text-anchor="middle" font-family="Consolas,monospace" font-size="13" fill="#64748b" opacity="0.72">2.4GHz Wi-Fi / BLE 5</text>')
+    for b_lbl, by_mm in (("RST", -23.5), ("BOOT", -29.0)):
+        bc = ptxy(S3_CTR_X + 4.8, S3_PCB_Y1 + by_mm)
+        st.append(f'<rect x="{bc[0]-22:.1f}" y="{bc[1]-18:.1f}" width="44" height="36" rx="4" fill="#cbd5e1" stroke="#475569" stroke-width="1.6"/>')
+        st.append(f'<circle cx="{bc[0]:.1f}" cy="{bc[1]:.1f}" r="11" fill="#1e293b" stroke="#0f172a" stroke-width="1.5"/>')
+        st.append(f'<text x="{bc[0]+30:.1f}" y="{bc[1]+5:.1f}" font-family="Consolas,monospace" font-size="14" font-weight="700" fill="#cbd5e1" opacity="0.82">{b_lbl}</text>')
+    rlc = ptxy(*RGB_LED_XY)
+    st.append(f'<rect x="{rlc[0]-20:.1f}" y="{rlc[1]-20:.1f}" width="40" height="40" rx="3" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.6"/>')
+    st.append(f'<circle cx="{rlc[0]:.1f}" cy="{rlc[1]:.1f}" r="13.5" fill="url(#rgb-led-lens)" stroke="#cbd5e1" stroke-width="1.2"/>')
+    for ulbl, ux in (("USB", USB_L_X), ("COM", USB_R_X)):
+        uc0 = ptxy(ux - 4.45, S3_PCB_Y0 + 7.4)
+        st.append(f'<rect x="{uc0[0]:.1f}" y="{uc0[1]:.1f}" width="{8.90*SCP:.1f}" height="{8.6*SCP:.1f}" rx="4" fill="url(#usb-metal)" stroke="#334155" stroke-width="2.0"/>')
+        ucc = ptxy(ux, S3_PCB_Y0 + 10.6)
+        st.append(f'<text x="{ucc[0]:.1f}" y="{ucc[1]:.1f}" text-anchor="middle" font-family="Consolas,monospace" font-size="16" font-weight="800" fill="#e2e8f0" opacity="0.82">{ulbl}</text>')
+    active_j1_set = {1, 4, 5, 6, 8, 10, 12, 15, 16, 17, 19, 22}
+    for idx in range(22):
+        pnum = idx + 1
+        py = S3_PIN1_Y - idx * 2.54
+        pl, pr = ptxy(S3_J1_X, py), ptxy(S3_J3_X, py)
+        st.append(f'<text x="{pl[0]+22:.1f}" y="{pl[1]+5:.1f}" font-family="Consolas,monospace" font-size="12.5" font-weight="700" fill="#e2e8f0" opacity="0.72">{S3_J1_LABELS[idx].replace("*", "")}</text>')
+        st.append(f'<circle cx="{pr[0]:.1f}" cy="{pr[1]:.1f}" r="12.5" fill="url(#gold-pin)" stroke="#78350f" stroke-width="1.2"/><rect x="{pr[0]-4.2:.1f}" y="{pr[1]-4.2:.1f}" width="8.4" height="8.4" fill="#fef08a" stroke="#854d0e" stroke-width="0.8"/>')
+        st.append(f'<circle cx="{pl[0]:.1f}" cy="{pl[1]:.1f}" r="12.8" fill="url(#gold-pin)" stroke="#78350f" stroke-width="1.2"/>')
+        if pnum not in active_j1_set:
+            st.append(f'<rect x="{pl[0]-4.2:.1f}" y="{pl[1]-4.2:.1f}" width="8.4" height="8.4" fill="#fef08a" stroke="#854d0e" stroke-width="0.8"/>')
+    for gx_mm, gy_mm in ((S3_PCB_X0 + 1.5, S3_PCB_Y1 + 0.6), (S3_PCB_X1 - 1.5, S3_PCB_Y1 + 0.6)):
+        gpc = ptxy(gx_mm, gy_mm)
+        st.append(f'<ellipse cx="{gpc[0]:.1f}" cy="{gpc[1]:.1f}" rx="26" ry="15" fill="url(#hot-glue)"/>')
+    st.append('</g>')
+
+    rest_wall_x = ptxy(S3_POCKET_X0 - 0.70, 0)[0]
+    for _, _, ry, val, _, _, _ in DIRECT_RES:
+        pl, pb, ps = ptxy(X_DIRECT_L, ry), ptxy(-4.15, ry), ptxy(S3_J1_X, ry)
+        st.append(svg_photoreal_resistor_h(pl[0], pb[0], ps[0], pl[1], val, SCP, rng, rest_wall_x))
+        st.append(svg_solder_blob(ps[0], ps[1], 16.5, 14.5, rot=rng.uniform(-12, 12)))
+    for _, _, ry, val, _, _ in PD_RES:
+        pl, pb, ps = ptxy(X_GND_RIGHT, ry), ptxy(+3.75, ry), ptxy(S3_J1_X, ry)
+        st.append(svg_photoreal_resistor_h(pl[0], pb[0], ps[0], pl[1], val, SCP, rng, rest_wall_x))
+
+    gp, p22 = ptxy(*GND_POST_XY), ptxy(S3_J1_X, s3_j1_y(22))
+    st.append(svg_organic_bare_lead([gp, (gp[0] + 45, gp[1] + 24), (gp[0] + 108, p22[1] + 6), (p22[0] - 28, p22[1] - 3), p22], width=8.6))
+    st.append(svg_solder_blob(p22[0], p22[1], 18.0, 15.5, rot=8.0))
+    for k_stub in ("SD_J1", "V3V3_2", "SD_J2", "V3V3_3", "SD_J3", "V3V3_4", "SD_J4"):
+        spx = ptxy(X_AUX, AUX_MAP[k_stub][1])
+        st.append(svg_organic_bare_lead([spx, (spx[0] + rng.uniform(-3, 4), spx[1] + rng.uniform(-4, 4))], width=8.4))
+    for r_top, r_bot in (("R_PU2_T", "V3V3_2"), ("R_PU4_T", "V3V3_4")):
+        pt, pb = ptxy(X_AUX, AUX_MAP[r_top][1]), ptxy(X_AUX, AUX_MAP[r_bot][1])
+        mx, my = pt[0] - 3.0 + rng.uniform(-2.0, 2.0), 0.5 * (pt[1] + pb[1])
+        st.append(svg_organic_bare_lead([pt, (mx - 4, my - 10), (mx + 4, my + 10), pb], width=7.0))
+        st.append(f'<g filter="url(#sh-comp)"><ellipse cx="{mx:.1f}" cy="{my:.1f}" rx="23" ry="26" fill="url(#res-body-blue)" stroke="#0f172a" stroke-width="1.6"/><ellipse cx="{mx-2:.1f}" cy="{my-4:.1f}" rx="15" ry="16" fill="#2563eb" stroke="#1e3a8a" stroke-width="1.0"/><ellipse cx="{mx-7:.1f}" cy="{my-10:.1f}" rx="7" ry="5" fill="#ffffff" opacity="0.40"/></g>')
+        st.append(svg_solder_blob(pb[0], pb[1], 14.5, 13.5, rot=rng.uniform(-15, 15)))
+
+    p_rrc, p_v2, p_v3, p_v4 = ptxy(X_DIRECT_L, DIRECT_MAP["R_RC"][2]), ptxy(X_AUX, AUX_MAP["V3V3_2"][1]), ptxy(X_AUX, AUX_MAP["V3V3_3"][1]), ptxy(X_AUX, AUX_MAP["V3V3_4"][1])
+    st.append(svg_silicone_cable_organic([p_rrc, (p_rrc[0] - 58, p_rrc[1] + 8), (p_v2[0] + 46, p_v2[1] - 24), p_v2, (p_v2[0] + 44, p_v2[1] + 95), (p_v3[0] + 48, p_v3[1] - 110), p_v3, (p_v3[0] + 42, p_v3[1] + 95), (p_v4[0] + 38, p_v4[1] - 72), p_v4], "#dc2626", "#7f1d1d", "#fca5a5", 17.5, [p_rrc, p_v2, p_v3, p_v4]))
+    p_sd1, p_sd2, p_g5 = ptxy(X_AUX, AUX_MAP["SD_J1"][1]), ptxy(X_AUX, AUX_MAP["SD_J2"][1]), ptxy(S3_J1_X, s3_j1_y(5))
+    st.append(svg_silicone_cable_organic([p_sd1, (p_sd1[0] + 62, p_sd1[1] + 22), (p_sd1[0] + 74, p_sd1[1] + 150), (p_sd2[0] + 54, p_sd2[1] - 48), p_sd2, (p_sd2[0] + 88, p_sd2[1] + 28), ptxy(-6.0, +4.8), ptxy(+2.0, +5.8), p_g5], "#2563eb", "#1e3a8a", "#93c5fd", 17.0, [p_sd1, p_sd2, p_g5]))
+    p_sd3, p_sd4, p_g10 = ptxy(X_AUX, AUX_MAP["SD_J3"][1]), ptxy(X_AUX, AUX_MAP["SD_J4"][1]), ptxy(S3_J1_X, s3_j1_y(16))
+    st.append(svg_silicone_cable_organic([p_sd3, (p_sd3[0] + 56, p_sd3[1] + 38), (p_sd4[0] + 66, p_sd4[1] - 96), p_sd4, (p_sd4[0] + 92, p_sd4[1] - 12), ptxy(-5.8, -22.2), ptxy(+2.4, -21.0), p_g10], "#0284c7", "#0c4a6e", "#7dd3fc", 17.0, [p_sd3, p_sd4, p_g10]))
+    for pts_j, rxs, rys in ((p_rrc, 16.5, 14.5), (p_v2, 17.5, 16.0), (p_v3, 16.0, 14.5), (p_v4, 17.0, 15.5), (p_sd1, 15.5, 14.0), (p_sd2, 17.0, 15.5), (p_g5, 19.5, 17.0), (p_sd3, 15.5, 14.0), (p_sd4, 17.0, 15.5), (p_g10, 19.5, 17.0)):
+        st.append(svg_solder_blob(pts_j[0], pts_j[1], rxs, rys, rot=rng.uniform(-18, 18)))
+    st.append(f'<rect x="34" y="{HP-66}" width="{WP-68}" height="46" rx="8" fill="#0f172a" fill-opacity="0.80"/>')
+    st.append(f'<text x="{WP*0.5:.1f}" y="{HP-37}" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-size="21" font-weight="700" fill="#f1f5f9">Armory 4-Mic Hub (Rev {REV}) — True-to-Life Hand-Soldered Topside (Black PETG · 100% Electrically Exact · 1 Red + 2 Blue Continuous Silicone Wires)</text></svg>')
+
+    top_png = ARTIFACT_DIR / f"armory_4mic_hub_{rev_slug}_photoreal_top.png"
+    composite_photoreal_png("\n".join(st), top_png, width=WP, height=HP, bg_seed=42, grain_seed=101)
+    print(f"Saved View #6 (HD Hand-Soldered Top): {top_png.name}")
+
+    # --- VIEW #7: FLIPPED UNDERSIDE Z=0 HAND-SOLDERED (BEFORE KAPTON TAPE) ---
+    rng_b = random.Random(20261228)
+    sb = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {WP} {HP}" width="{WP}" height="{HP}">', photoreal_defs("black")]
+    sb.append('<g filter="url(#sh-case)">')
+    for sgn, xw in ((-1, X_MIN), (+1, X_MAX)):
+        ex_max = -(xw - EAR_OUT if sgn < 0 else xw)
+        ex_min = ex_max - EAR_OUT
+        p0 = (OXP + ex_min * SCP, OYP - (0.5 * EAR_Y_SPAN) * SCP)
+        sb.append(f'<rect x="{p0[0]:.1f}" y="{p0[1]:.1f}" width="{EAR_OUT*SCP:.1f}" height="{EAR_Y_SPAN*SCP:.1f}" rx="{4.5*SCP:.1f}" fill="url(#pei-black)" stroke="#334155" stroke-width="2.6"/>')
+        hc = pfxy(xw + sgn * EAR_HOLE_X_OFF, 0.0)
+        sb.append(f'<circle cx="{hc[0]:.1f}" cy="{hc[1]:.1f}" r="{0.5*EAR_SCREW_D*SCP:.1f}" fill="#2b5f7d" stroke="#020617" stroke-width="2.2"/>')
+    bp_b = pfxy(X_MAX, Y_MAX)
+    sb.append(f'<rect x="{bp_b[0]:.1f}" y="{bp_b[1]:.1f}" width="{(X_MAX-X_MIN)*SCP:.1f}" height="{(Y_MAX-Y_MIN)*SCP:.1f}" rx="{CORNER_R*SCP:.1f}" fill="url(#pei-black)" stroke="#3b4554" stroke-width="3.2"/>')
+    sb.append('</g>')
+    sb.append(f'<rect x="{bp_b[0]+12:.1f}" y="{bp_b[1]+12:.1f}" width="{(X_MAX-X_MIN)*SCP-24:.1f}" height="{(Y_MAX-Y_MIN)*SCP-24:.1f}" rx="{(CORNER_R-0.6)*SCP:.1f}" fill="none" stroke="#334155" stroke-width="1.6" opacity="0.65"/>')
+    for w in windows:
+        p_tl = pfxy(w["x1"], w["y1"])
+        ww, wh = (w["x1"] - w["x0"]) * SCP, (w["y1"] - w["y0"]) * SCP
+        sb.append(f'<rect x="{p_tl[0]:.1f}" y="{p_tl[1]:.1f}" width="{ww:.1f}" height="{wh:.1f}" rx="4" fill="#090c11" stroke="#334155" stroke-width="2.2"/>')
+        sb.append(f'<rect x="{p_tl[0]+5:.1f}" y="{p_tl[1]+5:.1f}" width="{ww-10:.1f}" height="{wh-10:.1f}" rx="2" fill="#12161d" stroke="#020617" stroke-width="1.5"/>')
+    for j in JACK_SPECS:
+        for sgn in (-1.0, +1.0):
+            pg = pfxy(X_PEG, j["y"] + sgn * PEG_HALF_SPAN)
+            sb.append(f'<circle cx="{pg[0]:.1f}" cy="{pg[1]:.1f}" r="{0.5*PEG_BORE_D*SCP:.1f}" fill="#05070a" stroke="#334155" stroke-width="1.8"/>')
+            sb.append(f'<circle cx="{pg[0]:.1f}" cy="{pg[1]:.1f}" r="{0.5*2.75*SCP:.1f}" fill="#262d38" stroke="#0f172a" stroke-width="1.4"/>')
+    for pts in traces.values():
+        spts = [pfxy(x, y) for x, y in pts]
+        d = "M " + " L ".join(f"{x:.1f},{y:.1f}" for x, y in spts)
+        sb.append(f'<path d="{d}" fill="none" stroke="#334155" stroke-width="{CHANNEL_W*SCP + 3.2:.1f}" stroke-linecap="round" stroke-linejoin="round" opacity="0.72"/>')
+        sb.append(f'<path d="{d}" fill="none" stroke="#06080c" stroke-width="{CHANNEL_W*SCP:.1f}" stroke-linecap="round" stroke-linejoin="round"/>')
+    for m in moat_specs:
+        mp = pfxy(m["x"], m["y"])
+        if not m.get("no_moat"):
+            sb.append(f'<circle cx="{mp[0]:.1f}" cy="{mp[1]:.1f}" r="{0.5*MOAT_DIA*SCP:.1f}" fill="#05070a" stroke="#334155" stroke-width="1.8"/>')
+        sb.append(f'<circle cx="{mp[0]:.1f}" cy="{mp[1]:.1f}" r="{0.5*m["bore_d"]*SCP:.1f}" fill="#020408"/>')
+    for pts in traces.values():
+        wpts = []
+        for k, (x, y) in enumerate(pts):
+            sx_p, sy_p = pfxy(x, y)
+            if 0 < k < len(pts) - 1:
+                sx_p += rng_b.uniform(-1.2, 1.2)
+                sy_p += rng_b.uniform(-1.2, 1.2)
+            wpts.append((sx_p, sy_p))
+        sb.append(svg_organic_bare_lead(wpts, width=9.4, tension=0.22, shadow=False))
+    for idx in range(4):
+        for pnum in range(1, 9):
+            fp = pfxy(*jack_pin_xy(idx, pnum))
+            sb.append(svg_solder_blob(fp[0], fp[1], 13.8, 12.2, rot=rng_b.uniform(-15, 15), flux=True))
+            sb.append(f'<circle cx="{fp[0]:.1f}" cy="{fp[1]:.1f}" r="3.4" fill="#e2e8f0" stroke="#64748b" stroke-width="0.8"/>')
+    for m in moat_specs:
+        if m.get("no_moat"):
+            continue
+        mp = pfxy(m["x"], m["y"])
+        sb.append(svg_solder_blob(mp[0], mp[1], 16.5, 15.0, rot=rng_b.uniform(-20, 20), flux=True))
+        sb.append(f'<circle cx="{mp[0]:.1f}" cy="{mp[1]:.1f}" r="4.2" fill="#f8fafc" stroke="#475569" stroke-width="1.0"/>')
+    sb.append(f'<rect x="34" y="{HP-66}" width="{WP-68}" height="46" rx="8" fill="#0f172a" fill-opacity="0.80"/>')
+    sb.append(f'<text x="{WP*0.5:.1f}" y="{HP-37}" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-size="21" font-weight="700" fill="#f1f5f9">Armory 4-Mic Hub (Rev {REV}) — True-to-Life Flipped Underside Z=0 (19 Bare 24 AWG Copper Traces · Ready for Kapton Tape)</text></svg>')
+
+    bot_png = ARTIFACT_DIR / f"armory_4mic_hub_{rev_slug}_photoreal_bottom.png"
+    composite_photoreal_png("\n".join(sb), bot_png, width=WP, height=HP, bg_seed=99, grain_seed=202)
+    print(f"Saved View #7 (HD Hand-Soldered Bottom): {bot_png.name}")
 
 
 if __name__ == "__main__":

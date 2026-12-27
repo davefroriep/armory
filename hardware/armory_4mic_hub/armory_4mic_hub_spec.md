@@ -8,7 +8,7 @@
 - **Flash Studio Named Presets (Supports OFF, Brim OFF):**
   - **`armory_4mic_hub_v1_4_base.step`** (`Z_print = 0.00..18.10 mm`, flat bottom down): Filament **`PETG - Fast`** + Process **`PETG - Fast 0.24mm`**
   - **`armory_4mic_hub_v1_4_lid.step`** (`Z_print = 0.00..6.15 mm`, roof down): Filament **`PETG - Fast`** + Process **`PETG - Fast 0.24mm`**
-- **Interactive Visual Inspector (`DRC 43` — 7 Views w/ Layer Toggle & Cross-View Net Highlight):** [armory_4mic_hub_v1_4_inspector.html](file:///C:/Users/davef/.gemini/antigravity/brain/16cd61e2-9f2d-4e88-bc00-8adda46dec3d/armory_4mic_hub_v1_4_inspector.html) *(View #1 Silkscreen Bench Map & Key · View #2 Full X-Ray Top-Solid / Bottom-Dashed Layout + Multimeter Beep Table · View #3 Logical Electrical Schematic · View #4 3.5× Real-Metal Direct-Leg Macro · View #5 2-Panel Top + Labeled Flipped Z=0 BRep Slice · View #6 3D BRep Verify · View #7 Ground-Truth Internal Mechanics slicing through flush RJ45 & open LED stalk)*.
+- **Interactive Visual Inspector (`DRC 43` — 9 Views w/ Layer Toggle, Cross-View Net Highlight, Collapsible Checklist Drawer & HD Hand-Soldered Reality Renders):** [armory_4mic_hub_v1_4_inspector.html](file:///C:/Users/davef/.gemini/antigravity/brain/16cd61e2-9f2d-4e88-bc00-8adda46dec3d/armory_4mic_hub_v1_4_inspector.html) *(View #1 Silkscreen Bench Map & Key · View #2 Full X-Ray Top-Solid / Bottom-Dashed Layout + Clickable Multimeter Beep Table · View #3 Logical Electrical Schematic · View #4 3.5× Real-Metal Direct-Leg Macro · View #5 2-Panel Top + Labeled Flipped Z=0 BRep Slice · View #6 HD Hand-Soldered Topside · View #7 HD Hand-Soldered Flipped Underside Z=0 · View #8 3D BRep Verify · View #9 Ground-Truth Internal Mechanics)*.
 
 ---
 
