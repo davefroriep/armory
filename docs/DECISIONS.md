@@ -498,6 +498,9 @@
 - ✅ **D156** (2026-12-26) **Armory Fit v0.259: 5s Upward Auto-Tread Pre-Ramp (Foreground & Background)** — Added 5-second upward pre-ramp for Smart Tread Auto-Tread across both foreground HUD (planned + Freestyle) and minimized WorkoutForegroundService.java: fires /api/target 5s early ONLY when next.mph > cur.mph + 0.05 (e.g. Warm-Up/Walk -> Jog), matching the measured Horizon T101 3.3->5.5 mph ramp (~4.97 mph at 5s). Downward transitions (Jog -> Walk / Cool-Down) strictly hold until 0:00. Deduplicated 0:00 transition and bg/fg handoff via preRampedIndex/cardioPreRampedIdx + native preramp event; +15s during pre-ramp reverts speed back to Walk.
   - Evidence: Unit test shouldPreRampTreadmill (430/430 tests pass) + Playwright 360px fake-clock dogfood (7/7 exact outbound /api/target assertions including 6s no-fire, 4s upward pre-ramp, 0:00 no-dup, 3s downward hold, 0:00 downward fire, +15s revert + re-pre-ramp, Pause clear=1, 0 page errors).
   - Files: src/ble/treadmillControl.ts, src/native/service.ts, src/ui/hud.ts, android/app/src/main/java/com/froriep/armoryfit/WorkoutForegroundService.java, src/data/changelog.json, docs/context/cardio_hardware.md, tests/treadmill-control.test.ts
+- ✅ **D163** (2026-12-28) **Armory Fit v0.264: 3.1 mph Galloway recovery walks & remote programPhaseOverrides sync** — Lowered default Galloway walk recovery speed from 3.3 mph to 3.1 mph across all Galloway training runs, Disney 10K Race mode, plan descriptions, and Freestyle Rest defaults to improve HR recovery between 5.5 mph jog reps. Added programPhaseOverrides support to remote coach-patch.json sync so future walk/incline/WU-CD tweaks apply OTA without an APK rebuild.
+  - Evidence: 34/34 test files (437/437 tests) pass; tsc 0 errors; v0.264 built cleanly
+  - Files: src/domain/programs.ts, src/domain/plan.ts, src/domain/treadmillCockpit.ts, src/store/coachPatch.ts
 
 ## ui
 

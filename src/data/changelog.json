@@ -1,5 +1,14 @@
 [
   {
+    "tag": "v0.264",
+    "date": "2026-12-28",
+    "title": "3.1 mph Galloway Recovery Walks & Remote Phase-Override Sync",
+    "changes": [
+      "Lowered default Galloway walk recovery speed from 3.3 mph to 3.1 mph across all Galloway training runs, Disney 10K Race mode, and Freestyle Rest defaults for a cleaner heart-rate drop between 5.5 mph run reps.",
+      "Added remote programPhaseOverrides support to coach-patch.json so future walk speeds, inclines, or warm-up/cool-down durations can sync over the air without rebuilding the APK."
+    ]
+  },
+  {
     "tag": "v0.263",
     "date": "2026-12-28",
     "title": "Total Run Distance on Today Cards & Treadmill Workout HUD",

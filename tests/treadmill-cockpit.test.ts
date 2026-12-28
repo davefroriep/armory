@@ -44,14 +44,14 @@ describe('Planned treadmill live adjustments', () => {
     expect(r1.segments[1].mph).toBe(5.5); // past JOG 1 frozen
     expect(r1.segments[13].mph).toBe(5.5); // past JOG 7 frozen
     expect(r1.segments[15].mph).toBe(5.7); // active JOG 8 updated
-    expect(r1.segments[16].mph).toBe(3.3); // WALK 8 untouched
+    expect(r1.segments[16].mph).toBe(3.1); // WALK 8 untouched
 
     // Active index 16 = final WALK 8/8: bumping to 5.5 mph turns final rest into extended jog without touching any past walks or jogs!
-    const r2 = adjustPlannedTreadSpeed(r1.segments, 16, 2.2);
+    const r2 = adjustPlannedTreadSpeed(r1.segments, 16, 2.4);
     expect(r2.changed).toBe(true);
     expect(r2.nextMph).toBe(5.5);
-    expect(r2.segments[2].mph).toBe(3.3); // past WALK 1 frozen
-    expect(r2.segments[14].mph).toBe(3.3); // past WALK 7 frozen
+    expect(r2.segments[2].mph).toBe(3.1); // past WALK 1 frozen
+    expect(r2.segments[14].mph).toBe(3.1); // past WALK 7 frozen
     expect(r2.segments[15].mph).toBe(5.7); // past JOG 8 frozen
     expect(r2.segments[16].mph).toBe(5.5); // active WALK 8 updated
     expect(r2.segments[17].mph).toBe(2.5); // COOL-DOWN untouched
@@ -108,17 +108,17 @@ describe('Freestyle treadmill state machine', () => {
     st = adjustFreestyleIncline(st, 1.0).state;
     expect(st.runMph).toBe(5.9);
     expect(st.runIncline).toBe(2.0);
-    expect(st.restMph).toBe(3.3);
+    expect(st.restMph).toBe(3.1);
     expect(st.restIncline).toBe(1.0);
 
     // Ready-state preview toggle flips without pushing history
     st = toggleFreestyleMode(st, 0, false);
     expect(st.mode).toBe('rest');
     expect(st.history).toHaveLength(0);
-    expect(freestyleActiveMph(st)).toBe(3.3);
+    expect(freestyleActiveMph(st)).toBe(3.1);
     expect(st.restCountdownSec).toBe(60);
 
-    st = adjustFreestyleSpeed(st, -0.3).state;
+    st = adjustFreestyleSpeed(st, -0.1).state;
     st = adjustFreestyleIncline(st, -0.5).state;
     expect(st.restMph).toBe(3.0);
     expect(st.restIncline).toBe(0.5);
@@ -386,17 +386,17 @@ describe('Hardened Pause environment & GPS re-anchor on resume', () => {
   });
 
   it('computes planned treadmill distance and overview text accurately across defaults, overrides, and non-treadmill', () => {
-    // Galloway 3:1 (30m): 180s @ 3.0 + 6*(180s @ 5.5 + 60s @ 3.3) + 180s @ 2.5 = 8118 / 3600 = 2.255 mi
+    // Galloway 3:1 (30m): 180s @ 3.0 + 6*(180s @ 5.5 + 60s @ 3.1) + 180s @ 2.5 = 8046 / 3600 = 2.235 mi
     const g30 = programById('tread-galloway-3-1-30')!;
     const mi = plannedDistanceMiles(g30);
-    expect(mi).toBeCloseTo(2.255, 3);
-    expect(fmtMiles(mi, true)).toBe('~2.26 mi');
-    expect(formatProgramOverview(g30)).toBe('~2.26 mi · 30:00 · 18:00 work');
+    expect(mi).toBeCloseTo(2.235, 3);
+    expect(fmtMiles(mi, true)).toBe('~2.24 mi');
+    expect(formatProgramOverview(g30)).toBe('~2.24 mi · 30:00 · 18:00 work');
 
     // Raising jog speed increases effectivePlannedDistanceMiles
     const fasterMi = effectivePlannedDistanceMiles('tread-galloway-3-1-30', { 'tread-galloway-3-1-30': 6.0 });
     expect(fasterMi).toBeGreaterThan(mi);
-    expect(fasterMi).toBeCloseTo(2.405, 3);
+    expect(fasterMi).toBeCloseTo(2.385, 3);
 
     // Freestyle treadmill and AirBike return 0 planned distance; AirBike overview stays duration-only
     expect(plannedDistanceMiles(programById('tread-free')!)).toBe(0);
@@ -423,8 +423,8 @@ describe('Hardened Pause environment & GPS re-anchor on resume', () => {
       seconds: 1800,
       description: '3:1 consolidation',
     }, 'pending', emptyLookup, 's35:0', 6);
-    expect(plannedHtml).toContain('~2.26 mi');
-    expect(plannedHtml).toContain('Run · ~2.26 mi · 30 min');
+    expect(plannedHtml).toContain('~2.24 mi');
+    expect(plannedHtml).toContain('Run · ~2.24 mi · 30 min');
 
     const doneMeta = {
       id: 'run-1',

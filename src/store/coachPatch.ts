@@ -1,5 +1,10 @@
 import type { ExtraWorkout, PlanStepOverride } from '../domain/plan';
-import { clampProgramTarget, programById } from '../domain/programs';
+import {
+  clampProgramTarget,
+  programById,
+  pruneProgramPhaseOverrides,
+  type ProgramPhaseOverrides,
+} from '../domain/programs';
 import { normalizeCamList } from '../lifts/logic';
 import { lifts } from '../lifts/store';
 import type { ExRow, LiftSession, LiftSet, Routine, SetKind, VideoMeta } from '../lifts/types';
@@ -13,7 +18,13 @@ import {
   type CardioRepairSpec,
 } from '../workout/repair';
 import { deleteWorkout, getMeta, getSamples, putMeta, replaceSamples } from './db';
-import { DEFAULT_COACH_SYNC_URL, getSettings, updateSettings, type Settings } from './settings';
+import {
+  DEFAULT_COACH_SYNC_URL,
+  getSettings,
+  sanitizeProgramPhaseOverrides,
+  updateSettings,
+  type Settings,
+} from './settings';
 
 const LB_PER_KG = 2.20462262;
 
@@ -202,8 +213,10 @@ export interface CoachPatch {
   expiresAfter?: string;
   /** Optional RollingPlan id; when set, `planStepOverrides` only apply if `queue.planId` matches. */
   planId?: string;
-  /** Direct per-program work targets (whole RPM for AirBike, watts for Spin ERG). */
+  /** Direct per-program work targets (whole RPM for AirBike, watts for Spin ERG, mph for Treadmill). */
   programTargets?: Record<string, number>;
+  /** Per-program non-primary phase overrides (walk/rest speed, incline, warmup/cooldown duration). */
+  programPhaseOverrides?: Record<string, ProgramPhaseOverrides>;
   /** Safe non-secret preference updates (never touches apiKey or athleteId). */
   settings?: CoachPatchableSettings;
   /** Upsert lifting routines by `id` into IndexedDB (`lift_routines`). */
@@ -435,6 +448,7 @@ export async function applyCoachPatches(
   const cur0 = deps.getSettings();
   const seen = new Set(cur0.appliedCoachPatches ?? []);
   const nextTargets = { ...(cur0.programTargets ?? {}) };
+  const nextPhaseOverrides: Record<string, ProgramPhaseOverrides> = { ...(cur0.programPhaseOverrides ?? {}) };
   const nextOverrides: Record<number, PlanStepOverride> = { ...(cur0.planStepOverrides ?? {}) };
   let nextQueue = { ...cur0.queue, extras: [...(cur0.queue.extras ?? [])] };
   let settingsDelta: Partial<Settings> = {};
@@ -480,6 +494,22 @@ export async function applyCoachPatches(
         if (typeof rawVal !== 'number' || !Number.isFinite(rawVal) || rawVal <= 0) continue;
         const prog = programById(progId);
         nextTargets[progId] = prog ? clampProgramTarget(prog, rawVal) : Math.round(rawVal);
+        mutatedSettings = true;
+      }
+    }
+
+    if (p.programPhaseOverrides && typeof p.programPhaseOverrides === 'object') {
+      const sanitized = sanitizeProgramPhaseOverrides(p.programPhaseOverrides);
+      for (const [progId, phaseMap] of Object.entries(sanitized)) {
+        const prog = programById(progId);
+        const merged: ProgramPhaseOverrides = { ...(nextPhaseOverrides[progId] ?? {}) };
+        for (const [kind, ov] of Object.entries(phaseMap)) {
+          const k = kind as keyof ProgramPhaseOverrides;
+          merged[k] = { ...(merged[k] ?? {}), ...ov };
+        }
+        const pruned = prog ? pruneProgramPhaseOverrides(prog, merged) : merged;
+        if (Object.keys(pruned).length > 0) nextPhaseOverrides[progId] = pruned;
+        else delete nextPhaseOverrides[progId];
         mutatedSettings = true;
       }
     }
@@ -574,7 +604,7 @@ export async function applyCoachPatches(
     };
     deps.updateSettings({
       ...settingsDelta,
-      ...(mutatedSettings ? { programTargets: nextTargets, planStepOverrides: nextOverrides, queue: mergedQueue } : {}),
+      ...(mutatedSettings ? { programTargets: nextTargets, programPhaseOverrides: nextPhaseOverrides, planStepOverrides: nextOverrides, queue: mergedQueue } : {}),
       appliedCoachPatches: Array.from(seen),
       coachSyncLastMs: now,
     });

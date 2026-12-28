@@ -771,7 +771,7 @@ describe('summarizeProgramPhases (Targets & Setpoints sheet)', () => {
     // Reverting overrides with resetToBase restores factory values cleanly from fromIndex forward
     const reverted = applyProgramPhaseOverrides(treadEdited, 5.5, {}, 0, { resetToBase: tread });
     expect(extractProgramPhaseOverrides(tread, reverted)).toEqual({});
-    expect(reverted.segments[2]).toMatchObject({ mph: 3.3, incline: 1.0 });
+    expect(reverted.segments[2]).toMatchObject({ mph: 3.1, incline: 1.0 });
 
     // Active-block guard: never shrink an active warm-up below already-elapsed time + 5s
     const midWarmup = applyProgramPhaseOverrides(tread, 5.5, { warmup: { seconds: 60 } }, 0, {
@@ -812,7 +812,7 @@ describe('summarizeProgramPhases (Targets & Setpoints sheet)', () => {
     expect(clampTreadIncline(12.3)).toBe(10);
     expect(clampEdgeDuration(10)).toBe(30);
     expect(clampEdgeDuration(1200)).toBe(900);
-    expect(pruneProgramPhaseOverrides(tread, { rest: { target: 3.3, incline: 1.0 } })).toEqual({});
+    expect(pruneProgramPhaseOverrides(tread, { rest: { target: 3.1, incline: 1.0 } })).toEqual({});
     expect(programPhaseOverridesEqual({ rest: { target: 3.5 } }, { rest: { target: 3.5 } })).toBe(true);
     expect(programPhaseOverridesEqual({ rest: { target: 3.5 } }, { rest: { target: 3.4 } })).toBe(false);
     expect(sanitizeProgramPhaseOverrides({
@@ -851,7 +851,7 @@ describe('Horizon T101 Treadmill programs, cues & Running TCX', () => {
     const g11 = programById('tread-galloway-1-1-20')!;
     expect(totalSeconds(g11)).toBe(20 * 60);
     expect(g11.segments.find((s) => s.kind === 'work')!).toMatchObject({ seconds: 60, mph: 5.5, incline: 1.0 });
-    expect(g11.segments.find((s) => s.kind === 'rest')!).toMatchObject({ seconds: 60, mph: 3.3, incline: 1.0 });
+    expect(g11.segments.find((s) => s.kind === 'rest')!).toMatchObject({ seconds: 60, mph: 3.1, incline: 1.0 });
     expect(totalSeconds(programById('tread-galloway-1-1-28')!)).toBe(28 * 60);
     expect(totalSeconds(programById('tread-galloway-2-1-25')!)).toBe(25 * 60);
     expect(totalSeconds(programById('tread-galloway-2-1-40')!)).toBe(40 * 60);

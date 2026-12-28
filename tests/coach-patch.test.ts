@@ -417,6 +417,43 @@ describe('Remote Coach Patch Sync (zero-APK config & programming)', () => {
     expect(h.getState().programTargets.n4x4).toBe(60);
   });
 
+  it('applies, merges, and prunes programPhaseOverrides cleanly from remote coach patches', async () => {
+    const h = makeHarness();
+    const r1 = await applyCoachPatches({
+      schema: 1,
+      patches: [
+        {
+          id: '2026-12-28-phase-ov-v1',
+          programPhaseOverrides: {
+            'tread-galloway-3-1-48': { rest: { target: 3.0 }, warmup: { seconds: 120 } },
+          },
+        },
+      ],
+    }, h.deps);
+    expect(r1.applied).toHaveLength(1);
+    expect(h.getState().programPhaseOverrides['tread-galloway-3-1-48']).toEqual({
+      rest: { target: 3.0 },
+      warmup: { seconds: 120 },
+    });
+
+    // Reverting rest back to factory default (3.1) prunes rest while keeping warmup duration
+    const r2 = await applyCoachPatches({
+      schema: 1,
+      patches: [
+        {
+          id: '2026-12-28-phase-ov-v2',
+          programPhaseOverrides: {
+            'tread-galloway-3-1-48': { rest: { target: 3.1 } },
+          },
+        },
+      ],
+    }, h.deps);
+    expect(r2.applied).toHaveLength(1);
+    expect(h.getState().programPhaseOverrides['tread-galloway-3-1-48']).toEqual({
+      warmup: { seconds: 120 },
+    });
+  });
+
   it('mergeIntervalsStreamsIntoSamples & recomputeCardioMetaFromSamples preserve local tr/inc/GPS while replacing HR/watts/speed', () => {
     const existingBike: Sample[] = [
       { t: 0, w: 260, cad: 58, hr: 0, dist: 0, kcal: 0, tr: 59 },

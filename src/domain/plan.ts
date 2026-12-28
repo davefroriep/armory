@@ -441,20 +441,20 @@ function buildPhase1Steps(): PlanStep[] {
   // Week 4 (Steps 18–23): 1:1 Galloway (1m/1m), Spin Z2 & Rucks dropped, Z5 1×/wk
   pushStep(4, 1, 'Wk 4 · Day 1 — Lower 1 + Galloway 1:1 (20m)', [
     strengthSlot(4, 1, 'Lower 1', 'Low Bar Squat · Smith RDL · Calf Raise / Cable Crunch (~75% ramp · crisp RPE 7-8).', 55),
-    runSlot('tread-galloway-1-1-20', 'Galloway 1:1 (20m)', 20, '1:1 intro · 8 × (1:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph).'),
+    runSlot('tread-galloway-1-1-20', 'Galloway 1:1 (20m)', 20, '1:1 intro · 8 × (1:00 jog @ 5.5 mph / 1:00 walk @ 3.1 mph).'),
   ]);
   pushStep(4, 2, 'Wk 4 · Day 2 — Upper 1', [
     strengthSlot(4, 2, 'Upper 1', 'Triceps Iso Primer · Bench / Smith Row · DB OHP / Pull-Up · Lat Raise / Pushdown (~75%).', 45),
   ]);
   pushStep(4, 3, 'Wk 4 · Day 3 — Galloway 1:1 Long (28m)', [
-    runSlot('tread-galloway-1-1-28', 'Galloway 1:1 (28m)', 28, '1:1 long · 12 × (1:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph).'),
+    runSlot('tread-galloway-1-1-28', 'Galloway 1:1 (28m)', 28, '1:1 long · 12 × (1:00 jog @ 5.5 mph / 1:00 walk @ 3.1 mph).'),
   ]);
   pushStep(4, 4, 'Wk 4 · Day 4 — Lower 2 (Deadlift + Split Squat)', [
     strengthSlot(4, 4, 'Lower 2', 'Deadlift · DB Bulgarian Split Squat · Calf Raise / Cable Crunch (~75% · crisp RPE 7-8).', 55),
   ]);
   pushStep(4, 5, 'Wk 4 · Day 5 — Upper 2 + Galloway 1:1 (25m)', [
     strengthSlot(4, 5, 'Upper 2', 'Triceps Iso Primer · Smith OHP / Lat Pulldown · Chest Fly / DB Row · Rear Delt / Curl (~75%).', 45),
-    runSlot('tread-galloway-1-1-25', 'Galloway 1:1 (25m)', 25, '1:1 consolidation · 10 × (1:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph).'),
+    runSlot('tread-galloway-1-1-25', 'Galloway 1:1 (25m)', 25, '1:1 consolidation · 10 × (1:00 jog @ 5.5 mph / 1:00 walk @ 3.1 mph).'),
   ]);
   pushStep(4, 6, 'Wk 4 · Day 6 — Z5 (Classic VO2 5×3)', [
     z5Slot('v5x3', 'AirBike Z5 — Classic VO2 5×3', '5m WU + 5x3m @ 58 RPM / 2m easy. Weekly VO2 stimulus.', 30),
@@ -463,20 +463,20 @@ function buildPhase1Steps(): PlanStep[] {
   // Week 5 (Steps 24–29): Disney Bridge Wk 1 — 2:1 Galloway (2m/1m), 40m Long
   pushStep(5, 1, 'Wk 5 · Day 1 — Lower 1 + Galloway 2:1 (25m)', [
     strengthSlot(5, 1, 'Lower 1', 'Low Bar Squat · Smith RDL · Calf Raise / Cable Crunch (crisp RPE 7-8).', 55),
-    runSlot('tread-galloway-2-1-25', 'Galloway 2:1 (25m)', 25, '2:1 intro · 7 × (2:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph).'),
+    runSlot('tread-galloway-2-1-25', 'Galloway 2:1 (25m)', 25, '2:1 intro · 7 × (2:00 jog @ 5.5 mph / 1:00 walk @ 3.1 mph).'),
   ]);
   pushStep(5, 2, 'Wk 5 · Day 2 — Upper 1', [
     strengthSlot(5, 2, 'Upper 1', 'Triceps Iso Primer · Bench / Smith Row · DB OHP / Pull-Up · Lat Raise / Pushdown.', 45),
   ]);
   pushStep(5, 3, 'Wk 5 · Day 3 — Galloway 2:1 Long (40m)', [
-    runSlot('tread-galloway-2-1-40', 'Galloway 2:1 Long (40m)', 40, '2:1 long run · 12 × (2:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph).'),
+    runSlot('tread-galloway-2-1-40', 'Galloway 2:1 Long (40m)', 40, '2:1 long run · 12 × (2:00 jog @ 5.5 mph / 1:00 walk @ 3.1 mph).'),
   ]);
   pushStep(5, 4, 'Wk 5 · Day 4 — Lower 2 (Deadlift + Split Squat)', [
     strengthSlot(5, 4, 'Lower 2', 'Deadlift · DB Bulgarian Split Squat · Calf Raise / Cable Crunch (crisp RPE 7-8).', 55),
   ]);
   pushStep(5, 5, 'Wk 5 · Day 5 — Upper 2 + Galloway 2:1 (30m)', [
     strengthSlot(5, 5, 'Upper 2', 'Triceps Iso Primer · Smith OHP / Lat Pulldown · Chest Fly / DB Row · Rear Delt / Curl.', 45),
-    runSlot('tread-galloway-2-1-30', 'Galloway 2:1 (30m)', 30, '2:1 consolidation · 9 × (2:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph).'),
+    runSlot('tread-galloway-2-1-30', 'Galloway 2:1 (30m)', 30, '2:1 consolidation · 9 × (2:00 jog @ 5.5 mph / 1:00 walk @ 3.1 mph).'),
   ]);
   pushStep(5, 6, 'Wk 5 · Day 6 — Z5 (Norwegian 4×4)', [
     z5Slot('n4x4', 'AirBike Z5 — Norwegian 4×4', '5m WU + 4x4m @ 58 RPM / 3m easy. Weekly VO2 stimulus.', 33),
@@ -485,20 +485,20 @@ function buildPhase1Steps(): PlanStep[] {
   // Week 6 (Steps 30–35): Disney Bridge Wk 2 (Peak) — 3:1 Galloway (3m/1m), 48m Peak
   pushStep(6, 1, 'Wk 6 · Day 1 — Lower 1 + Galloway 3:1 (25m)', [
     strengthSlot(6, 1, 'Lower 1', 'Low Bar Squat · Smith RDL · Calf Raise / Cable Crunch (crisp RPE 7-8).', 55),
-    runSlot('tread-galloway-3-1-25', 'Galloway 3:1 (25m)', 25, '3:1 intro · 5 × (3:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph).'),
+    runSlot('tread-galloway-3-1-25', 'Galloway 3:1 (25m)', 25, '3:1 intro · 5 × (3:00 jog @ 5.5 mph / 1:00 walk @ 3.1 mph).'),
   ]);
   pushStep(6, 2, 'Wk 6 · Day 2 — Upper 1', [
     strengthSlot(6, 2, 'Upper 1', 'Triceps Iso Primer · Bench / Smith Row · DB OHP / Pull-Up · Lat Raise / Pushdown.', 45),
   ]);
   pushStep(6, 3, 'Wk 6 · Day 3 — Galloway 3:1 Peak (48m)', [
-    runSlot('tread-galloway-3-1-48', 'Galloway 3:1 Peak (48m)', 48, 'Peak long run · 11 × (3:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph).'),
+    runSlot('tread-galloway-3-1-48', 'Galloway 3:1 Peak (48m)', 48, 'Peak long run · 11 × (3:00 jog @ 5.5 mph / 1:00 walk @ 3.1 mph).'),
   ]);
   pushStep(6, 4, 'Wk 6 · Day 4 — Lower 2 (Deadlift + Split Squat)', [
     strengthSlot(6, 4, 'Lower 2', 'Deadlift · DB Bulgarian Split Squat · Calf Raise / Cable Crunch (crisp RPE 7-8).', 55),
   ]);
   pushStep(6, 5, 'Wk 6 · Day 5 — Upper 2 + Galloway 3:1 (30m)', [
     strengthSlot(6, 5, 'Upper 2', 'Triceps Iso Primer · Smith OHP / Lat Pulldown · Chest Fly / DB Row · Rear Delt / Curl.', 45),
-    runSlot('tread-galloway-3-1-30', 'Galloway 3:1 (30m)', 30, '3:1 consolidation · 6 × (3:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph).'),
+    runSlot('tread-galloway-3-1-30', 'Galloway 3:1 (30m)', 30, '3:1 consolidation · 6 × (3:00 jog @ 5.5 mph / 1:00 walk @ 3.1 mph).'),
   ]);
   pushStep(6, 6, 'Wk 6 · Day 6 — Z5 (Classic VO2 5×3)', [
     z5Slot('v5x3', 'AirBike Z5 — Classic VO2 5×3', '5m WU + 5x3m @ 58 RPM / 2m easy. Final pre-race VO2 stimulus.', 30),
@@ -507,13 +507,13 @@ function buildPhase1Steps(): PlanStep[] {
   // Week 7 (Steps 36–41): Taper & Dress Rehearsal — 4:1 Test, Drop Z5, Crisp Lower
   pushStep(7, 1, 'Wk 7 · Day 1 — Lower 1 (Taper) + Galloway 4:1 Test (25m)', [
     strengthSlot(7, 1, 'Lower 1', 'Taper · Low Bar Squat · Smith RDL · Calf Raise / Cable Crunch (2-3 crisp sets @ RPE 7).', 45),
-    runSlot('tread-galloway-4-1-25', 'Galloway 4:1 Test (25m)', 25, '4:1 test · 4 × (4:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph).'),
+    runSlot('tread-galloway-4-1-25', 'Galloway 4:1 Test (25m)', 25, '4:1 test · 4 × (4:00 jog @ 5.5 mph / 1:00 walk @ 3.1 mph).'),
   ]);
   pushStep(7, 2, 'Wk 7 · Day 2 — Upper 1', [
     strengthSlot(7, 2, 'Upper 1', 'Triceps Iso Primer · Bench / Smith Row · DB OHP / Pull-Up · Lat Raise / Pushdown.', 45),
   ]);
   pushStep(7, 3, 'Wk 7 · Day 3 — Galloway 4:1 Dress Rehearsal (35m)', [
-    runSlot('tread-galloway-4-1-35', 'Galloway 4:1 Dress (35m)', 35, 'Dress rehearsal · 6 × (4:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph).'),
+    runSlot('tread-galloway-4-1-35', 'Galloway 4:1 Dress (35m)', 35, 'Dress rehearsal · 6 × (4:00 jog @ 5.5 mph / 1:00 walk @ 3.1 mph).'),
   ]);
   pushStep(7, 4, 'Wk 7 · Day 4 — Lower 2 (Taper)', [
     strengthSlot(7, 4, 'Lower 2', 'Taper · Deadlift · DB Bulgarian Split Squat · Calf Raise / Cable Crunch (2 crisp sets @ RPE 7).', 40),
@@ -522,7 +522,7 @@ function buildPhase1Steps(): PlanStep[] {
     strengthSlot(7, 5, 'Upper 2', 'Triceps Iso Primer · Smith OHP / Lat Pulldown · Chest Fly / DB Row · Rear Delt / Curl.', 45),
   ]);
   pushStep(7, 6, 'Wk 7 · Day 6 — Galloway 3:1 Shakeout (20m)', [
-    runSlot('tread-galloway-3-1-20', 'Galloway 3:1 Shakeout (20m)', 20, 'Race-week shakeout · 4 × (3:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph).'),
+    runSlot('tread-galloway-3-1-20', 'Galloway 3:1 Shakeout (20m)', 20, 'Race-week shakeout · 4 × (3:00 jog @ 5.5 mph / 1:00 walk @ 3.1 mph).'),
   ]);
 
   // Week 8 (Steps 42–43): Race Eve & Disney 10K
@@ -559,14 +559,14 @@ function buildPhase1Disney10kSteps(): PlanStep[] {
 
   // Week 5 remainder (Steps 26–29 · Tue Dec 22 – Fri Dec 25): 2:1 Galloway + Z5 #1
   pushStep(5, 3, 'Wk 5 · Day 3 — Galloway 2:1 Long (40m)', [
-    runSlot('tread-galloway-2-1-40', 'Galloway 2:1 Long (40m)', 40, '2:1 long run · 12 × (2:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph).'),
+    runSlot('tread-galloway-2-1-40', 'Galloway 2:1 Long (40m)', 40, '2:1 long run · 12 × (2:00 jog @ 5.5 mph / 1:00 walk @ 3.1 mph).'),
   ]);
   pushStep(5, 4, 'Wk 5 · Day 4 — Lower 2 (Deadlift + Split Squat)', [
     strengthSlot(5, 4, 'Lower 2', 'Deadlift · DB Bulgarian Split Squat · Calf Raise / Cable Crunch (crisp RPE 7-8).', 55),
   ]);
   pushStep(5, 5, 'Wk 5 · Day 5 — Upper 2 + Galloway 2:1 (30m)', [
     strengthSlot(5, 5, 'Upper 2', 'Triceps Iso Primer · Smith OHP / Lat Pulldown · Chest Fly / DB Row · Rear Delt / Curl.', 45),
-    runSlot('tread-galloway-2-1-30', 'Galloway 2:1 (30m)', 30, '2:1 consolidation · 9 × (2:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph).'),
+    runSlot('tread-galloway-2-1-30', 'Galloway 2:1 (30m)', 30, '2:1 consolidation · 9 × (2:00 jog @ 5.5 mph / 1:00 walk @ 3.1 mph).'),
   ]);
   pushStep(5, 6, 'Wk 5 · Day 6 — Z5 (Norwegian 4×4)', [
     z5Slot('n4x4', 'AirBike Z5 — Norwegian 4×4', '5m WU + 4x4m @ 58 RPM / 3m easy. Weekly VO2 stimulus.', 33),
@@ -574,11 +574,11 @@ function buildPhase1Disney10kSteps(): PlanStep[] {
 
   // Week 6 (Steps 30–34 · Sat Dec 26, [Sun Dec 27 REST], Mon Dec 28 – Thu Dec 31): Option C Peak 3:1
   pushStep(6, 1, 'Wk 6 · Day 1 — Galloway 3:1 (25m) + Lower 1', [
-    runSlot('tread-galloway-3-1-25', 'Galloway 3:1 (25m)', 25, 'Run FIRST (ideal outdoor GPS test) · 5 × (3:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph).'),
+    runSlot('tread-galloway-3-1-25', 'Galloway 3:1 (25m)', 25, 'Run FIRST (ideal outdoor GPS test) · 5 × (3:00 jog @ 5.5 mph / 1:00 walk @ 3.1 mph).'),
     strengthSlot(6, 1, 'Lower 1', 'Low Bar Squat · Smith RDL · Calf Raise / Cable Crunch (cap 3 crisp sets @ RPE 7, no PRs).', 50),
   ]);
   pushStep(6, 2, 'Wk 6 · Day 2 — Galloway 3:1 Peak (48m) + Upper 1', [
-    runSlot('tread-galloway-3-1-48', 'Galloway 3:1 Peak (48m)', 48, 'KEYSTONE RUN FIRST · 11 × (3:00/1:00 @ 5.5/3.3 mph) · test race shoes, sodium & 1 gel @ ~30m.'),
+    runSlot('tread-galloway-3-1-48', 'Galloway 3:1 Peak (48m)', 48, 'KEYSTONE RUN FIRST · 11 × (3:00/1:00 @ 5.5/3.1 mph) · test race shoes, sodium & 1 gel @ ~30m.'),
     strengthSlot(6, 2, 'Upper 1', 'Triceps Iso Primer · Bench / Smith Row · DB OHP / Pull-Up · Lat Raise / Pushdown.', 45),
   ]);
   pushStep(6, 3, 'Wk 6 · Day 3 — Lower 2 (Trimmed)', [
@@ -586,7 +586,7 @@ function buildPhase1Disney10kSteps(): PlanStep[] {
   ]);
   pushStep(6, 4, 'Wk 6 · Day 4 — Upper 2 + Galloway 3:1 (30m)', [
     strengthSlot(6, 4, 'Upper 2', 'Triceps Iso Primer · Smith OHP / Lat Pulldown · Chest Fly / DB Row · Rear Delt / Curl.', 45),
-    runSlot('tread-galloway-3-1-30', 'Galloway 3:1 (30m)', 30, '3:1 consolidation · 6 × (3:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph).'),
+    runSlot('tread-galloway-3-1-30', 'Galloway 3:1 (30m)', 30, '3:1 consolidation · 6 × (3:00 jog @ 5.5 mph / 1:00 walk @ 3.1 mph).'),
   ]);
   pushStep(6, 5, 'Wk 6 · Day 5 — Z5 Sharpener (3–4×3)', [
     z5Slot('v5x3', 'AirBike Z5 — Short Sharpener (3–4×3)', '3–4 × 3:00 @ RPE 7.5 (~56–57 RPM) — or swap to 20m Z2 Spin if work steps are high.', 24),

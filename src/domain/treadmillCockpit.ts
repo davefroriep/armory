@@ -28,7 +28,7 @@ export interface FreestyleTreadPrefs {
 export const DEFAULT_FREESTYLE_TREAD_PREFS: FreestyleTreadPrefs = {
   runMph: 5.5,
   runIncline: 1.0,
-  restMph: 3.3,
+  restMph: 3.1,
   restIncline: 1.0,
   restTimerSec: 60,
   restOpenEnded: false,
@@ -526,7 +526,7 @@ export function switchGallowayRatio(
   const walkLabel = restRef?.label || 'WALK';
   const jogMph = workRef.mph ?? 5.5;
   const jogInc = workRef.incline ?? 1.0;
-  const walkMph = restRef?.mph ?? 3.3;
+  const walkMph = restRef?.mph ?? 3.1;
   const walkInc = restRef?.incline ?? jogInc;
 
   // Separate trailing cooldown(s) so they stay preserved at the end
