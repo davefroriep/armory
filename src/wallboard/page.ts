@@ -144,7 +144,7 @@ export const WALLBOARD_HTML = `<!doctype html>
   .s-prev { font-size:clamp(14px,1.45vw,20px); font-weight:700; color:#9db1ce; font-variant-numeric:tabular-nums; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .s-row.active .s-prev { color:#cbd5e1; }
   .st-card.single .s-prev { font-size:clamp(16px,1.7vw,24px); }
-  .s-slots { display:flex; align-items:center; gap:8px; flex-wrap:nowrap; min-width:0; overflow:hidden; font-variant-numeric:tabular-nums; }
+  .s-slots { display:flex; align-items:center; gap:8px; flex-wrap:nowrap; min-width:0; overflow:hidden; padding:4px 6px; margin:-4px -6px; font-variant-numeric:tabular-nums; }
   .s-x { font-size:clamp(17px,1.8vw,24px); font-weight:800; color:var(--mut); flex-shrink:0; }
   .s-row.active .s-x { font-size:clamp(21px,2.3vw,30px); color:#e2e8f0; }
   .s-logged { font-size:clamp(21px,2.3vw,32px); font-weight:800; color:#fff; white-space:nowrap; }
@@ -641,7 +641,7 @@ export const WALLBOARD_HTML = `<!doctype html>
 
   /* Interactive main Wallboard workout controls */
   .s-row.wb-kb-row { border-color:rgba(34,211,238,.85) !important; box-shadow:inset 4px 0 0 #22d3ee, 0 0 0 1px rgba(34,211,238,.35); }
-  .wb-kb-fld { outline:2px solid #22d3ee; outline-offset:2px; border-radius:8px; background:rgba(34,211,238,.18) !important; color:#fff !important; }
+  .wb-kb-fld { box-shadow:inset 0 0 0 2px #22d3ee; padding:1px 6px; border-radius:8px; background:rgba(34,211,238,.18) !important; color:#fff !important; }
   .wb-edit-badge { font-size:clamp(12px,1.2vw,16px); font-weight:800; color:#67e8f9; background:rgba(34,211,238,.16); border:1px solid rgba(34,211,238,.55); padding:2px 8px; border-radius:8px; white-space:nowrap; }
   .s-cam-ic.ready { cursor:pointer; pointer-events:auto; }
   .s-cam-ic.ready:hover { border-color:#fff; background:rgba(56,189,248,.34); color:#fff; }
@@ -2423,6 +2423,32 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     }
   }
 
+  let kbIdleTimer = 0;
+  const KB_IDLE_TIMEOUT_MS = 10000;
+
+  const clearKbIdle = () => {
+    if (kbIdleTimer) {
+      clearTimeout(kbIdleTimer);
+      kbIdleTimer = 0;
+    }
+  };
+
+  const bumpKbIdle = () => {
+    clearKbIdle();
+    if (!kbEngaged) return;
+    kbIdleTimer = setTimeout(() => {
+      kbIdleTimer = 0;
+      if (!kbEngaged) return;
+      const curRow = findFocusedRow();
+      if (curRow && editBuf !== null) commitPendingEdit(curRow);
+      kbEngaged = false;
+      kbExUid = '';
+      kbSetId = '';
+      editBuf = null;
+      repaintKb();
+    }, KB_IDLE_TIMEOUT_MS);
+  };
+
   const getRows = () => Array.from(document.querySelectorAll('#app .s-row[data-ex-uid][data-set-id]'));
 
   const findFocusedRow = () => {
@@ -2494,7 +2520,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     if (exModalBg && !exModalBg.hidden) { closeExModal(); return true; }
     if (exMenuEl && !exMenuEl.hidden) { closeExMenu(); return true; }
     if (localReplayActive && wbReplayEl && !wbReplayEl.hidden) { closeLocalReplay(); return true; }
-    if (kbEngaged) { kbEngaged = false; editBuf = null; repaintKb(); return true; }
+    if (kbEngaged) { clearKbIdle(); kbEngaged = false; editBuf = null; repaintKb(); return true; }
     return false;
   };
 
@@ -2639,6 +2665,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
           kbSetId = row.getAttribute('data-set-id') || '';
           editBuf = null;
           repaintKb();
+          bumpKbIdle();
           sendRemoteCmd('toggle_set', { exUid: kbExUid, setId: kbSetId });
         }
         return;
@@ -2653,6 +2680,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
         kbSetId = rowEl.getAttribute('data-set-id') || '';
         if (fldEl) kbField = fldEl.getAttribute('data-wb-fld') || 'weight';
         repaintKb();
+        bumpKbIdle();
       }
     });
   }
@@ -2716,8 +2744,8 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
 
     if (ev.key === 'Escape') {
       if (exMenuEl && !exMenuEl.hidden) { closeExMenu(); return; }
-      if (editBuf !== null) { editBuf = null; repaintKb(); return; }
-      if (kbEngaged) { kbEngaged = false; repaintKb(); }
+      if (editBuf !== null) { editBuf = null; repaintKb(); bumpKbIdle(); return; }
+      if (kbEngaged) { clearKbIdle(); kbEngaged = false; repaintKb(); }
       return;
     }
     if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
@@ -2732,6 +2760,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       kbExUid = rows[nextIdx].getAttribute('data-ex-uid') || '';
       kbSetId = rows[nextIdx].getAttribute('data-set-id') || '';
       repaintKb();
+      bumpKbIdle();
       return;
     }
     if (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight') {
@@ -2747,6 +2776,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       if (hasW) kbField = kbField === 'weight' ? 'reps' : 'weight';
       else kbField = 'reps';
       repaintKb();
+      bumpKbIdle();
       return;
     }
     if (ev.key === ' ' || ev.key === 'Enter') {
@@ -2763,6 +2793,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
         editBuf = null;
       }
       repaintKb();
+      bumpKbIdle();
       sendRemoteCmd('toggle_set', payload);
       return;
     }
@@ -2777,6 +2808,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       if (editBuf === null) editBuf = ev.key === '.' ? '0.' : ev.key;
       else if (!(ev.key === '.' && editBuf.indexOf('.') >= 0) && editBuf.length < 6) editBuf += ev.key;
       repaintKb();
+      bumpKbIdle();
       return;
     }
     if (ev.key === 'Backspace' && kbEngaged) {
@@ -2784,6 +2816,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       if (editBuf !== null && editBuf.length > 0) editBuf = editBuf.slice(0, -1);
       else editBuf = '';
       repaintKb();
+      bumpKbIdle();
       return;
     }
     if ((ev.key === '+' || ev.key === '=' || ev.key === '-') && kbEngaged && !ev.ctrlKey && !ev.metaKey) {
@@ -2798,6 +2831,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       const nextVal = Math.max(kbField === 'weight' ? 0 : 1, curVal + sign * step);
       editBuf = null;
       repaintKb();
+      bumpKbIdle();
       const payload = { exUid: exUid, setId: setId };
       if (kbField === 'weight') payload.weight = nextVal;
       else payload.reps = nextVal;
