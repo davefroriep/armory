@@ -251,6 +251,7 @@ class CubeYouTubeClient:
         cache_path: Path | None = None,
         device_name: str = DEFAULT_DEVICE_NAME,
         idle_disconnect_sec: float = DEFAULT_IDLE_DISCONNECT_SEC,
+        keep_alive_fn: Callable[[], bool] | None = None,
         allow_network: bool = True,
         dial_req: Callable[[str, str, float], tuple[int, str]] | None = None,
         oembed_fetch: Callable[[str], dict[str, Any] | None] | None = None,
@@ -260,6 +261,7 @@ class CubeYouTubeClient:
         self._cache_path = cache_path
         self._device_name = str(device_name or DEFAULT_DEVICE_NAME)
         self._idle_disconnect_sec = max(30.0, float(idle_disconnect_sec))
+        self._keep_alive_fn = keep_alive_fn
         self._allow_network = bool(allow_network)
         self._dial_req = dial_req or _default_dial_req
         self._oembed_fetch = oembed_fetch or _default_oembed_fetch
@@ -569,6 +571,7 @@ class CubeYouTubeClient:
 
     async def _idle_watchdog_async(self) -> None:
         try:
+            standby_since: float | None = None
             while True:
                 await asyncio.sleep(20.0)
                 with self._lock:
@@ -576,11 +579,40 @@ class CubeYouTubeClient:
                     idle_for = time.monotonic() - self._last_activity_ts
                 if not connected:
                     return
-                if idle_for >= self._idle_disconnect_sec:
+                if self._keep_alive_fn is not None:
+                    try:
+                        keep = bool(self._keep_alive_fn())
+                    except Exception:
+                        keep = False
+                    if keep:
+                        standby_since = None
+                        continue
+                    now = time.monotonic()
+                    if standby_since is None:
+                        standby_since = now
+                        continue
+                    if (now - standby_since) >= 45.0:
+                        await self._close_api_async()
+                        return
+                elif idle_for >= self._idle_disconnect_sec:
                     await self._close_api_async()
                     return
         except asyncio.CancelledError:
             return
+
+    def disconnect(self) -> dict[str, Any]:
+        """Cleanly disconnect an active YouTube Lounge session (e.g., on Close Gym)."""
+        if self._loop is not None and self._loop.is_running():
+            try:
+                fut = asyncio.run_coroutine_threadsafe(self._close_api_async(), self._loop)
+                fut.result(timeout=4.0)
+            except Exception:
+                pass
+        with self._lock:
+            self._connected = False
+            self._connecting = False
+            self._ad_playing = False
+        return {"ok": True, "disconnected": True, "target": "cube"}
 
     async def _connect_with_screen_id_async(self, screen_id: str) -> bool:
         assert self._connect_lock is not None

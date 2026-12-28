@@ -2852,13 +2852,13 @@ class ArmoryCamTests(unittest.TestCase):
         self.assertTrue(ctrl.execute("wallboard", "off")["ok"])
         self.assertEqual(wb_calls, ["wake", "sleep"])
 
-        # Open Gym & Close Gym macros: never launch Amazon Music or YouTube, turn on TVs + Fire TV + Denon + Lights
+        # Open Gym & Close Gym macros: Open Gym respects openGymPlayMusic (default True), turns on TVs + Fire TV + Denon + Lights
         ctrl.update_config({
             "openGymPlayMusic": True,
             "openGymMusicProvider": "youtube",
             "openGymMusicUrl": "https://music.youtube.com/playlist?list=PLgym99",
         })
-        self.assertFalse(ctrl.get_config().open_gym_play_music)
+        self.assertTrue(ctrl.get_config().open_gym_play_music)
         adb_cmds.clear()
         denon_cmds.clear()
         roku_posts.clear()
@@ -2867,6 +2867,7 @@ class ArmoryCamTests(unittest.TestCase):
         og = ctrl.execute("open_gym", "run")
         self.assertTrue(og["ok"])
         self.assertEqual(og["message"], "Gym opened (TVs, Fire TV, Denon, Lights)")
+        # Without yt_music Cube Lounge attached, Open Gym never uses stale ADB ACTION_VIEW YouTube/Amazon intents
         self.assertNotIn("music", og["results"])
         self.assertIn("PWON", denon_cmds)
         self.assertIn("SIMPLAY", denon_cmds)
@@ -2877,6 +2878,38 @@ class ArmoryCamTests(unittest.TestCase):
         self.assertIn("http://192.168.1.88:8060/keypress/InputHDMI1", roku_posts)
         self.assertTrue(any("192.168.1.230:5555" in c and c[-3:] == ["input", "keyevent", "244"] for c in adb_cmds))
         self.assertFalse(any(dc.YOUTUBE_TV_PACKAGE in " ".join(c) or dc.AMAZON_MUSIC_PACKAGE in " ".join(c) for c in adb_cmds))
+
+        # Option B: with yt_music attached, Open Gym auto-starts Cube YouTube Lounge mix and Close Gym disconnects Lounge
+        lounge_events: list[str] = []
+
+        class _FakeYtMusic:
+            def play_gym_mix(self, query=None):
+                lounge_events.append(f"mix:{query or ''}")
+                return {"ok": True, "provider": "youtube_cube", "videoId": "VID_OPTION_B", "message": "Playing gym mix"}
+
+            def disconnect_cube(self):
+                lounge_events.append("disconnect")
+                return {"ok": True, "disconnected": True}
+
+        ctrl.yt_music = _FakeYtMusic()
+        og_b = ctrl.execute("open_gym", "run")
+        self.assertTrue(og_b["ok"])
+        self.assertEqual(og_b["results"]["music"]["videoId"], "VID_OPTION_B")
+        self.assertIn("mix:", lounge_events)
+        cg_b = ctrl.execute("close_gym", "run")
+        self.assertTrue(cg_b["ok"])
+        self.assertIn("disconnect", lounge_events)
+        ctrl.yt_music = None
+
+        # Voice parser preserves Big Bootie Mix and natural free-form artist/live requests
+        self.assertEqual(
+            dc.parse_display_voice_command("Hey Jarvis, play Big Bootie Mix")["action"],
+            "play:big bootie mix",
+        )
+        self.assertEqual(
+            dc.parse_display_voice_command("Hey Jarvis, play Phil Collins In The Air Tonight live")["action"],
+            "play:phil collins in the air tonight live",
+        )
 
         # Open Gym also ignores Amazon Music even if configured, and wakes Cube when asleep
         ctrl.update_config({"openGymMusicProvider": "amazon_music", "openGymMusicUrl": "https://music.amazon.com/stations/A3T0EGWSD7I0PD"})

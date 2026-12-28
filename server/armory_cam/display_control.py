@@ -34,7 +34,7 @@ DEFAULT_PRIMARY_MAC = "bc:09:b9:e7:35:26"
 DEFAULT_HDMI_OPTIPLEX_INPUT = "KEYCODE_TV_INPUT_HDMI_1"
 DEFAULT_HDMI_DENON_INPUT = "KEYCODE_TV_INPUT_HDMI_2"
 DEFAULT_CUBE_HOST = "192.168.1.151"
-DEFAULT_OPEN_GYM_MUSIC_PROVIDER = "amazon_music"
+DEFAULT_OPEN_GYM_MUSIC_PROVIDER = "youtube"
 DEFAULT_OPEN_GYM_MUSIC_QUERY = "workout music mix"
 DEFAULT_DISPLAY_IDLE_SLEEP_SEC = 3600
 AMAZON_MUSIC_PACKAGE = "com.amazon.bueller.music"
@@ -171,7 +171,7 @@ class GymDisplaysConfig:
     spin: SpinDisplayConfig = field(default_factory=SpinDisplayConfig)
     cube_host: str = DEFAULT_CUBE_HOST
     cube_adb_port: int = 5555
-    open_gym_play_music: bool = False
+    open_gym_play_music: bool = True
     open_gym_music_provider: str = DEFAULT_OPEN_GYM_MUSIC_PROVIDER
     open_gym_music_url: str = ""
     open_gym_music_query: str = DEFAULT_OPEN_GYM_MUSIC_QUERY
@@ -216,7 +216,7 @@ class GymDisplaysConfig:
             spin=SpinDisplayConfig.from_dict(raw.get("spin")),
             cube_host=str(raw.get("cubeHost", DEFAULT_CUBE_HOST) or "").strip(),
             cube_adb_port=cube_adb_port,
-            open_gym_play_music=False,
+            open_gym_play_music=bool(raw.get("openGymPlayMusic", True)),
             open_gym_music_provider=provider,
             open_gym_music_url=str(raw.get("openGymMusicUrl", "") or "").strip(),
             open_gym_music_query=query_clean or DEFAULT_OPEN_GYM_MUSIC_QUERY,
@@ -931,11 +931,14 @@ def parse_display_voice_command(
         if re.search(r"\b(?:restart|start\s+over|play\s+again)\s+(?:this\s+|the\s+)?(?:song|track|music)\b", cmd):
             return {"target": "music", "targets": ["music"], "action": "restart", "speech": "Restarting track"}
         q_m = re.search(
-            r"\bplay\s+(?:some\s+)?(.+?)\s+(?:music|songs?|tracks?|tunes|radio|playlist|mix|on\s+youtube|on\s+amazon(?:\s+music)?|on\s+cube)\b",
+            r"\bplay\s+(?:some\s+)?(.+?)\s+(music|songs?|tracks?|tunes|radio|playlist|mix|on\s+youtube|on\s+amazon(?:\s+music)?|on\s+cube)\b",
             cmd,
         )
         if q_m:
+            tail_kw = str(q_m.group(2) or "").strip().lower()
             query_txt = re.sub(r"\b(?:on\s+(?:the\s+)?(?:cube|tv|fire\s*tv|youtube|amazon(?:\s+music)?|speakers))\b", "", q_m.group(1)).strip()
+            if tail_kw == "mix" and "bootie" in query_txt.lower() and "mix" not in query_txt.lower():
+                query_txt = f"{query_txt} mix"
             if query_txt:
                 return {
                     "target": "music",
@@ -943,6 +946,17 @@ def parse_display_voice_command(
                     "action": f"play:{query_txt}",
                     "speech": f"Playing {query_txt}",
                 }
+        if not re.search(r"\b(?:workout|exercise|set|timer|rest|show|walk\s*in|intro|last|previous|next)\b", cmd):
+            q_free = re.search(r"\bplay\s+(?:some\s+)?([a-z0-9][a-z0-9\s'&.-]{2,64})$", cmd)
+            if q_free:
+                query_txt = re.sub(r"\b(?:on\s+(?:the\s+)?(?:cube|tv|fire\s*tv|youtube|amazon(?:\s+music)?|speakers))\b", "", q_free.group(1)).strip()
+                if query_txt and query_txt not in ("it", "that", "this", "pause", "stop", "resume"):
+                    return {
+                        "target": "music",
+                        "targets": ["music"],
+                        "action": f"play:{query_txt}",
+                        "speech": f"Playing {query_txt}",
+                    }
         if re.search(
             r"\b(?:pause|stop)\s+(?:the\s+|this\s+)?(?:music|song|track|tunes)\b"
             + (r"|^(?:please\s+)?pause(?:\s+it)?(?:\s+(?:now|please))?$" if not workout_active else ""),
@@ -1226,11 +1240,13 @@ class GymDisplayController:
         allow_network: bool = True,
         state_dir: Path | None = None,
         pc_idle_fn: Callable[[], float | None] | None = None,
+        yt_music: Any = None,
     ) -> None:
         self._lock = threading.RLock()
         self.cfg = config or GymDisplaysConfig()
         self.adb = adb_controller
         self.denon = denon_client
+        self.yt_music = yt_music
         self._wake_wallboard_fn = wake_wallboard_fn
         self._ensure_wallboard_fn = ensure_wallboard_fn
         self._sleep_wallboard_fn = sleep_wallboard_fn
@@ -2216,6 +2232,10 @@ class GymDisplayController:
                 return self._launch_cube_amazon_music(url_override=cfg.open_gym_music_url)
             return self._launch_cube_youtube_music()
         if cfg.open_gym_music_provider == "youtube":
+            if self.yt_music is not None and hasattr(self.yt_music, "play_gym_mix"):
+                res = self.yt_music.play_gym_mix(q_over or None)
+                if res.get("ok"):
+                    return res
             return self._launch_cube_youtube_music(query_override=q_over or None)
         return self._launch_cube_amazon_music(query_override=q_over)
 
@@ -2914,11 +2934,22 @@ class GymDisplayController:
                 avr_res = self._control_avr("on")
                 out["avr"] = avr_res
                 if avr_res.get("ok"):
-                    out["avr_mode"] = self._apply_music_5ch(blast_guard=False)
+                    out["avr_mode"] = self._apply_music_5ch(blast_guard=bool(cfg.open_gym_play_music and self.yt_music is not None))
                     if cfg.spin.enabled and cfg.spin.host:
                         out["avr_monitor"] = self.set_denon_monitor_out("AUTO")
                     else:
                         out["avr_monitor"] = self.sync_denon_monitor_for_spin()
+                return out
+
+            def _open_cube_chain() -> dict[str, Any]:
+                out: dict[str, Any] = {"cube": self.ensure_cube_awake()}
+                if cfg.open_gym_play_music and self.yt_music is not None and cfg.open_gym_music_provider == "youtube":
+                    ser = self._adb_serial(cfg.cube_host, cfg.cube_adb_port)
+                    already_playing = bool(ser and self._cube_is_media_playing(ser))
+                    if already_playing:
+                        out["music"] = {"ok": True, "alreadyPlaying": True, "provider": "youtube_cube", "message": "Cube media already playing"}
+                    elif hasattr(self.yt_music, "play_gym_mix"):
+                        out["music"] = self.yt_music.play_gym_mix()
                 return out
 
             open_tasks: dict[str, Callable[[], dict[str, Any]]] = {
@@ -2934,7 +2965,7 @@ class GymDisplayController:
                 wake_fn = self._wake_wallboard_fn
                 open_tasks["wallboard"] = lambda: {"wallboard": wake_fn(True)}
             if cfg.cube_host:
-                open_tasks["cube"] = lambda: {"cube": self.ensure_cube_awake()}
+                open_tasks["cube"] = _open_cube_chain
             if self._lights_on_fn is not None:
                 lights_fn = self._lights_on_fn
                 open_tasks["lights"] = lambda: {"lights": lights_fn()}
@@ -2980,6 +3011,11 @@ class GymDisplayController:
             return out_res
         if tgt == "close_gym":
             results = {}
+            if self.yt_music is not None and hasattr(self.yt_music, "disconnect_cube"):
+                try:
+                    results["music_lounge"] = self.yt_music.disconnect_cube()
+                except Exception:
+                    pass
             close_tasks: dict[str, Callable[[], dict[str, Any]]] = {
                 "cube": lambda: self._control_cube("off"),
                 "tv": lambda: self._control_primary("off"),

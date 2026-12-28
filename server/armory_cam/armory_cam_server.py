@@ -4183,9 +4183,17 @@ class ArmoryCamService:
             adb_controller=self.adb,
             allow_network=self._allow_hub_net,
         )
+        def _denon_is_on() -> bool:
+            try:
+                st = self.house_audio.denon.get_cached_status(max_age_sec=10.0)
+                return bool(st.get("ok") and str(st.get("power") or "").upper() == "ON")
+            except Exception:
+                return False
+
         self.yt_music = YtMusicManager(
             root_dir=self.root,
             cube_host_fn=lambda: self.house_audio.get_config().cube_host,
+            keep_alive_fn=_denon_is_on,
             allow_network=self._allow_hub_net,
         )
         self.displays_cfg = GymDisplaysConfig()
@@ -4200,6 +4208,7 @@ class ArmoryCamService:
             wol_sender=send_wol_magic_packet if self._allow_hub_net else None,
             allow_network=self._allow_hub_net,
             state_dir=self.root,
+            yt_music=self.yt_music,
         )
         self.shows = ShowDirector(
             root_dir=self.root,

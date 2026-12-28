@@ -510,6 +510,44 @@ class TestCubeYouTubeIntegration(unittest.TestCase):
         self.assertEqual(c._queue_ids, ["_1oO4wzPCmE", "FkOpwodhROI"])
         self.assertEqual(c._meta_for("_1oO4wzPCmE")["title"], "Numb / Encore")
 
+    def test_view_count_tiebreaker_promo_penalty_and_play_gym_mix(self) -> None:
+        self.assertEqual(ytm.parse_view_count("80M"), 80_000_000)
+        self.assertEqual(ytm.parse_view_count("4.8M views"), 4_800_000)
+        self.assertEqual(ytm.parse_view_count("35K"), 35_000)
+        self.assertEqual(ytm.parse_view_count("251"), 251)
+
+        # Big Bootie Mix: official Two Friends video beats Concert Premiere & 43s News promo
+        bbm_cands = [
+            {"videoId": "VLKTzCDHBJ4", "title": "BIG BOOTIE MIX, VOL. 27: Chicago Concert Premiere - Two Friends", "artist": "Jake Banfield", "kind": "Video", "duration": "", "plays": ""},
+            {"videoId": "gV2uUx1Gw2g", "title": "Big Bootie Mix 20 News", "artist": "Two Friends", "kind": "Video", "duration": "0:43", "plays": "35K"},
+            {"videoId": "1Rf1UABN9kc", "title": "Two Friends - Big Bootie Mix, Vol. 27", "artist": "Two Friends", "kind": "Video", "duration": "", "plays": ""},
+        ]
+        bbm_ranked = ytm.rank_search_results("Big Bootie Mix", bbm_cands, prefer_video=True)
+        self.assertEqual(bbm_ranked[0]["videoId"], "1Rf1UABN9kc")
+
+        # Live bangers: 80M view live beats 2K amateur upload (zero penalty on 'live')
+        live_cands = [
+            {"videoId": "AMATEUR_2K1", "title": "Phil Collins - In The Air Tonight (Live)", "artist": "Random", "kind": "Video", "duration": "6:00", "plays": "2K"},
+            {"videoId": "PEWP9nbqG9Q", "title": "Phil Collins - In The Air Tonight (Live) [1080p]", "artist": "Stoned Tripper", "kind": "Video", "duration": "7:42", "plays": "80M"},
+        ]
+        live_ranked = ytm.rank_search_results("Phil Collins In The Air Tonight live", live_cands, prefer_video=True)
+        self.assertEqual(live_ranked[0]["videoId"], "PEWP9nbqG9Q")
+
+        # play_gym_mix: empty query builds fresh AI mix on Cube without crashing; saved playlist match works
+        res_ai = self.mgr.play_gym_mix("", count=4, async_fill=False)
+        self.assertTrue(res_ai["ok"])
+        self.assertEqual(res_ai["provider"], "youtube_cube")
+        self.assertEqual(res_ai["mode"], "ai_mix")
+
+        pl = self.mgr.create_playlist("Big Bootie Favorites", tracks=[
+            {"videoId": "1Rf1UABN9kc", "title": "Vol 27", "artist": "Two Friends"},
+            {"videoId": "cFUXhJ7vYaw", "title": "Vol 24", "artist": "Two Friends"},
+        ])["playlist"]
+        res_pl = self.mgr.play_gym_mix("big bootie favorites")
+        self.assertTrue(res_pl["ok"])
+        self.assertEqual(res_pl["mode"], "saved_playlist")
+        self.assertEqual(res_pl["playlistName"], pl["name"])
+
 
 if __name__ == "__main__":
     unittest.main()
