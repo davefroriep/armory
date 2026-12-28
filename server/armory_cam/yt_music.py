@@ -23,6 +23,12 @@ DEFAULT_YT_MUSIC_URL = "http://127.0.0.1:26538"
 DEFAULT_YT_MUSIC_EXE = Path(r"C:\Users\davef\Tools\YouTubeMusic\app\YouTube Music.exe")
 DEFAULT_SECRETS_PATH = Path(r"S:\ArmoryCam\tts_secrets.json")
 DEFAULT_GEMINI_MODEL = "gemini-flash-latest"
+VALID_MUSIC_TARGETS = ("cube", "pc")
+
+try:
+    from .cube_youtube import CubeYouTubeClient
+except ImportError:
+    from cube_youtube import CubeYouTubeClient
 
 _MIX_QUERY_RE = re.compile(r"\b(?:mix|bootie|live|concert|set|remix|mashup|full album|dj|hour)\b", re.I)
 _NOVELTY_RE = re.compile(r"\b(?:instrumental|soundfont|karaoke|clean version|mario|8[- ]?bit|midi|slowed|reverb|sped up|nightcore|reaction|review|podcast)\b", re.I)
@@ -296,7 +302,13 @@ def _extract_search_candidates(data: Any) -> list[dict[str, Any]]:
     return out
 
 
-def rank_search_results(query: str, candidates: list[dict[str, Any]], limit: int = 12) -> list[dict[str, Any]]:
+def rank_search_results(
+    query: str,
+    candidates: list[dict[str, Any]],
+    limit: int = 12,
+    *,
+    prefer_video: bool = False,
+) -> list[dict[str, Any]]:
     """Deduplicate and rank YouTube Music search results cleanly for songs vs mixes."""
     q_low = str(query or "").strip().lower()
     want_mix = bool(_MIX_QUERY_RE.search(q_low))
@@ -324,10 +336,16 @@ def rank_search_results(query: str, candidates: list[dict[str, Any]], limit: int
         if raw.get("isTopCard"):
             score += 6.0
 
-        if kl == "song":
-            score += 2.0 if want_mix else 10.0
-        elif kl == "video":
-            score += 9.0 if want_mix else 1.5
+        if prefer_video:
+            if kl == "video":
+                score += 10.0 if want_mix else 8.5
+            elif kl == "song":
+                score += 2.0 if want_mix else 5.0
+        else:
+            if kl == "song":
+                score += 2.0 if want_mix else 10.0
+            elif kl == "video":
+                score += 9.0 if want_mix else 1.5
 
         hay = f"{title} {artist} {raw_sub}".lower()
         title_low = title.lower()
@@ -364,7 +382,7 @@ def rank_search_results(query: str, candidates: list[dict[str, Any]], limit: int
 
 
 class YtMusicManager:
-    """Thread-safe controller for `th-ch/youtube-music` (:26538) + local Armory playlists."""
+    """Thread-safe controller for Fire TV Cube YouTube Lounge & PC `th-ch/youtube-music` (:26538)."""
 
     def __init__(
         self,
@@ -376,10 +394,15 @@ class YtMusicManager:
         http_req: Callable[[str, str, dict[str, Any] | None, float], tuple[int, str]] | None = None,
         ai_generate: Callable[[str, int], dict[str, Any]] | None = None,
         launch_fn: Callable[[Path], bool] | None = None,
+        cube_host_fn: Callable[[], str] | None = None,
+        cube_client: Any | None = None,
+        allow_network: bool = True,
+        default_target: str | None = None,
     ) -> None:
         self.base_url = str(base_url or DEFAULT_YT_MUSIC_URL).rstrip("/")
         self.root_dir = Path(root_dir) if root_dir is not None else None
         self.playlists_path = (self.root_dir / "music_playlists.json") if self.root_dir is not None else None
+        self.target_path = (self.root_dir / "music_target.json") if self.root_dir is not None else None
         self.app_exe = Path(app_exe) if app_exe is not None else DEFAULT_YT_MUSIC_EXE
         self._secrets_path = secrets_path or DEFAULT_SECRETS_PATH
         self._http_req = http_req or _default_http_req
@@ -388,7 +411,82 @@ class YtMusicManager:
         self._lock = threading.RLock()
         self._playlists: list[dict[str, Any]] = []
         self._building: dict[str, dict[str, Any]] = {}
+
+        if cube_client is not None:
+            self._cube: Any | None = cube_client
+        elif cube_host_fn is not None:
+            cache_p = (self.root_dir / "music_video_meta_cache.json") if self.root_dir is not None else None
+            self._cube = CubeYouTubeClient(
+                host_fn=cube_host_fn,
+                cache_path=cache_p,
+                allow_network=allow_network,
+            )
+        else:
+            self._cube = None
+
+        init_target = str(default_target or ("cube" if self._cube is not None else "pc")).strip().lower()
+        if init_target not in VALID_MUSIC_TARGETS or (init_target == "cube" and self._cube is None):
+            init_target = "pc"
+        self._target: str = init_target
+
+        self._load_target()
         self._load_playlists()
+        self._seed_cube_meta_from_playlists()
+
+    def _load_target(self) -> None:
+        if self.target_path is None or not self.target_path.is_file():
+            return
+        try:
+            raw = json.loads(self.target_path.read_text(encoding="utf-8"))
+            t = str((raw.get("target") if isinstance(raw, dict) else "") or "").strip().lower()
+            if t in VALID_MUSIC_TARGETS and (t != "cube" or self._cube is not None):
+                self._target = t
+        except Exception:
+            pass
+
+    def _save_target_locked(self) -> None:
+        if self.target_path is None:
+            return
+        try:
+            self.target_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.target_path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps({"target": self._target}, indent=2), encoding="utf-8")
+            tmp.replace(self.target_path)
+        except Exception:
+            pass
+
+    def _seed_cube_meta_from_playlists(self) -> None:
+        if self._cube is None or not hasattr(self._cube, "remember_tracks"):
+            return
+        all_tracks: list[dict[str, Any]] = []
+        with self._lock:
+            for pl in self._playlists:
+                for t in pl.get("tracks") or []:
+                    if isinstance(t, dict):
+                        all_tracks.append(t)
+        if all_tracks:
+            try:
+                self._cube.remember_tracks(all_tracks)
+            except Exception:
+                pass
+
+    def get_target(self) -> str:
+        with self._lock:
+            return self._target
+
+    def available_targets(self) -> list[str]:
+        return ["cube", "pc"] if self._cube is not None else ["pc"]
+
+    def set_target(self, target: str) -> dict[str, Any]:
+        t = str(target or "").strip().lower()
+        if t not in VALID_MUSIC_TARGETS:
+            return {"ok": False, "error": f"Invalid target: {t}"}
+        if t == "cube" and self._cube is None:
+            return {"ok": False, "error": "Fire TV Cube backend is not configured"}
+        with self._lock:
+            self._target = t
+            self._save_target_locked()
+        return {"ok": True, "target": t, "availableTargets": self.available_targets()}
 
     def _call(
         self,
@@ -447,12 +545,22 @@ class YtMusicManager:
         }
 
     def get_state(self) -> dict[str, Any]:
-        """Fetch live playback + queue state from :26538; fails fast when YouTube Music is closed."""
+        """Fetch live playback + queue state for active target (`cube` or `pc`)."""
+        if self.get_target() == "cube" and self._cube is not None:
+            st = dict(self._cube.get_state())
+            st["target"] = "cube"
+            st["availableTargets"] = self.available_targets()
+            st["playlists"] = self.list_playlists()
+            st["building"] = self._building_snapshot()
+            return st
+
         try:
             st_song, raw_song = self._call("GET", "/api/v1/song", timeout=1.2)
         except Exception as exc:
             return {
                 "ok": True,
+                "target": "pc",
+                "availableTargets": self.available_targets(),
                 "online": False,
                 "error": str(exc),
                 "song": None,
@@ -523,6 +631,8 @@ class YtMusicManager:
 
         return {
             "ok": True,
+            "target": "pc",
+            "availableTargets": self.available_targets(),
             "online": True,
             "song": song,
             "volume": volume,
@@ -538,7 +648,9 @@ class YtMusicManager:
             return [dict(v) for v in self._building.values()]
 
     def control(self, action: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Dispatch a playback or queue control command to `:26538`."""
+        """Dispatch a playback or queue control command to active target."""
+        if self.get_target() == "cube" and self._cube is not None:
+            return self._cube.control(action, payload)
         act = str(action or "").strip().lower()
         body = payload if isinstance(payload, dict) else {}
         try:
@@ -588,6 +700,15 @@ class YtMusicManager:
         q = str(query or "").strip()
         if not q:
             return {"ok": False, "error": "Empty query", "results": []}
+        if self.get_target() == "cube" and self._cube is not None:
+            try:
+                cands = self._cube.search(q, limit=limit)
+                ranked = rank_search_results(q, cands, limit=limit, prefer_video=True)
+                if hasattr(self._cube, "remember_tracks"):
+                    self._cube.remember_tracks(ranked)
+                return {"ok": True, "query": q, "target": "cube", "results": ranked}
+            except Exception as exc:
+                return {"ok": False, "target": "cube", "error": str(exc), "results": []}
         try:
             code, raw = self._call("POST", "/api/v1/search", {"query": q}, timeout=8.0)
             if code >= 400:
@@ -595,7 +716,7 @@ class YtMusicManager:
             data = json.loads(raw or "{}")
             cands = _extract_search_candidates(data)
             ranked = rank_search_results(q, cands, limit=limit)
-            return {"ok": True, "query": q, "results": ranked}
+            return {"ok": True, "query": q, "target": "pc", "results": ranked}
         except Exception as exc:
             return {"ok": False, "online": False, "error": str(exc), "results": []}
 
@@ -606,6 +727,8 @@ class YtMusicManager:
         m = str(mode or "now").strip().lower()
         if m not in ("now", "next", "end"):
             m = "now"
+        if self.get_target() == "cube" and self._cube is not None:
+            return self._cube.play_video(vid, mode=m)
         try:
             if m == "end":
                 code, _ = self._call(
@@ -702,16 +825,28 @@ class YtMusicManager:
     def add_track(self, pid: str, track: dict[str, Any] | None = None, *, current: bool = False) -> dict[str, Any]:
         src = dict(track) if isinstance(track, dict) else {}
         if current:
-            try:
-                sc, rc = self._call("GET", "/api/v1/song", timeout=1.5)
-                if sc != 200 or not rc:
-                    return {"ok": False, "error": "No song currently playing"}
-                src = json.loads(rc)
-            except Exception as exc:
-                return {"ok": False, "online": False, "error": str(exc)}
+            if self.get_target() == "cube" and self._cube is not None:
+                st = self._cube.get_state()
+                s = st.get("song") if isinstance(st, dict) else None
+                if not isinstance(s, dict) or not s.get("videoId"):
+                    return {"ok": False, "error": "No song currently playing on Fire TV Cube"}
+                src = dict(s)
+            else:
+                try:
+                    sc, rc = self._call("GET", "/api/v1/song", timeout=1.5)
+                    if sc != 200 or not rc:
+                        return {"ok": False, "error": "No song currently playing"}
+                    src = json.loads(rc)
+                except Exception as exc:
+                    return {"ok": False, "online": False, "error": str(exc)}
         nt = self._norm_track(src)
         if nt is None:
             return {"ok": False, "error": "Invalid track"}
+        if self._cube is not None and hasattr(self._cube, "remember_tracks"):
+            try:
+                self._cube.remember_tracks([nt])
+            except Exception:
+                pass
         with self._lock:
             pl = self._find_playlist_locked(pid)
             if pl is None:
@@ -764,6 +899,11 @@ class YtMusicManager:
         ordered = list(tracks)
         if shuffle:
             random.shuffle(ordered)
+        if self.get_target() == "cube" and self._cube is not None:
+            res = self._cube.play_playlist(ordered)
+            if not res.get("ok"):
+                return res
+            return {"ok": True, "playlistId": pid, "name": name, "started": ordered[0], "total": len(ordered), "shuffle": shuffle, "target": "cube"}
         first = self.play_video(ordered[0], mode="now")
         if not first.get("ok"):
             return first
@@ -836,11 +976,15 @@ class YtMusicManager:
         pid = pl["id"]
 
         if auto_play and initial_tracks:
-            self.play_video(initial_tracks[0]["videoId"], mode="now")
-            if len(initial_tracks) > 1:
-                self._queue_remaining_ordered([initial_tracks[1]["videoId"]])
+            if self.get_target() == "cube" and self._cube is not None:
+                self._cube.play_playlist([t["videoId"] for t in initial_tracks])
+            else:
+                self.play_video(initial_tracks[0]["videoId"], mode="now")
+                if len(initial_tracks) > 1:
+                    self._queue_remaining_ordered([initial_tracks[1]["videoId"]])
 
         remaining_specs = specs[2:]
+        start_target = self.get_target()
 
         def _fill_remaining() -> None:
             with self._lock:
@@ -872,12 +1016,15 @@ class YtMusicManager:
                     # If track 0 started playing before fill completed, append remaining tracks at end cleanly
                     for vid in queued_vids:
                         try:
-                            self._call(
-                                "POST",
-                                "/api/v1/queue",
-                                {"videoId": vid, "insertPosition": "INSERT_AT_END"},
-                                timeout=3.0,
-                            )
+                            if start_target == "cube" and self._cube is not None:
+                                self._cube.play_video(vid, mode="end")
+                            else:
+                                self._call(
+                                    "POST",
+                                    "/api/v1/queue",
+                                    {"videoId": vid, "insertPosition": "INSERT_AT_END"},
+                                    timeout=3.0,
+                                )
                         except Exception:
                             break
             finally:
@@ -907,10 +1054,12 @@ class YtMusicManager:
         }
 
     def launch_app(self) -> dict[str, Any]:
+        if self.get_target() == "cube" and self._cube is not None:
+            return self._cube.launch_app()
         if not self.app_exe.is_file():
             return {"ok": False, "error": f"Executable not found: {self.app_exe}"}
         try:
             ok = bool(self._launch_fn(self.app_exe))
-            return {"ok": ok, "exe": str(self.app_exe)}
+            return {"ok": ok, "exe": str(self.app_exe), "target": "pc"}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}

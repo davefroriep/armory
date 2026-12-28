@@ -309,8 +309,206 @@ class TestYtMusicManager(unittest.TestCase):
     def test_wallboard_page_ts_extracts_music_ui_cleanly(self) -> None:
         html = ac.extract_wallboard_html_from_ts(Path("src/wallboard/page.ts"))
         self.assertIsNotNone(html)
-        for marker in ("muEdge", "muTab", "muPanel", "muTimer", "muSearchIn", "muAiIn", "muPlList", "muQueueList"):
+        for marker in ("muEdge", "muTab", "muPanel", "muTargetSeg", "muSkipAd", "muTimer", "muSearchIn", "muAiIn", "muPlList", "muQueueList"):
             self.assertIn(marker, html)
+
+
+class _FakeCubeBackend:
+    def __init__(self) -> None:
+        self.online = True
+        self.queue: list[str] = ["_1oO4wzPCmE", "FkOpwodhROI"]
+        self.cur_vid = "_1oO4wzPCmE"
+        self.paused = False
+        self.meta: dict[str, dict[str, Any]] = {
+            "_1oO4wzPCmE": {"videoId": "_1oO4wzPCmE", "title": "Numb / Encore", "artist": "Linkin Park", "duration": "3:27", "durationSec": 207, "thumb": "https://img/1.jpg"},
+            "FkOpwodhROI": {"videoId": "FkOpwodhROI", "title": "Lose Control", "artist": "Teddy Swims", "duration": "3:31", "durationSec": 211, "thumb": "https://img/2.jpg"},
+        }
+        self.calls: list[tuple[str, Any]] = []
+
+    def remember_tracks(self, tracks: list[dict[str, Any]]) -> None:
+        for t in tracks:
+            vid = str(t.get("videoId") or "")
+            if vid:
+                self.meta[vid] = dict(t)
+
+    def get_state(self) -> dict[str, Any]:
+        song = None
+        if self.online and self.cur_vid:
+            m = self.meta.get(self.cur_vid, {"title": self.cur_vid, "artist": "Fire TV YouTube", "thumb": ""})
+            song = {"videoId": self.cur_vid, "title": m["title"], "artist": m["artist"], "isPaused": self.paused, "songDuration": 207, "elapsedSeconds": 12, "imageSrc": m.get("thumb", ""), "url": f"https://www.youtube.com/watch?v={self.cur_vid}"}
+        return {
+            "ok": True,
+            "target": "cube",
+            "online": self.online,
+            "connecting": False,
+            "cubeState": "running" if self.online else "stopped",
+            "screenName": "Fire TV Cube",
+            "adPlaying": False,
+            "error": "",
+            "song": song,
+            "volume": 100,
+            "likeState": None,
+            "shuffle": False,
+            "queue": [
+                {"index": i, "videoId": v, "title": self.meta.get(v, {}).get("title", v), "artist": self.meta.get(v, {}).get("artist", ""), "duration": "", "durationSec": 0, "thumb": "", "selected": v == self.cur_vid}
+                for i, v in enumerate(self.queue)
+            ] if self.online else [],
+        }
+
+    def search(self, query: str, limit: int = 12) -> list[dict[str, Any]]:
+        self.calls.append(("search", query))
+        return [
+            {"videoId": "SONG_ONLY_11", "title": query, "artist": "Official Artist", "kind": "Song", "duration": "3:30", "durationSec": 210, "plays": "", "thumb": "", "isTopCard": False, "_rawSub": "Song"},
+            {"videoId": "VID_MUSIC_22", "title": f"{query}", "artist": "Official Artist", "kind": "Video", "duration": "3:35", "durationSec": 215, "plays": "", "thumb": "", "isTopCard": False, "_rawSub": "Video"},
+            {"videoId": "KARA_BAD_333", "title": f"{query} Karaoke", "artist": "Karaoke", "kind": "Video", "duration": "3:30", "durationSec": 210, "plays": "", "thumb": "", "isTopCard": False, "_rawSub": "Video"},
+        ]
+
+    def play_video(self, video_id: str, mode: str = "now") -> dict[str, Any]:
+        self.calls.append(("play_video", (video_id, mode)))
+        self.online = True
+        if mode == "now":
+            self.cur_vid = video_id
+            if video_id not in self.queue:
+                self.queue.insert(0, video_id)
+        elif mode == "next":
+            idx = (self.queue.index(self.cur_vid) + 1) if self.cur_vid in self.queue else len(self.queue)
+            self.queue.insert(idx, video_id)
+        else:
+            self.queue.append(video_id)
+        return {"ok": True, "videoId": video_id, "mode": mode, "target": "cube"}
+
+    def play_playlist(self, video_ids: list[str]) -> dict[str, Any]:
+        self.calls.append(("play_playlist", list(video_ids)))
+        self.online = True
+        self.queue = list(video_ids)
+        self.cur_vid = video_ids[0]
+        return {"ok": True, "started": video_ids[0], "total": len(video_ids), "target": "cube"}
+
+    def control(self, action: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        self.calls.append(("control", (action, payload)))
+        if action == "toggle":
+            self.paused = not self.paused
+        elif action == "clear":
+            self.queue = []
+        return {"ok": True, "action": action, "target": "cube"}
+
+    def launch_app(self) -> dict[str, Any]:
+        self.calls.append(("launch_app", None))
+        self.online = True
+        return {"ok": True, "target": "cube"}
+
+
+class TestCubeYouTubeIntegration(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="armory_cube_yt_test_"))
+        self.pc_state, self.fake_http = _make_fake_ytm_server()
+        self.cube = _FakeCubeBackend()
+        self.mgr = ytm.YtMusicManager(
+            root_dir=self.tmp,
+            http_req=self.fake_http,
+            cube_client=self.cube,
+            ai_generate=lambda prompt, count: {
+                "name": f"Cube {prompt}",
+                "tracks": [{"title": f"Track {i}", "artist": f"Art {i}"} for i in range(1, min(count, 4) + 1)],
+            },
+        )
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_dial_xml_parser_handles_running_and_stopped(self) -> None:
+        from server.armory_cam import cube_youtube as cy
+
+        stopped_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<service xmlns="urn:dial-multiscreen-org:schemas:dial" dialVer="2.2.1">'
+            '<name>YouTube</name><state>stopped</state>'
+            '<additionalData><model>AFTGAZL</model><brand>Amazon</brand></additionalData></service>'
+        )
+        p1 = cy.parse_dial_youtube_xml(stopped_xml)
+        self.assertTrue(p1["ok"])
+        self.assertFalse(p1["running"])
+        self.assertEqual(p1["state"], "stopped")
+        self.assertEqual(p1["screenId"], "")
+
+        running_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<service xmlns="urn:dial-multiscreen-org:schemas:dial" dialVer="2.2.1">'
+            '<name>YouTube</name><state>running</state>'
+            '<additionalData><screenId>abc123screen</screenId></additionalData></service>'
+        )
+        p2 = cy.parse_dial_youtube_xml(running_xml)
+        self.assertTrue(p2["ok"])
+        self.assertTrue(p2["running"])
+        self.assertEqual(p2["screenId"], "abc123screen")
+
+    def test_cube_default_target_search_prefers_video_and_target_switching_persists(self) -> None:
+        self.assertEqual(self.mgr.get_target(), "cube")
+        st = self.mgr.get_state()
+        self.assertEqual(st["target"], "cube")
+        self.assertEqual(st["availableTargets"], ["cube", "pc"])
+        self.assertEqual(st["song"]["videoId"], "_1oO4wzPCmE")
+        self.assertEqual(len(st["queue"]), 2)
+
+        sr = self.mgr.search("Thunderstruck")
+        self.assertTrue(sr["ok"])
+        self.assertEqual(sr["results"][0]["videoId"], "VID_MUSIC_22")
+        self.assertEqual(sr["results"][-1]["videoId"], "KARA_BAD_333")
+
+        # Queue next, save current, play playlist, AI playlist on Cube
+        self.assertTrue(self.mgr.play_video("VID_MUSIC_22", mode="next")["ok"])
+        self.assertEqual(self.cube.queue[1], "VID_MUSIC_22")
+
+        pl = self.mgr.create_playlist("Cube Mix")["playlist"]
+        add = self.mgr.add_track(pl["id"], current=True)
+        self.assertTrue(add["ok"])
+        self.assertEqual(add["added"]["videoId"], "_1oO4wzPCmE")
+        self.mgr.add_track(pl["id"], {"videoId": "FkOpwodhROI", "title": "Lose Control", "artist": "Teddy Swims"})
+        pp = self.mgr.play_playlist(pl["id"])
+        self.assertTrue(pp["ok"])
+        self.assertEqual(pp["target"], "cube")
+        self.assertEqual(self.cube.queue, ["_1oO4wzPCmE", "FkOpwodhROI"])
+
+        # Switch target to PC and verify disk persistence
+        sw = self.mgr.set_target("pc")
+        self.assertTrue(sw["ok"])
+        self.assertEqual(self.mgr.get_state()["target"], "pc")
+        reloaded = ytm.YtMusicManager(root_dir=self.tmp, http_req=self.fake_http, cube_client=self.cube)
+        self.assertEqual(reloaded.get_target(), "pc")
+
+    def test_flask_music_target_endpoint_and_cube_events(self) -> None:
+        from server.armory_cam import cube_youtube as cy
+
+        svc = ac.ArmoryCamService(root_dir=self.tmp, voice_autostart=False)
+        svc.yt_music = self.mgr
+        app = ac.create_app(svc)
+        client = app.test_client()
+
+        r_st = client.get("/api/music/state")
+        self.assertEqual(r_st.status_code, 200)
+        self.assertEqual(r_st.get_json()["target"], "cube")
+
+        r_tgt = client.post("/api/music/target", json={"target": "pc"})
+        self.assertEqual(r_tgt.status_code, 200)
+        self.assertEqual(r_tgt.get_json()["target"], "pc")
+
+        r_bad = client.post("/api/music/target", json={"target": "invalid"})
+        self.assertEqual(r_bad.status_code, 400)
+
+        # Verify CubeYouTubeClient Lounge event snapshot parses mdxExpandedReceiverVideoIdList cleanly
+        c = cy.CubeYouTubeClient(host_fn=lambda: "192.168.1.151", allow_network=False)
+        c.remember_tracks([{"videoId": "_1oO4wzPCmE", "title": "Numb / Encore", "artist": "Linkin Park"}])
+        c._connected = True
+        c._handle_lounge_event("nowPlaying", [{
+            "videoId": "_1oO4wzPCmE",
+            "listId": "TESTLIST",
+            "state": "1",
+            "currentTime": "15.2",
+            "duration": "206.3",
+            "mdxExpandedReceiverVideoIdList": "_1oO4wzPCmE,FkOpwodhROI",
+        }])
+        self.assertEqual(c._queue_ids, ["_1oO4wzPCmE", "FkOpwodhROI"])
+        self.assertEqual(c._meta_for("_1oO4wzPCmE")["title"], "Numb / Encore")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,960 @@
+"""Fire TV Cube YouTube DIAL + Lounge bridge & zero-auth YouTube Music search.
+
+Allows the Armory Wallboard Music sidebar to search YouTube Music (via `ytmusicapi`),
+launch YouTube on the Fire TV Cube over LAN DIAL (`:8009/apps/YouTube`), auto-pair via
+`<screenId>` (zero manual TV pairing code), inspect live Now Playing + Queue
+(`mdxExpandedReceiverVideoIdList`), and control playback/queue (`setPlaylist`,
+`insertVideo`, `addVideo`, `removeVideo`, `clearPlaylist`, play/pause/skip/seek/skipAd).
+
+Designed as a strictly fail-safe, on-demand companion:
+  - Read-only DIAL probes never launch YouTube or pop toasts on the TV.
+  - Lounge sessions connect only when YouTube is running and the sidebar is open
+    (or when a play/queue action is issued), and auto-disconnect after idle timeout.
+  - All external library imports (`pyytlounge`, `ytmusicapi`) are guarded so a missing
+    package or YouTube protocol change never impacts Armory Hub or core gym playback.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+import json
+from pathlib import Path
+import re
+import threading
+import time
+from typing import Any, Callable
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+
+
+DIAL_PORT = 8009
+DIAL_ORIGIN = "https://www.youtube.com"
+DIAL_NS = {"d": "urn:dial-multiscreen-org:schemas:dial"}
+DEFAULT_DEVICE_NAME = "Armory Wallboard"
+DEFAULT_IDLE_DISCONNECT_SEC = 300.0
+MAX_PLAYLIST_SEND = 50
+
+_VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,20}$")
+
+
+def _parse_dur_sec(text: str) -> int:
+    s = str(text or "").strip()
+    if not re.match(r"^\d+:\d{2}(?::\d{2})?$", s):
+        return 0
+    parts = [int(p) for p in s.split(":")]
+    if len(parts) == 2:
+        return parts[0] * 60 + parts[1]
+    return parts[0] * 3600 + parts[1] * 60 + parts[2]
+
+
+def _fmt_dur_sec(sec: float | int) -> str:
+    s = max(0, int(round(float(sec or 0))))
+    if s <= 0:
+        return ""
+    m, r = divmod(s, 60)
+    h, m = divmod(m, 60)
+    return f"{h}:{m:02d}:{r:02d}" if h else f"{m}:{r:02d}"
+
+
+def _yt_thumb(video_id: str) -> str:
+    vid = str(video_id or "").strip()
+    return f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg" if vid else ""
+
+
+def parse_dial_youtube_xml(xml_text: str) -> dict[str, Any]:
+    """Parse DIAL `/apps/YouTube` XML into `{state, screenId, model, brand}`."""
+    out: dict[str, Any] = {
+        "ok": False,
+        "state": "unknown",
+        "running": False,
+        "screenId": "",
+        "model": "",
+        "brand": "",
+    }
+    raw = str(xml_text or "").strip()
+    if not raw:
+        return out
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError:
+        return out
+    state = (root.findtext("d:state", default="", namespaces=DIAL_NS) or "").strip().lower()
+    if not state:
+        for el in root.iter():
+            if el.tag.endswith("state") and el.text:
+                state = el.text.strip().lower()
+                break
+    screen_id = ""
+    model = ""
+    brand = ""
+    for el in root.iter():
+        tag = el.tag.rsplit("}", 1)[-1]
+        txt = (el.text or "").strip()
+        if tag == "screenId" and txt and not screen_id:
+            screen_id = txt
+        elif tag == "model" and txt and not model:
+            model = txt
+        elif tag == "brand" and txt and not brand:
+            brand = txt
+    out.update({
+        "ok": True,
+        "state": state or "unknown",
+        "running": state == "running",
+        "screenId": screen_id,
+        "model": model,
+        "brand": brand,
+    })
+    return out
+
+
+def _default_dial_req(method: str, url: str, timeout: float = 2.5) -> tuple[int, str]:
+    data = b"" if method.upper() == "POST" else None
+    req = urllib.request.Request(
+        url,
+        data=data,
+        headers={"Origin": DIAL_ORIGIN},
+        method=method.upper(),
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return int(resp.status), resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        try:
+            body = exc.read().decode("utf-8", errors="replace")
+        except Exception:
+            body = ""
+        return int(exc.code), body
+
+
+def _default_oembed_fetch(video_id: str, timeout: float = 3.0) -> dict[str, Any] | None:
+    vid = str(video_id or "").strip()
+    if not vid or not _VIDEO_ID_RE.match(vid):
+        return None
+    qs = urllib.parse.urlencode({"url": f"https://www.youtube.com/watch?v={vid}", "format": "json"})
+    url = f"https://www.youtube.com/oembed?{qs}"
+    req = urllib.request.Request(url, headers={"User-Agent": "ArmoryWallboard/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if int(resp.status) != 200:
+                return None
+            data = json.loads(resp.read().decode("utf-8", errors="replace") or "{}")
+            if not isinstance(data, dict) or not data.get("title"):
+                return None
+            return {
+                "videoId": vid,
+                "title": str(data.get("title") or "").strip()[:160],
+                "artist": str(data.get("author_name") or "").strip()[:120],
+                "thumb": str(data.get("thumbnail_url") or _yt_thumb(vid)).strip(),
+            }
+    except Exception:
+        return None
+
+
+def _convert_ytmusicapi_row(row: dict[str, Any], default_kind: str) -> dict[str, Any] | None:
+    if not isinstance(row, dict):
+        return None
+    vid = str(row.get("videoId") or "").strip()
+    if not vid or not _VIDEO_ID_RE.match(vid):
+        return None
+    rt = str(row.get("resultType") or default_kind or "video").strip().lower()
+    if rt in ("episode", "podcast"):
+        kind = "Podcast"
+    elif rt == "song":
+        kind = "Song"
+    else:
+        kind = "Video"
+    title = str(row.get("title") or "").strip()
+    if not title:
+        return None
+    artists = row.get("artists")
+    artist = ""
+    if isinstance(artists, list):
+        names = [str(a.get("name") or "").strip() for a in artists if isinstance(a, dict) and a.get("name")]
+        artist = ", ".join(names)
+    elif isinstance(artists, str):
+        artist = artists.strip()
+    dur_text = str(row.get("duration") or "").strip()
+    if not dur_text and row.get("duration_seconds"):
+        dur_text = _fmt_dur_sec(row.get("duration_seconds"))
+    thumbs = row.get("thumbnails")
+    thumb = ""
+    if isinstance(thumbs, list) and thumbs:
+        last = thumbs[-1]
+        if isinstance(last, dict):
+            thumb = str(last.get("url") or "").strip()
+    if not thumb:
+        thumb = _yt_thumb(vid)
+    views = str(row.get("views") or "").strip()
+    return {
+        "videoId": vid,
+        "title": title,
+        "artist": artist,
+        "kind": kind,
+        "duration": dur_text,
+        "durationSec": _parse_dur_sec(dur_text),
+        "plays": views,
+        "thumb": thumb,
+        "isTopCard": False,
+        "_rawSub": f"{kind} • {artist} • {views}",
+    }
+
+
+def search_ytmusic_standalone(query: str, limit: int = 12) -> list[dict[str, Any]]:
+    """Zero-auth YouTube Music search returning both Video and Song candidates."""
+    q = str(query or "").strip()
+    if not q:
+        return []
+    from ytmusicapi import YTMusic  # type: ignore[import-untyped]
+
+    def _run_filter(filt: str, lim: int) -> list[dict[str, Any]]:
+        try:
+            ytm = YTMusic()
+            rows = ytm.search(q, filter=filt, limit=lim)
+            if not isinstance(rows, list):
+                return []
+            dk = "video" if filt == "videos" else "song"
+            out: list[dict[str, Any]] = []
+            for r in rows:
+                c = _convert_ytmusicapi_row(r, dk)
+                if c is not None:
+                    out.append(c)
+            return out
+        except Exception:
+            return []
+
+    want = max(8, min(20, int(limit or 12)))
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="ytm-search") as pool:
+        f_vid = pool.submit(_run_filter, "videos", want)
+        f_song = pool.submit(_run_filter, "songs", max(6, want - 2))
+        vids = f_vid.result(timeout=12.0)
+        songs = f_song.result(timeout=12.0)
+    # Interleave so original rankings of both videos and songs stay represented
+    merged: list[dict[str, Any]] = []
+    for i in range(max(len(vids), len(songs))):
+        if i < len(vids):
+            merged.append(vids[i])
+        if i < len(songs):
+            merged.append(songs[i])
+    return merged
+
+
+class CubeYouTubeClient:
+    """Thread-safe Fire TV Cube YouTube DIAL + Lounge controller."""
+
+    def __init__(
+        self,
+        *,
+        host_fn: Callable[[], str],
+        cache_path: Path | None = None,
+        device_name: str = DEFAULT_DEVICE_NAME,
+        idle_disconnect_sec: float = DEFAULT_IDLE_DISCONNECT_SEC,
+        allow_network: bool = True,
+        dial_req: Callable[[str, str, float], tuple[int, str]] | None = None,
+        oembed_fetch: Callable[[str], dict[str, Any] | None] | None = None,
+        search_fn: Callable[[str, int], list[dict[str, Any]]] | None = None,
+    ) -> None:
+        self._host_fn = host_fn
+        self._cache_path = cache_path
+        self._device_name = str(device_name or DEFAULT_DEVICE_NAME)
+        self._idle_disconnect_sec = max(30.0, float(idle_disconnect_sec))
+        self._allow_network = bool(allow_network)
+        self._dial_req = dial_req or _default_dial_req
+        self._oembed_fetch = oembed_fetch or _default_oembed_fetch
+        self._search_fn = search_fn or search_ytmusic_standalone
+
+        self._lock = threading.RLock()
+        self._meta_cache: dict[str, dict[str, Any]] = {}
+        self._oembed_inflight: set[str] = set()
+        self._load_meta_cache()
+
+        # Live DIAL & Lounge snapshot
+        self._dial_cache: tuple[float, dict[str, Any]] = (0.0, {})
+        self._last_activity_ts: float = 0.0
+        self._connected: bool = False
+        self._connecting: bool = False
+        self._screen_id: str = ""
+        self._screen_name: str = ""
+        self._last_error: str = ""
+
+        # Playback state mirrored from Lounge events
+        self._video_id: str = ""
+        self._list_id: str = ""
+        self._queue_ids: list[str] = []
+        self._play_state: int = -1  # 1=playing, 2=paused, 3=buffering, 0=ended
+        self._base_time_sec: float = 0.0
+        self._base_time_ts: float = 0.0
+        self._duration_sec: float = 0.0
+        self._volume: int = 100
+        self._ad_playing: bool = False
+
+        # Background asyncio loop for pyytlounge
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._loop_thread: threading.Thread | None = None
+        self._api: Any = None
+        self._sub_task: asyncio.Task[Any] | None = None
+        self._idle_task: asyncio.Task[Any] | None = None
+        self._connect_lock: asyncio.Lock | None = None
+
+    def _host(self) -> str:
+        try:
+            return str(self._host_fn() or "").strip()
+        except Exception:
+            return ""
+
+    def _dial_url(self) -> str:
+        h = self._host()
+        return f"http://{h}:{DIAL_PORT}/apps/YouTube" if h else ""
+
+    def _load_meta_cache(self) -> None:
+        if self._cache_path is None or not self._cache_path.is_file():
+            return
+        try:
+            raw = json.loads(self._cache_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                with self._lock:
+                    for k, v in raw.items():
+                        if isinstance(k, str) and isinstance(v, dict) and _VIDEO_ID_RE.match(k):
+                            self._meta_cache[k] = dict(v)
+        except Exception:
+            pass
+
+    def _save_meta_cache_locked(self) -> None:
+        if self._cache_path is None:
+            return
+        try:
+            self._cache_path.parent.mkdir(parents=True, exist_ok=True)
+            # Cap disk cache at most recent 600 entries
+            if len(self._meta_cache) > 600:
+                keys = list(self._meta_cache.keys())[-600:]
+                self._meta_cache = {k: self._meta_cache[k] for k in keys}
+            tmp = self._cache_path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(self._meta_cache, indent=2), encoding="utf-8")
+            tmp.replace(self._cache_path)
+        except Exception:
+            pass
+
+    def remember_tracks(self, tracks: list[dict[str, Any]]) -> None:
+        changed = False
+        with self._lock:
+            for t in tracks or []:
+                if not isinstance(t, dict):
+                    continue
+                vid = str(t.get("videoId") or "").strip()
+                title = str(t.get("title") or "").strip()
+                if not vid or not _VIDEO_ID_RE.match(vid) or not title:
+                    continue
+                prev = self._meta_cache.get(vid) or {}
+                dur_text = str(t.get("duration") or prev.get("duration") or "").strip()
+                dur_sec = int(t.get("durationSec") or t.get("songDuration") or prev.get("durationSec") or _parse_dur_sec(dur_text) or 0)
+                if not dur_text and dur_sec > 0:
+                    dur_text = _fmt_dur_sec(dur_sec)
+                entry = {
+                    "videoId": vid,
+                    "title": title[:160],
+                    "artist": str(t.get("artist") or prev.get("artist") or "").strip()[:120],
+                    "duration": dur_text,
+                    "durationSec": dur_sec,
+                    "thumb": str(t.get("thumb") or t.get("imageSrc") or prev.get("thumb") or _yt_thumb(vid)).strip(),
+                }
+                if prev != entry:
+                    self._meta_cache[vid] = entry
+                    changed = True
+            if changed:
+                self._save_meta_cache_locked()
+
+    def _ensure_meta_bg(self, video_ids: list[str]) -> None:
+        if not self._allow_network:
+            return
+        missing: list[str] = []
+        with self._lock:
+            for vid in video_ids[:15]:
+                if not vid or not _VIDEO_ID_RE.match(vid):
+                    continue
+                if vid in self._meta_cache or vid in self._oembed_inflight:
+                    continue
+                self._oembed_inflight.add(vid)
+                missing.append(vid)
+        if not missing:
+            return
+
+        def _worker() -> None:
+            fetched: list[dict[str, Any]] = []
+            try:
+                for vid in missing:
+                    info = self._oembed_fetch(vid)
+                    if info:
+                        fetched.append(info)
+            finally:
+                with self._lock:
+                    for vid in missing:
+                        self._oembed_inflight.discard(vid)
+            if fetched:
+                self.remember_tracks(fetched)
+
+        threading.Thread(target=_worker, name="cube-yt-oembed", daemon=True).start()
+
+    def _meta_for(self, video_id: str) -> dict[str, Any]:
+        with self._lock:
+            hit = self._meta_cache.get(video_id)
+            if hit:
+                return dict(hit)
+        return {
+            "videoId": video_id,
+            "title": video_id,
+            "artist": "Fire TV YouTube",
+            "duration": "",
+            "durationSec": 0,
+            "thumb": _yt_thumb(video_id),
+        }
+
+    def probe_dial(self, *, force: bool = False) -> dict[str, Any]:
+        url = self._dial_url()
+        if not url:
+            return {"ok": False, "state": "unconfigured", "running": False, "screenId": "", "error": "Fire TV Cube host not configured"}
+        now = time.monotonic()
+        with self._lock:
+            ts, cached = self._dial_cache
+            if not force and cached and (now - ts) < 2.0:
+                return dict(cached)
+        if not self._allow_network and self._dial_req is _default_dial_req:
+            return {"ok": False, "state": "offline", "running": False, "screenId": "", "error": "Network disabled"}
+        try:
+            code, raw = self._dial_req("GET", url, 1.8)
+            if code != 200:
+                res = {"ok": False, "state": "unreachable", "running": False, "screenId": "", "error": f"DIAL HTTP {code}"}
+            else:
+                res = parse_dial_youtube_xml(raw)
+        except Exception as exc:
+            res = {"ok": False, "state": "unreachable", "running": False, "screenId": "", "error": str(exc)}
+        with self._lock:
+            self._dial_cache = (now, dict(res))
+        return res
+
+    def _ensure_loop(self) -> asyncio.AbstractEventLoop:
+        with self._lock:
+            if self._loop is not None and self._loop.is_running():
+                return self._loop
+            ready = threading.Event()
+
+            def _runner() -> None:
+                loop = asyncio.new_event_loop()
+                asyncio.set_event_loop(loop)
+                self._loop = loop
+                self._connect_lock = asyncio.Lock()
+                ready.set()
+                loop.run_forever()
+
+            self._loop_thread = threading.Thread(target=_runner, name="cube-yt-lounge", daemon=True)
+            self._loop_thread.start()
+        ready.wait(timeout=3.0)
+        assert self._loop is not None
+        return self._loop
+
+    def _run_coro(self, coro: Any, timeout: float = 12.0) -> Any:
+        loop = self._ensure_loop()
+        fut = asyncio.run_coroutine_threadsafe(coro, loop)
+        return fut.result(timeout=timeout)
+
+    def _handle_lounge_event(self, event_type: str, args: list[Any]) -> None:
+        now = time.monotonic()
+        payload = args[0] if (args and isinstance(args[0], dict)) else {}
+        with self._lock:
+            if event_type == "nowPlaying":
+                vid = str(payload.get("videoId") or "").strip()
+                if vid:
+                    self._video_id = vid
+                elif "videoId" in payload:
+                    self._video_id = ""
+                lid = str(payload.get("listId") or "").strip()
+                if lid:
+                    self._list_id = lid
+                raw_ids = str(payload.get("mdxExpandedReceiverVideoIdList") or "").strip()
+                if raw_ids:
+                    parsed = [x.strip() for x in raw_ids.split(",") if x.strip() and _VIDEO_ID_RE.match(x.strip())]
+                    if parsed:
+                        self._queue_ids = parsed
+                elif vid and not self._queue_ids:
+                    self._queue_ids = [vid]
+                if "state" in payload:
+                    try:
+                        self._play_state = int(payload["state"])
+                    except (TypeError, ValueError):
+                        pass
+                if "currentTime" in payload:
+                    try:
+                        self._base_time_sec = max(0.0, float(payload["currentTime"]))
+                        self._base_time_ts = now
+                    except (TypeError, ValueError):
+                        pass
+                if "duration" in payload:
+                    try:
+                        d = float(payload["duration"])
+                        if d > 0:
+                            self._duration_sec = d
+                    except (TypeError, ValueError):
+                        pass
+                self._ad_playing = False
+                need_meta = ([self._video_id] if self._video_id else []) + list(self._queue_ids)
+                if need_meta:
+                    self._ensure_meta_bg(need_meta)
+            elif event_type == "onStateChange":
+                if "state" in payload:
+                    try:
+                        self._play_state = int(payload["state"])
+                    except (TypeError, ValueError):
+                        pass
+                if "currentTime" in payload:
+                    try:
+                        self._base_time_sec = max(0.0, float(payload["currentTime"]))
+                        self._base_time_ts = now
+                    except (TypeError, ValueError):
+                        pass
+                if "duration" in payload:
+                    try:
+                        d = float(payload["duration"])
+                        if d > 0:
+                            self._duration_sec = d
+                    except (TypeError, ValueError):
+                        pass
+            elif event_type == "playlistModified":
+                lid = str(payload.get("listId") or "").strip()
+                if lid:
+                    self._list_id = lid
+                if not payload.get("videoId") and not payload.get("firstVideoId"):
+                    self._queue_ids = []
+            elif event_type == "onVolumeChanged":
+                if "volume" in payload:
+                    try:
+                        self._volume = max(0, min(100, int(payload["volume"])))
+                    except (TypeError, ValueError):
+                        pass
+            elif event_type == "adPlaying":
+                self._ad_playing = True
+            elif event_type == "onAdStateChange":
+                try:
+                    st = int(payload.get("adState", -1))
+                    self._ad_playing = st in (1, 2, 3)
+                except (TypeError, ValueError):
+                    pass
+            elif event_type == "loungeScreenDisconnected":
+                self._connected = False
+                self._ad_playing = False
+
+    async def _close_api_async(self) -> None:
+        if self._sub_task is not None:
+            self._sub_task.cancel()
+            try:
+                await self._sub_task
+            except BaseException:
+                pass
+            self._sub_task = None
+        if self._api is not None:
+            try:
+                if self._api.connected():
+                    await self._api.disconnect()
+            except Exception:
+                pass
+            try:
+                await self._api.close()
+            except Exception:
+                pass
+            self._api = None
+        with self._lock:
+            self._connected = False
+            self._connecting = False
+            self._ad_playing = False
+
+    async def _idle_watchdog_async(self) -> None:
+        try:
+            while True:
+                await asyncio.sleep(20.0)
+                with self._lock:
+                    connected = self._connected
+                    idle_for = time.monotonic() - self._last_activity_ts
+                if not connected:
+                    return
+                if idle_for >= self._idle_disconnect_sec:
+                    await self._close_api_async()
+                    return
+        except asyncio.CancelledError:
+            return
+
+    async def _connect_with_screen_id_async(self, screen_id: str) -> bool:
+        assert self._connect_lock is not None
+        async with self._connect_lock:
+            with self._lock:
+                if self._connected and self._screen_id == screen_id and self._api is not None and self._api.connected():
+                    return True
+                self._connecting = True
+                self._last_error = ""
+            await self._close_api_async()
+            try:
+                from pyytlounge import YtLoungeApi  # type: ignore[import-untyped]
+
+                parent = self
+
+                class _ArmoryLoungeApi(YtLoungeApi):
+                    async def _process_event(self, event_type: str, args: list[Any]) -> None:
+                        parent._handle_lounge_event(event_type, args)
+                        await super()._process_event(event_type, args)
+
+                api = _ArmoryLoungeApi(self._device_name)
+                await api.__aenter__()
+                ok_pair = await api.pair_with_screen_id(screen_id, "Armory Fire TV Cube")
+                if not ok_pair:
+                    await api.close()
+                    with self._lock:
+                        self._connecting = False
+                        self._last_error = "YouTube Lounge pairing failed"
+                    return False
+                ok_conn = await api.connect()
+                if not ok_conn:
+                    await api.close()
+                    with self._lock:
+                        self._connecting = False
+                        self._last_error = "YouTube Lounge connect failed"
+                    return False
+
+                self._api = api
+                with self._lock:
+                    self._connected = True
+                    self._connecting = False
+                    self._screen_id = screen_id
+                    self._screen_name = str(api.screen_name or "Fire TV Cube")
+                    self._last_error = ""
+
+                async def _sub_runner() -> None:
+                    try:
+                        await api.subscribe()
+                    except asyncio.CancelledError:
+                        return
+                    except Exception as exc:
+                        with self._lock:
+                            self._last_error = str(exc)
+                    finally:
+                        with self._lock:
+                            if self._api is api:
+                                self._connected = False
+
+                self._sub_task = asyncio.create_task(_sub_runner())
+                if self._idle_task is None or self._idle_task.done():
+                    self._idle_task = asyncio.create_task(self._idle_watchdog_async())
+                try:
+                    await api.get_now_playing()
+                except Exception:
+                    pass
+                return True
+            except Exception as exc:
+                with self._lock:
+                    self._connected = False
+                    self._connecting = False
+                    self._last_error = str(exc)
+                return False
+
+    def _trigger_bg_connect(self, screen_id: str) -> None:
+        with self._lock:
+            if self._connecting or (self._connected and self._screen_id == screen_id):
+                return
+            self._connecting = True
+        loop = self._ensure_loop()
+        asyncio.run_coroutine_threadsafe(self._connect_with_screen_id_async(screen_id), loop)
+
+    def launch_app(self, *, wait_sec: float = 10.0) -> dict[str, Any]:
+        """Launch YouTube on the Fire TV Cube via DIAL and connect Lounge."""
+        with self._lock:
+            self._last_activity_ts = time.monotonic()
+        url = self._dial_url()
+        if not url:
+            return {"ok": False, "error": "Fire TV Cube host not configured"}
+        dial = self.probe_dial(force=True)
+        screen_id = str(dial.get("screenId") or "")
+        if not (dial.get("running") and screen_id):
+            try:
+                code, _ = self._dial_req("POST", url, 4.0)
+                if code >= 400:
+                    return {"ok": False, "error": f"DIAL launch failed (HTTP {code})"}
+            except Exception as exc:
+                return {"ok": False, "error": f"Unable to reach Fire TV Cube DIAL: {exc}"}
+            deadline = time.monotonic() + max(2.0, float(wait_sec))
+            while time.monotonic() < deadline:
+                time.sleep(0.75)
+                dial = self.probe_dial(force=True)
+                screen_id = str(dial.get("screenId") or "")
+                if dial.get("running") and screen_id:
+                    break
+        if not screen_id:
+            return {"ok": False, "error": "YouTube launched on Cube, but screenId did not appear yet — try again in a moment"}
+        try:
+            ok = bool(self._run_coro(self._connect_with_screen_id_async(screen_id), timeout=8.0))
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        return {"ok": ok, "target": "cube", "screenId": screen_id, "error": "" if ok else self._last_error}
+
+    def ensure_connected(self, *, auto_launch: bool = True) -> dict[str, Any]:
+        with self._lock:
+            self._last_activity_ts = time.monotonic()
+            if self._connected and self._api is not None and self._api.connected():
+                return {"ok": True, "screenId": self._screen_id}
+        dial = self.probe_dial(force=True)
+        if dial.get("running") and dial.get("screenId"):
+            ok = bool(self._run_coro(self._connect_with_screen_id_async(str(dial["screenId"])), timeout=8.0))
+            if ok:
+                return {"ok": True, "screenId": str(dial["screenId"])}
+            return {"ok": False, "error": self._last_error or "Could not connect to Fire TV Cube YouTube"}
+        if auto_launch:
+            return self.launch_app(wait_sec=10.0)
+        return {"ok": False, "error": "YouTube is not open on Fire TV Cube"}
+
+    def _current_elapsed_locked(self) -> int:
+        if not self._video_id:
+            return 0
+        el = self._base_time_sec
+        if self._play_state == 1 and self._base_time_ts > 0:
+            el += max(0.0, time.monotonic() - self._base_time_ts)
+        if self._duration_sec > 0:
+            el = min(el, self._duration_sec)
+        return max(0, int(round(el)))
+
+    def get_state(self) -> dict[str, Any]:
+        with self._lock:
+            self._last_activity_ts = time.monotonic()
+        dial = self.probe_dial(force=False)
+        running = bool(dial.get("running"))
+        screen_id = str(dial.get("screenId") or "")
+
+        if running and screen_id:
+            with self._lock:
+                need_conn = (not self._connected) or (self._screen_id != screen_id)
+            if need_conn:
+                self._trigger_bg_connect(screen_id)
+        elif not running:
+            with self._lock:
+                was_conn = self._connected
+            if was_conn and self._loop is not None and self._loop.is_running():
+                asyncio.run_coroutine_threadsafe(self._close_api_async(), self._loop)
+
+        with self._lock:
+            online = bool(running and self._connected)
+            connecting = bool(running and self._connecting and not self._connected)
+            cur_vid = self._video_id if online else ""
+            q_ids = list(self._queue_ids) if online else []
+            ad_playing = bool(self._ad_playing and online)
+            vol = int(self._volume)
+            dur_sec = int(round(self._duration_sec))
+            elapsed = self._current_elapsed_locked() if online else 0
+            is_paused = self._play_state != 1
+            err = self._last_error if not online else ""
+
+        song: dict[str, Any] | None = None
+        if cur_vid:
+            meta = self._meta_for(cur_vid)
+            eff_dur = dur_sec or int(meta.get("durationSec") or 0)
+            song = {
+                "videoId": cur_vid,
+                "title": meta["title"],
+                "artist": meta["artist"],
+                "isPaused": is_paused,
+                "songDuration": eff_dur,
+                "elapsedSeconds": elapsed,
+                "imageSrc": meta["thumb"],
+                "url": f"https://www.youtube.com/watch?v={cur_vid}",
+            }
+
+        queue: list[dict[str, Any]] = []
+        for idx, qvid in enumerate(q_ids):
+            m = self._meta_for(qvid)
+            queue.append({
+                "index": idx,
+                "videoId": qvid,
+                "title": m["title"],
+                "artist": m["artist"],
+                "duration": m["duration"],
+                "durationSec": m["durationSec"],
+                "thumb": m["thumb"],
+                "selected": bool(cur_vid and qvid == cur_vid),
+            })
+
+        return {
+            "ok": True,
+            "target": "cube",
+            "online": online,
+            "connecting": connecting,
+            "cubeState": str(dial.get("state") or "unknown"),
+            "screenName": self._screen_name or "Fire TV Cube",
+            "adPlaying": ad_playing,
+            "error": err or (str(dial.get("error") or "") if not dial.get("ok") else ""),
+            "song": song,
+            "volume": vol,
+            "likeState": None,
+            "shuffle": False,
+            "queue": queue,
+        }
+
+    def search(self, query: str, limit: int = 12) -> list[dict[str, Any]]:
+        cands = self._search_fn(query, limit)
+        if cands:
+            self.remember_tracks(cands)
+        return cands
+
+    async def _send_cmd_async(self, command: str, params: dict[str, Any] | None = None) -> bool:
+        if self._api is None or not self._api.connected():
+            return False
+        return bool(await self._api._command(command, params))
+
+    def play_video(self, video_id: str, mode: str = "now") -> dict[str, Any]:
+        vid = str(video_id or "").strip()
+        if not vid or not _VIDEO_ID_RE.match(vid):
+            return {"ok": False, "error": "Invalid videoId"}
+        m = str(mode or "now").strip().lower()
+        if m not in ("now", "next", "end"):
+            m = "now"
+        conn = self.ensure_connected(auto_launch=True)
+        if not conn.get("ok"):
+            return conn
+        with self._lock:
+            cur_vid = self._video_id
+            q_ids = list(self._queue_ids)
+        try:
+            if m == "end":
+                if cur_vid:
+                    ok = bool(self._run_coro(self._send_cmd_async("addVideo", {"videoId": vid}), timeout=6.0))
+                else:
+                    ok = bool(self._run_coro(self._send_cmd_async("setPlaylist", {"videoId": vid, "videoIds": vid, "currentIndex": "0"}), timeout=6.0))
+                return {"ok": ok, "videoId": vid, "mode": m, "target": "cube"}
+
+            if m == "next":
+                if cur_vid:
+                    ok = bool(self._run_coro(self._send_cmd_async("insertVideo", {"videoId": vid}), timeout=6.0))
+                else:
+                    ok = bool(self._run_coro(self._send_cmd_async("setPlaylist", {"videoId": vid, "videoIds": vid, "currentIndex": "0"}), timeout=6.0))
+                return {"ok": ok, "videoId": vid, "mode": m, "target": "cube"}
+
+            # mode == "now": keep existing queue intact if multi-track, inserting right after current
+            if len(q_ids) > 1 and cur_vid in q_ids:
+                cur_idx = q_ids.index(cur_vid)
+                new_q = [x for x in q_ids if x != vid]
+                ins_idx = min(len(new_q), cur_idx + (0 if cur_vid == vid else 1))
+                new_q.insert(ins_idx, vid)
+                ok = bool(self._run_coro(
+                    self._send_cmd_async(
+                        "setPlaylist",
+                        {"videoId": vid, "videoIds": ",".join(new_q[:MAX_PLAYLIST_SEND]), "currentIndex": str(ins_idx)},
+                    ),
+                    timeout=6.0,
+                ))
+                return {"ok": ok, "videoId": vid, "mode": m, "index": ins_idx, "target": "cube"}
+
+            ok = bool(self._run_coro(
+                self._send_cmd_async("setPlaylist", {"videoId": vid, "videoIds": vid, "currentIndex": "0"}),
+                timeout=6.0,
+            ))
+            return {"ok": ok, "videoId": vid, "mode": m, "index": 0, "target": "cube"}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc), "target": "cube"}
+
+    def play_playlist(self, video_ids: list[str]) -> dict[str, Any]:
+        clean = [str(v).strip() for v in (video_ids or []) if _VIDEO_ID_RE.match(str(v).strip())][:MAX_PLAYLIST_SEND]
+        if not clean:
+            return {"ok": False, "error": "Playlist has no valid tracks"}
+        conn = self.ensure_connected(auto_launch=True)
+        if not conn.get("ok"):
+            return conn
+        try:
+            ok = bool(self._run_coro(
+                self._send_cmd_async(
+                    "setPlaylist",
+                    {"videoId": clean[0], "videoIds": ",".join(clean), "currentIndex": "0"},
+                ),
+                timeout=8.0,
+            ))
+            return {"ok": ok, "started": clean[0], "total": len(clean), "target": "cube"}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc), "target": "cube"}
+
+    def control(self, action: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        act = str(action or "").strip().lower()
+        body = payload if isinstance(payload, dict) else {}
+        conn = self.ensure_connected(auto_launch=False)
+        if not conn.get("ok"):
+            return conn
+        with self._lock:
+            is_paused = self._play_state != 1
+            cur_vid = self._video_id
+            q_ids = list(self._queue_ids)
+            elapsed = self._current_elapsed_locked()
+        try:
+            if act == "toggle":
+                ok = bool(self._run_coro(self._api.play() if is_paused else self._api.pause(), timeout=6.0))
+            elif act == "play":
+                ok = bool(self._run_coro(self._api.play(), timeout=6.0))
+            elif act == "pause":
+                ok = bool(self._run_coro(self._api.pause(), timeout=6.0))
+            elif act == "next":
+                ok = bool(self._run_coro(self._api.next(), timeout=6.0))
+            elif act == "previous":
+                ok = bool(self._run_coro(self._api.previous(), timeout=6.0))
+            elif act == "skip_ad":
+                ok = bool(self._run_coro(self._api.skip_ad(), timeout=6.0))
+            elif act == "seek":
+                sec = max(0.0, float(body.get("seconds", 0.0)))
+                ok = bool(self._run_coro(self._api.seek_to(sec), timeout=6.0))
+            elif act == "volume":
+                vol = max(0, min(100, int(round(float(body.get("volume", 100))))))
+                ok = bool(self._run_coro(self._api.set_volume(vol), timeout=6.0))
+            elif act == "jump":
+                idx = max(0, int(body.get("index", 0)))
+                if not q_ids or idx >= len(q_ids):
+                    return {"ok": False, "error": "Queue index out of range"}
+                ok = bool(self._run_coro(
+                    self._send_cmd_async(
+                        "setPlaylist",
+                        {"videoId": q_ids[idx], "videoIds": ",".join(q_ids), "currentIndex": str(idx)},
+                    ),
+                    timeout=6.0,
+                ))
+            elif act == "remove":
+                idx = max(0, int(body.get("index", 0)))
+                if not q_ids or idx >= len(q_ids):
+                    return {"ok": False, "error": "Queue index out of range"}
+                ok = bool(self._run_coro(self._send_cmd_async("removeVideo", {"videoId": q_ids[idx]}), timeout=6.0))
+            elif act == "move":
+                idx = max(0, int(body.get("index", 0)))
+                to_idx = max(0, int(body.get("toIndex", idx)))
+                if not q_ids or idx >= len(q_ids) or to_idx >= len(q_ids) or idx == to_idx:
+                    return {"ok": True, "action": act, "target": "cube"}
+                new_q = list(q_ids)
+                item = new_q.pop(idx)
+                new_q.insert(to_idx, item)
+                new_cur = new_q.index(cur_vid) if cur_vid in new_q else 0
+                params = {
+                    "videoId": new_q[new_cur],
+                    "videoIds": ",".join(new_q),
+                    "currentIndex": str(new_cur),
+                }
+                if cur_vid and cur_vid == new_q[new_cur] and elapsed > 0:
+                    params["currentTime"] = str(elapsed)
+                ok = bool(self._run_coro(self._send_cmd_async("setPlaylist", params), timeout=6.0))
+            elif act == "clear":
+                ok = bool(self._run_coro(self._send_cmd_async("clearPlaylist"), timeout=6.0))
+            elif act in ("like", "dislike", "shuffle"):
+                return {"ok": False, "error": f"{act.title()} is not supported on Fire TV YouTube remote control"}
+            else:
+                return {"ok": False, "error": f"Unknown music action: {act}"}
+            return {"ok": ok, "action": act, "target": "cube"}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc), "target": "cube"}
+
+    def shutdown(self) -> None:
+        if self._loop is not None and self._loop.is_running():
+            try:
+                fut = asyncio.run_coroutine_threadsafe(self._close_api_async(), self._loop)
+                fut.result(timeout=3.0)
+            except Exception:
+                pass
+            try:
+                self._loop.call_soon_threadsafe(self._loop.stop)
+            except Exception:
+                pass

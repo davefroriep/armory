@@ -507,12 +507,16 @@ export const WALLBOARD_HTML = `<!doctype html>
   .mu-panel { position:fixed; top:0; right:0; height:100dvh; width:min(860px,94vw); z-index:61; background:#0b1220; border-left:1px solid var(--line); box-shadow:-18px 0 48px rgba(0,0,0,.6); display:flex; flex-direction:column; color:var(--txt); transform:translateX(0); transition:transform .2s ease; }
   .mu-panel[hidden], .mu-backdrop[hidden] { display:none !important; }
   .mu-hdr { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:12px 16px; border-bottom:1px solid var(--line); background:var(--card); flex-shrink:0; flex-wrap:wrap; }
-  .mu-hdr-l { display:flex; align-items:center; gap:10px; min-width:0; }
+  .mu-hdr-l { display:flex; align-items:center; gap:8px; min-width:0; flex-wrap:wrap; }
   .mu-hdr-l b { font-size:16px; letter-spacing:.1em; white-space:nowrap; }
   .mu-hdr-r { display:flex; align-items:center; gap:8px; flex-shrink:0; }
   .mu-st { font-size:12px; font-weight:800; letter-spacing:.06em; padding:4px 10px; border-radius:999px; text-transform:uppercase; border:1px solid var(--line); color:var(--mut); background:var(--card2); white-space:nowrap; }
   .mu-st.on { color:#86efac; border-color:rgba(34,197,94,.45); background:rgba(34,197,94,.12); }
+  .mu-st.idle { color:#fde68a; border-color:rgba(245,158,11,.5); background:rgba(245,158,11,.14); }
   .mu-st.off { color:#fca5a5; border-color:rgba(239,68,68,.5); background:rgba(127,29,29,.28); }
+  .mu-seg { display:inline-flex; border:1px solid var(--line); border-radius:8px; overflow:hidden; background:var(--card2); }
+  .mu-seg button { background:transparent; border:0; color:var(--mut); padding:4px 9px; font-size:12px; font-weight:700; cursor:pointer; white-space:nowrap; }
+  .mu-seg button.act { background:rgba(56,189,248,.22); color:#e0f2fe; }
   .mu-btn { background:var(--card2); color:var(--txt); border:1px solid var(--line); border-radius:10px; padding:7px 12px; font-size:13px; font-weight:700; cursor:pointer; white-space:nowrap; display:inline-flex; align-items:center; justify-content:center; gap:5px; }
   .mu-btn:hover { border-color:var(--blue); background:#192840; }
   .mu-btn:disabled { opacity:.45; cursor:default; }
@@ -606,8 +610,9 @@ export const WALLBOARD_HTML = `<!doctype html>
   <div class="mu-hdr">
     <div class="mu-hdr-l">
       <b>♫ ARMORY MUSIC</b>
+      <span class="mu-seg" id="muTargetSeg" hidden><button type="button" data-mu-tgt="cube" class="act">Cube</button><button type="button" data-mu-tgt="pc">PC</button></span>
       <span class="mu-st off" id="muStatus">Offline</span>
-      <button class="mu-btn sm pri" id="muLaunchBtn" type="button" hidden>Launch YT Music</button>
+      <button class="mu-btn sm pri" id="muLaunchBtn" type="button" hidden>Launch YouTube</button>
     </div>
     <div class="mu-hdr-r">
       <button class="mu-btn sm" id="muTimer" type="button" title="Click to pin open">1:30</button>
@@ -630,10 +635,11 @@ export const WALLBOARD_HTML = `<!doctype html>
       <button class="mu-btn sm" id="muPrev" type="button" title="Previous">⏮</button>
       <button class="mu-btn sm pri" id="muPlay" type="button" title="Play / Pause">▶</button>
       <button class="mu-btn sm" id="muNext" type="button" title="Next">⏭</button>
+      <button class="mu-btn sm pin" id="muSkipAd" type="button" title="Skip Ad" hidden>Skip Ad</button>
       <button class="mu-btn sm" id="muLike" type="button" title="Like">👍</button>
       <button class="mu-btn sm" id="muShuffle" type="button" title="Shuffle">🔀</button>
       <button class="mu-btn sm" id="muSaveCur" type="button" title="Save current song to playlist">+ Save</button>
-      <label class="mu-vol">🔊 <input id="muVol" type="range" min="0" max="100" value="50"><span id="muVolVal">50</span></label>
+      <label class="mu-vol" id="muVolWrap">🔊 <input id="muVol" type="range" min="0" max="100" value="50"><span id="muVolVal">50</span></label>
     </div>
   </div>
   <div class="mu-picker" id="muPicker" hidden></div>
@@ -650,6 +656,7 @@ export const WALLBOARD_HTML = `<!doctype html>
           <input class="mu-in" id="muSearchIn" type="text" placeholder="Song, artist, or Big Bootie Mix...">
           <button class="mu-btn pri" id="muSearchBtn" type="button">Search</button>
         </div>
+        <div class="mu-msg" id="muSearchMsg" hidden></div>
         <div class="mu-list" id="muSearchRes"><div class="mu-empty">Type a song or mix and press Enter</div></div>
       </div>
       <div class="mu-box" style="margin-top:12px">
@@ -1907,6 +1914,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   const muTab = document.getElementById('muTab');
   const muBackdrop = document.getElementById('muBackdrop');
   const muPanel = document.getElementById('muPanel');
+  const muTargetSeg = document.getElementById('muTargetSeg');
   const muStatus = document.getElementById('muStatus');
   const muLaunchBtn = document.getElementById('muLaunchBtn');
   const muTimerEl = document.getElementById('muTimer');
@@ -1922,14 +1930,17 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   const muPlay = document.getElementById('muPlay');
   const muPrev = document.getElementById('muPrev');
   const muNext = document.getElementById('muNext');
+  const muSkipAd = document.getElementById('muSkipAd');
   const muLike = document.getElementById('muLike');
   const muShuffle = document.getElementById('muShuffle');
   const muSaveCur = document.getElementById('muSaveCur');
+  const muVolWrap = document.getElementById('muVolWrap');
   const muVol = document.getElementById('muVol');
   const muVolVal = document.getElementById('muVolVal');
   const muPicker = document.getElementById('muPicker');
   const muSearchIn = document.getElementById('muSearchIn');
   const muSearchBtn = document.getElementById('muSearchBtn');
+  const muSearchMsg = document.getElementById('muSearchMsg');
   const muSearchRes = document.getElementById('muSearchRes');
   const muAiIn = document.getElementById('muAiIn');
   const muAiBtn = document.getElementById('muAiBtn');
@@ -2210,8 +2221,11 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
         const it = muSearchItems[Number(el.getAttribute('data-sr-play'))];
         if (!it) return;
         resetAutoHide();
+        const tgt = (muState && muState.target === 'cube') ? 'Fire TV Cube' : 'YT Music';
+        setMsg(muSearchMsg, 'Starting "' + it.title + '" on ' + tgt + '...');
         const r = await apiReq('POST', '/play', { videoId: it.videoId, mode: 'now' }).catch((e) => ({ ok: false, data: { error: String(e) } }));
-        if (!r.ok) setErr(r.data.error || 'Play failed'); else { setErr(''); setTimeout(fetchState, 600); }
+        if (!r.ok) { setMsg(muSearchMsg, ''); setErr(r.data.error || 'Play failed'); }
+        else { setErr(''); setMsg(muSearchMsg, 'Playing "' + it.title + '" on ' + tgt); setTimeout(fetchState, 700); setTimeout(fetchState, 2200); }
       });
     });
     muSearchRes.querySelectorAll('[data-sr-next]').forEach((el) => {
@@ -2219,8 +2233,11 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
         const it = muSearchItems[Number(el.getAttribute('data-sr-next'))];
         if (!it) return;
         resetAutoHide();
+        const tgt = (muState && muState.target === 'cube') ? 'Fire TV Cube' : 'YT Music';
+        setMsg(muSearchMsg, 'Queueing "' + it.title + '" next...');
         const r = await apiReq('POST', '/play', { videoId: it.videoId, mode: 'next' }).catch((e) => ({ ok: false, data: { error: String(e) } }));
-        if (!r.ok) setErr(r.data.error || 'Queue failed'); else { setErr(''); setTimeout(fetchState, 400); }
+        if (!r.ok) { setMsg(muSearchMsg, ''); setErr(r.data.error || 'Queue failed'); }
+        else { setErr(''); setMsg(muSearchMsg, 'Queued "' + it.title + '" next on ' + tgt); setTimeout(fetchState, 500); setTimeout(fetchState, 1800); }
       });
     });
     muSearchRes.querySelectorAll('[data-sr-save]').forEach((el) => {
@@ -2234,16 +2251,38 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
 
   const renderState = (st) => {
     muState = st;
+    const target = (st && st.target) || 'pc';
+    const isCube = target === 'cube';
+    const avail = Array.isArray(st && st.availableTargets) ? st.availableTargets : ['pc'];
     const online = !!(st && st.online);
-    if (muStatus) {
-      muStatus.textContent = online ? 'Live' : 'Offline';
-      muStatus.className = 'mu-st ' + (online ? 'on' : 'off');
+    const connecting = !!(st && st.connecting);
+    const cubeState = String((st && st.cubeState) || '');
+
+    if (muTargetSeg) {
+      muTargetSeg.hidden = avail.length <= 1;
+      muTargetSeg.querySelectorAll('[data-mu-tgt]').forEach((b) => {
+        b.classList.toggle('act', b.getAttribute('data-mu-tgt') === target);
+      });
     }
-    if (muLaunchBtn) muLaunchBtn.hidden = online;
+    if (muStatus) {
+      if (isCube) {
+        if (online) { muStatus.textContent = 'Cube Live'; muStatus.className = 'mu-st on'; }
+        else if (connecting) { muStatus.textContent = 'Connecting'; muStatus.className = 'mu-st idle'; }
+        else if (cubeState === 'stopped') { muStatus.textContent = 'Cube Idle'; muStatus.className = 'mu-st idle'; }
+        else { muStatus.textContent = 'Cube Off'; muStatus.className = 'mu-st off'; }
+      } else {
+        muStatus.textContent = online ? 'PC Live' : 'Offline';
+        muStatus.className = 'mu-st ' + (online ? 'on' : 'off');
+      }
+    }
+    if (muLaunchBtn) {
+      muLaunchBtn.textContent = isCube ? 'Launch YouTube' : 'Launch YT Music';
+      muLaunchBtn.hidden = online || connecting;
+    }
     const song = st && st.song;
     if (song && song.title) {
       if (muTitle) muTitle.textContent = song.title;
-      if (muArtist) muArtist.textContent = song.artist || 'YouTube Music';
+      if (muArtist) muArtist.textContent = song.artist || (isCube ? 'Fire TV YouTube' : 'YouTube Music');
       if (muArt) muArt.innerHTML = song.imageSrc ? ('<img src="' + esc(song.imageSrc) + '" alt="">') : '♫';
       const dur = Math.max(0, Number(song.songDuration || 0));
       const elp = Math.max(0, Number(song.elapsedSeconds || 0));
@@ -2252,17 +2291,33 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       if (muSeekFill) muSeekFill.style.width = (dur > 0 ? Math.min(100, (elp / dur) * 100) : 0).toFixed(1) + '%';
       if (muPlay) muPlay.textContent = song.isPaused ? '▶' : '⏸';
     } else {
-      if (muTitle) muTitle.textContent = online ? 'Nothing playing' : 'YouTube Music is closed';
-      if (muArtist) muArtist.textContent = online ? 'Search a track or pick a playlist' : 'Click Launch YT Music above to start it';
+      if (muTitle) {
+        muTitle.textContent = online
+          ? (isCube ? 'Fire TV Cube ready' : 'Nothing playing')
+          : (connecting ? 'Connecting to Fire TV Cube...' : (isCube ? 'YouTube is idle on Cube' : 'YouTube Music is closed'));
+      }
+      if (muArtist) {
+        muArtist.textContent = online
+          ? 'Search a track or pick a playlist'
+          : (isCube ? 'Search any track below to auto-launch, or click Launch YouTube' : 'Click Launch YT Music above to start it');
+      }
       if (muArt) muArt.innerHTML = '♫';
       if (muElapsed) muElapsed.textContent = '0:00';
       if (muDur) muDur.textContent = '0:00';
       if (muSeekFill) muSeekFill.style.width = '0%';
       if (muPlay) muPlay.textContent = '▶';
     }
-    if (muLike) muLike.classList.toggle('grn', !!(st && st.likeState === 'LIKE'));
-    if (muShuffle) muShuffle.classList.toggle('pri', !!(st && st.shuffle));
-    if (!muVolDrag && st && typeof st.volume === 'number' && muVol && muVolVal) {
+    if (muSkipAd) muSkipAd.hidden = !(isCube && st && st.adPlaying);
+    if (muLike) {
+      muLike.hidden = isCube;
+      muLike.classList.toggle('grn', !!(st && st.likeState === 'LIKE'));
+    }
+    if (muShuffle) {
+      muShuffle.hidden = isCube;
+      muShuffle.classList.toggle('pri', !!(st && st.shuffle));
+    }
+    if (muVolWrap) muVolWrap.hidden = isCube;
+    if (!isCube && !muVolDrag && st && typeof st.volume === 'number' && muVol && muVolVal) {
       muVol.value = String(st.volume);
       muVolVal.textContent = String(st.volume);
     }
@@ -2440,9 +2495,37 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   document.querySelectorAll('.mu-tab-btn').forEach((b) => {
     b.addEventListener('click', () => switchTab(b.getAttribute('data-mu-tab')));
   });
+  if (muTargetSeg) {
+    muTargetSeg.querySelectorAll('[data-mu-tgt]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        const tgt = b.getAttribute('data-mu-tgt');
+        resetAutoHide();
+        muTargetSeg.querySelectorAll('[data-mu-tgt]').forEach((btn) => {
+          btn.classList.toggle('act', btn.getAttribute('data-mu-tgt') === tgt);
+        });
+        if (muStatus) { muStatus.textContent = 'Switching'; muStatus.className = 'mu-st idle'; }
+        const r = await apiReq('POST', '/target', { target: tgt }).catch((e) => ({ ok: false, data: { error: String(e) } }));
+        if (!r.ok) {
+          setErr(r.data.error || 'Could not switch target');
+          fetchState();
+        } else {
+          setErr('');
+          setMsg(muSearchMsg, '');
+          const isCube = tgt === 'cube';
+          if (muLike) muLike.hidden = isCube;
+          if (muShuffle) muShuffle.hidden = isCube;
+          if (muVolWrap) muVolWrap.hidden = isCube;
+          if (muSkipAd) muSkipAd.hidden = true;
+          if (muLaunchBtn) muLaunchBtn.textContent = isCube ? 'Launch YouTube' : 'Launch YT Music';
+          fetchState();
+        }
+      });
+    });
+  }
   muPrev.addEventListener('click', () => sendCtrl('previous'));
   muPlay.addEventListener('click', () => sendCtrl('toggle'));
   muNext.addEventListener('click', () => sendCtrl('next'));
+  if (muSkipAd) muSkipAd.addEventListener('click', () => sendCtrl('skip_ad'));
   muLike.addEventListener('click', () => sendCtrl('like'));
   muShuffle.addEventListener('click', () => sendCtrl('shuffle'));
   muSaveCur.addEventListener('click', () => {
@@ -2470,9 +2553,16 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
 
   muLaunchBtn.addEventListener('click', async () => {
     resetAutoHide();
-    const r = await apiReq('POST', '/launch').catch((e) => ({ ok: false, data: { error: String(e) } }));
-    if (r.ok) { setErr(''); setTimeout(fetchState, 2500); }
-    else setErr(r.data.error || 'Launch failed');
+    const isCube = !!(muState && muState.target === 'cube');
+    muLaunchBtn.disabled = true;
+    setMsg(muSearchMsg, isCube ? 'Launching YouTube on Fire TV Cube...' : 'Launching YouTube Music...');
+    try {
+      const r = await apiReq('POST', '/launch').catch((e) => ({ ok: false, data: { error: String(e) } }));
+      if (r.ok) { setErr(''); setMsg(muSearchMsg, ''); setTimeout(fetchState, 1200); setTimeout(fetchState, 3000); }
+      else { setMsg(muSearchMsg, ''); setErr(r.data.error || 'Launch failed'); }
+    } finally {
+      muLaunchBtn.disabled = false;
+    }
   });
   muSearchBtn.addEventListener('click', doSearch);
   muSearchIn.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') doSearch(); });

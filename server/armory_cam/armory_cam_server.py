@@ -4183,7 +4183,11 @@ class ArmoryCamService:
             adb_controller=self.adb,
             allow_network=self._allow_hub_net,
         )
-        self.yt_music = YtMusicManager(root_dir=self.root)
+        self.yt_music = YtMusicManager(
+            root_dir=self.root,
+            cube_host_fn=lambda: self.house_audio.get_config().cube_host,
+            allow_network=self._allow_hub_net,
+        )
         self.displays_cfg = GymDisplaysConfig()
         self.displays = GymDisplayController(
             config=self.displays_cfg,
@@ -21031,6 +21035,13 @@ def create_app(service: ArmoryCamService) -> Flask:
     @app.post("/api/music/launch")
     def api_music_launch() -> tuple[Response, int]:
         return _music_json(service.yt_music.launch_app())
+
+    @app.post("/api/music/target")
+    def api_music_target() -> tuple[Response, int]:
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return _music_json({"ok": False, "error": "Invalid payload"}, 400)
+        return _music_json(service.yt_music.set_target(str(body.get("target") or "")))
 
     @app.get("/api/audio/vol")
     def api_audio_vol_get() -> tuple[Response, int]:
