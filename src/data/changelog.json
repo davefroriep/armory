@@ -1,5 +1,15 @@
 [
   {
+    "tag": "v0.265",
+    "date": "2026-12-28",
+    "title": "Full Zero-APK OTA Programming (Custom Workouts, Plans & Freestyle Prefs)",
+    "changes": [
+      "Added customPrograms support to remote coach-patch.json so brand-new AirBike, Spin, or Treadmill workouts can be pushed over the air without rebuilding the APK.",
+      "Added customPlans and queuePatch support to coach-patch.json so entire new mesocycles (like Phase 2 Tough Ruck Boston or Phase 3 Triathlon) and schedule shifts can roll out over the air without an APK rebuild.",
+      "Expanded remote coach-patch settings to include Freestyle Treadmill defaults and cardio program show/hide/order lists."
+    ]
+  },
+  {
     "tag": "v0.264",
     "date": "2026-12-28",
     "title": "3.1 mph Galloway Recovery Walks & Remote Phase-Override Sync",

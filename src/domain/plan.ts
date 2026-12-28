@@ -632,8 +632,52 @@ const PLANS: Record<string, RollingPlan> = {
   [PHASE1_DISNEY_10K_PLAN.id]: PHASE1_DISNEY_10K_PLAN,
 };
 
-/** Resolves a training block by `planId` (defaults to `PHASE1_PLAN`). */
+let CUSTOM_PLANS: Record<string, RollingPlan> = {};
+
+export function sanitizeCustomPlans(raw: unknown): RollingPlan[] {
+  if (!Array.isArray(raw)) return [];
+  const byId = new Map<string, RollingPlan>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const p = item as Partial<RollingPlan>;
+    const id = typeof p.id === 'string' ? p.id.trim() : '';
+    const title = typeof p.title === 'string' ? p.title.trim() : '';
+    if (!id || !title || !Array.isArray(p.steps) || p.steps.length === 0) continue;
+    const steps: PlanStep[] = [];
+    for (let i = 0; i < p.steps.length; i++) {
+      const st = p.steps[i] as Partial<PlanStep> | null | undefined;
+      if (!st || typeof st !== 'object' || !Array.isArray(st.slots) || st.slots.length === 0) continue;
+      const slots: PlanSlot[] = st.slots
+        .filter((sl): sl is PlanSlot => !!sl && typeof sl === 'object' && typeof sl.name === 'string' && sl.name.trim().length > 0)
+        .map((sl) => ({ ...sl, name: sl.name.trim() }));
+      if (slots.length === 0) continue;
+      steps.push({
+        index: typeof st.index === 'number' && Number.isInteger(st.index) && st.index >= 0 ? st.index : steps.length,
+        week: typeof st.week === 'number' && Number.isFinite(st.week) ? Math.max(1, Math.round(st.week)) : 1,
+        day: typeof st.day === 'number' && Number.isFinite(st.day) ? Math.max(1, Math.round(st.day)) : 1,
+        title: typeof st.title === 'string' && st.title.trim() ? st.title.trim() : `Step ${steps.length + 1}`,
+        slots,
+      });
+    }
+    if (steps.length > 0) byId.set(id, { id, title, steps });
+  }
+  return Array.from(byId.values());
+}
+
+export function registerCustomPlans(plans: RollingPlan[] | null | undefined): void {
+  const clean = sanitizeCustomPlans(plans);
+  const next: Record<string, RollingPlan> = {};
+  for (const p of clean) next[p.id] = p;
+  CUSTOM_PLANS = next;
+}
+
+export function getCustomPlans(): readonly RollingPlan[] {
+  return Object.values(CUSTOM_PLANS);
+}
+
+/** Resolves a training block by `planId` (checks OTA custom plans first, then built-ins, defaulting to `PHASE1_PLAN`). */
 export function planById(planId?: string | null): RollingPlan {
+  if (planId && CUSTOM_PLANS[planId]) return CUSTOM_PLANS[planId];
   return (planId && PLANS[planId]) || PHASE1_PLAN;
 }
 

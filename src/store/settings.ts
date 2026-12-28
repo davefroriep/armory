@@ -7,10 +7,11 @@ import type { RunSourceMode } from '../types';
 import type { RecoveryMode } from '../domain/gate';
 import {
   PHASE_KINDS, clampEdgeDuration, clampTreadIncline, isEdgeDurationPhase, isPrimaryPhase,
-  type PhaseSetpointOverride, type ProgramPhaseOverrides,
+  registerCustomPrograms, sanitizeCustomPrograms,
+  type PhaseSetpointOverride, type Program, type ProgramPhaseOverrides,
 } from '../domain/programs';
 import {
-  applyPlanOverrides, defaultQueueState, planById,
+  applyPlanOverrides, defaultQueueState, planById, registerCustomPlans, sanitizeCustomPlans,
   type PlanStepOverride, type QueueState, type RollingPlan,
 } from '../domain/plan';
 import type { CustomVoiceAliases, VoiceAliasSlot } from '../lifts/voiceParser';
@@ -112,6 +113,10 @@ export interface Settings {
   coachSyncLastMs: number | null;
   /** Declarative per-step overrides applied on top of the active RollingPlan without rebuilding the APK. */
   planStepOverrides: Record<number, PlanStepOverride>;
+  /** Custom cardio programs pushed via remote coach-patch.json (merged into programById / equipment pickers). */
+  customPrograms: Program[];
+  /** Custom rolling training plans (e.g. Phase 2 Tough Ruck, Phase 3 Tri) pushed via remote coach-patch.json. */
+  customPlans: RollingPlan[];
   /** Automatically check for and download newer Armory Fit APKs from GitHub Releases on startup. */
   autoUpdateApk: boolean;
   /** Run telemetry source: Smart Treadmill (FTMS/T101), Manual Treadmill (prescribed pace), or Outdoor GPS. */
@@ -186,6 +191,8 @@ export const DEFAULTS: Settings = {
   appliedCoachPatches: [],
   coachSyncLastMs: null,
   planStepOverrides: {},
+  customPrograms: [],
+  customPlans: [],
   autoUpdateApk: true,
   runSource: 'smart',
   autoTreadEnabled: true,
@@ -355,12 +362,16 @@ function load(): Settings {
       appliedCoachPatches: sanitizeAppliedPatches(parsed.appliedCoachPatches),
       coachSyncLastMs: typeof parsed.coachSyncLastMs === 'number' && Number.isFinite(parsed.coachSyncLastMs) ? parsed.coachSyncLastMs : null,
       planStepOverrides: sanitizePlanStepOverrides(parsed.planStepOverrides),
+      customPrograms: sanitizeCustomPrograms(parsed.customPrograms),
+      customPlans: sanitizeCustomPlans(parsed.customPlans),
       autoUpdateApk: typeof parsed.autoUpdateApk === 'boolean' ? parsed.autoUpdateApk : DEFAULTS.autoUpdateApk,
       runSource: parsed.runSource === 'manual' || parsed.runSource === 'gps' ? parsed.runSource : 'smart',
       autoTreadEnabled: typeof parsed.autoTreadEnabled === 'boolean' ? parsed.autoTreadEnabled : DEFAULTS.autoTreadEnabled,
       treadUpperUrl: typeof parsed.treadUpperUrl === 'string' && parsed.treadUpperUrl.trim() ? parsed.treadUpperUrl.trim().replace(/\/+$/, '') : DEFAULTS.treadUpperUrl,
       freestyleTread: sanitizeFreestyleTreadPrefs(parsed.freestyleTread),
     };
+    registerCustomPrograms(base.customPrograms);
+    registerCustomPlans(base.customPlans);
     if (typeof localStorage === 'undefined') return base;
     const afterVoice = migrateRoomVoiceDefault(base, localStorage).settings;
     const afterRecovery = migrateTimedRecoveryDefault(afterVoice, localStorage).settings;
@@ -383,6 +394,8 @@ export function activePlan(planId?: string | null): RollingPlan {
 
 export function updateSettings(patch: Partial<Settings>): Settings {
   current = { ...current, ...patch };
+  if (patch.customPrograms !== undefined) registerCustomPrograms(current.customPrograms);
+  if (patch.customPlans !== undefined) registerCustomPlans(current.customPlans);
   if (typeof localStorage !== 'undefined') localStorage.setItem(KEY, JSON.stringify(current));
   settingsChanged.emit(current);
   return current;

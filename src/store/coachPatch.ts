@@ -1,10 +1,20 @@
-import type { ExtraWorkout, PlanStepOverride } from '../domain/plan';
+import {
+  registerCustomPlans,
+  sanitizeCustomPlans,
+  type ExtraWorkout,
+  type PlanStepOverride,
+  type RollingPlan,
+} from '../domain/plan';
 import {
   clampProgramTarget,
   programById,
   pruneProgramPhaseOverrides,
+  registerCustomPrograms,
+  sanitizeCustomPrograms,
+  type Program,
   type ProgramPhaseOverrides,
 } from '../domain/programs';
+import { sanitizeFreestyleTreadPrefs } from '../domain/treadmillCockpit';
 import { normalizeCamList } from '../lifts/logic';
 import { lifts } from '../lifts/store';
 import type { ExRow, LiftSession, LiftSet, Routine, SetKind, VideoMeta } from '../lifts/types';
@@ -178,8 +188,35 @@ export function applyLiftSessionPatch(session: LiftSession, patch: CoachPatchLif
 
 export type CoachPatchableSettings = Partial<Pick<
   Settings,
-  'ftp' | 'hrMax' | 'recoveryMode' | 'recoveryHrPct' | 'restDay' | 'wallboardRelayEnabled' | 'gymCamEnabled' | 'voiceRoomEnabled'
+  | 'ftp'
+  | 'hrMax'
+  | 'recoveryMode'
+  | 'recoveryHrPct'
+  | 'restDay'
+  | 'wallboardRelayEnabled'
+  | 'gymCamEnabled'
+  | 'voiceRoomEnabled'
+  | 'freestyleTread'
+  | 'programOrder'
+  | 'programHidden'
+  | 'spinProgramOrder'
+  | 'spinProgramHidden'
+  | 'treadmillProgramOrder'
+  | 'treadmillProgramHidden'
 >>;
+
+export interface CoachQueuePatch {
+  /** Switch active training block (built-in or pushed via `customPlans`). */
+  planId?: string;
+  /** Jump to a specific 0-based step index inside the active plan. */
+  stepIndex?: number;
+  /** Stage the active step on a specific date (`YYYY-MM-DD`) or `null` for today. */
+  stagedDate?: string | null;
+  /** Reset `completedSlots` / `slotDates` when switching plans or jumping steps. */
+  resetStepProgress?: boolean;
+  /** Clear existing `planStepOverrides` (recommended when switching to a brand-new mesocycle). */
+  clearPlanStepOverrides?: boolean;
+}
 
 export interface CoachAttachVideo {
   id: string;
@@ -213,6 +250,12 @@ export interface CoachPatch {
   expiresAfter?: string;
   /** Optional RollingPlan id; when set, `planStepOverrides` only apply if `queue.planId` matches. */
   planId?: string;
+  /** Upsert custom cardio programs (AirBike, Spin, Treadmill) without an APK rebuild. */
+  customPrograms?: Program[];
+  /** Upsert custom rolling training plans (e.g. Phase 2 / Phase 3 mesocycles) without an APK rebuild. */
+  customPlans?: RollingPlan[];
+  /** Switch active plan or reposition the rolling queue without an APK rebuild. */
+  queuePatch?: CoachQueuePatch;
   /** Direct per-program work targets (whole RPM for AirBike, watts for Spin ERG, mph for Treadmill). */
   programTargets?: Record<string, number>;
   /** Per-program non-primary phase overrides (walk/rest speed, incline, warmup/cooldown duration). */
@@ -424,6 +467,24 @@ function pickAllowedSettings(raw?: CoachPatchableSettings): Partial<Settings> {
   if (typeof raw.wallboardRelayEnabled === 'boolean') out.wallboardRelayEnabled = raw.wallboardRelayEnabled;
   if (typeof raw.gymCamEnabled === 'boolean') out.gymCamEnabled = raw.gymCamEnabled;
   if (typeof raw.voiceRoomEnabled === 'boolean') out.voiceRoomEnabled = raw.voiceRoomEnabled;
+  if (raw.freestyleTread && typeof raw.freestyleTread === 'object') {
+    out.freestyleTread = sanitizeFreestyleTreadPrefs(raw.freestyleTread);
+  }
+  const cleanIdList = (v: unknown): string[] | undefined =>
+    Array.isArray(v) ? Array.from(new Set(v.map((x) => (typeof x === 'string' ? x.trim() : '')).filter(Boolean))) : undefined;
+  const cleanHidden = (v: unknown): string[] | null | undefined => (v === null ? null : cleanIdList(v));
+  const po = cleanIdList(raw.programOrder);
+  if (po) out.programOrder = po;
+  const ph = cleanHidden(raw.programHidden);
+  if (ph !== undefined) out.programHidden = ph;
+  const spo = cleanIdList(raw.spinProgramOrder);
+  if (spo) out.spinProgramOrder = spo;
+  const sph = cleanHidden(raw.spinProgramHidden);
+  if (sph !== undefined) out.spinProgramHidden = sph;
+  const tpo = cleanIdList(raw.treadmillProgramOrder);
+  if (tpo) out.treadmillProgramOrder = tpo;
+  const tph = cleanHidden(raw.treadmillProgramHidden);
+  if (tph !== undefined) out.treadmillProgramHidden = tph;
   return out;
 }
 
@@ -449,7 +510,9 @@ export async function applyCoachPatches(
   const seen = new Set(cur0.appliedCoachPatches ?? []);
   const nextTargets = { ...(cur0.programTargets ?? {}) };
   const nextPhaseOverrides: Record<string, ProgramPhaseOverrides> = { ...(cur0.programPhaseOverrides ?? {}) };
-  const nextOverrides: Record<number, PlanStepOverride> = { ...(cur0.planStepOverrides ?? {}) };
+  let nextOverrides: Record<number, PlanStepOverride> = { ...(cur0.planStepOverrides ?? {}) };
+  let nextCustomPrograms: Program[] = [...(cur0.customPrograms ?? [])];
+  let nextCustomPlans: RollingPlan[] = [...(cur0.customPlans ?? [])];
   let nextQueue = { ...cur0.queue, extras: [...(cur0.queue.extras ?? [])] };
   let settingsDelta: Partial<Settings> = {};
   let mutatedSettings = false;
@@ -486,6 +549,54 @@ export async function applyCoachPatches(
       if (failed) {
         deferredFailed++;
         continue;
+      }
+    }
+
+    if (Array.isArray(p.customPrograms) && p.customPrograms.length > 0) {
+      const incoming = sanitizeCustomPrograms(p.customPrograms);
+      if (incoming.length > 0) {
+        const byId = new Map(nextCustomPrograms.map((cp) => [cp.id, cp]));
+        for (const cp of incoming) byId.set(cp.id, cp);
+        nextCustomPrograms = Array.from(byId.values());
+        registerCustomPrograms(nextCustomPrograms);
+        mutatedSettings = true;
+      }
+    }
+
+    if (Array.isArray(p.customPlans) && p.customPlans.length > 0) {
+      const incoming = sanitizeCustomPlans(p.customPlans);
+      if (incoming.length > 0) {
+        const byId = new Map(nextCustomPlans.map((pl) => [pl.id, pl]));
+        for (const pl of incoming) byId.set(pl.id, pl);
+        nextCustomPlans = Array.from(byId.values());
+        registerCustomPlans(nextCustomPlans);
+        mutatedSettings = true;
+      }
+    }
+
+    if (p.queuePatch && typeof p.queuePatch === 'object') {
+      const qp = p.queuePatch;
+      if (typeof qp.planId === 'string' && qp.planId.trim()) {
+        nextQueue.planId = qp.planId.trim();
+        mutatedSettings = true;
+      }
+      if (typeof qp.stepIndex === 'number' && Number.isInteger(qp.stepIndex) && qp.stepIndex >= 0) {
+        nextQueue.stepIndex = qp.stepIndex;
+        mutatedSettings = true;
+      }
+      if (qp.stagedDate === null || (typeof qp.stagedDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(qp.stagedDate))) {
+        nextQueue.stagedDate = qp.stagedDate;
+        mutatedSettings = true;
+      }
+      if (qp.resetStepProgress) {
+        nextQueue.completedSlots = [];
+        nextQueue.completedSlotDates = {};
+        nextQueue.slotDates = {};
+        mutatedSettings = true;
+      }
+      if (qp.clearPlanStepOverrides) {
+        nextOverrides = {};
+        mutatedSettings = true;
       }
     }
 
@@ -604,7 +715,16 @@ export async function applyCoachPatches(
     };
     deps.updateSettings({
       ...settingsDelta,
-      ...(mutatedSettings ? { programTargets: nextTargets, programPhaseOverrides: nextPhaseOverrides, planStepOverrides: nextOverrides, queue: mergedQueue } : {}),
+      ...(mutatedSettings
+        ? {
+            programTargets: nextTargets,
+            programPhaseOverrides: nextPhaseOverrides,
+            planStepOverrides: nextOverrides,
+            customPrograms: nextCustomPrograms,
+            customPlans: nextCustomPlans,
+            queue: mergedQueue,
+          }
+        : {}),
       appliedCoachPatches: Array.from(seen),
       coachSyncLastMs: now,
     });

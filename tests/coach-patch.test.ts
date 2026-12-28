@@ -1,7 +1,18 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { PHASE1_DISNEY_10K_PLAN, PHASE1_PLAN, applyPlanOverrides } from '../src/domain/plan';
+import {
+  PHASE1_DISNEY_10K_PLAN,
+  PHASE1_PLAN,
+  applyPlanOverrides,
+  planById,
+  registerCustomPlans,
+} from '../src/domain/plan';
+import {
+  programById,
+  programsForEquipment,
+  registerCustomPrograms,
+} from '../src/domain/programs';
 import {
   applyCoachPatches,
   applyLiftSessionPatch,
@@ -452,6 +463,104 @@ describe('Remote Coach Patch Sync (zero-APK config & programming)', () => {
     expect(h.getState().programPhaseOverrides['tread-galloway-3-1-48']).toEqual({
       warmup: { seconds: 120 },
     });
+  });
+
+  it('registers customPrograms, customPlans, queuePatch, and freestyle/program-list settings OTA without APK rebuild', async () => {
+    try {
+      const h = makeHarness({
+        planStepOverrides: { 30: { slots: [{ equipment: 'treadmill', intervalsType: 'VirtualRun', name: 'Old', description: 'Old', seconds: 600 }] } },
+      });
+      const res = await applyCoachPatches({
+        schema: 1,
+        patches: [
+          {
+            id: '2027-01-09-phase2-tough-ruck-v1',
+            label: 'Rolled out Phase 2 Tough Ruck Boston plan + 45m Ruck Climb',
+            customPrograms: [
+              {
+                id: 'tread-ruck-climb-45',
+                name: 'Indoor Ruck Climb (45m)',
+                intervalsName: 'Treadmill Indoor Ruck Climb (45m)',
+                group: 'z2',
+                zone: 'Z2',
+                equipment: 'treadmill',
+                blurb: 'Tough Ruck build · 39m @ 3.1 mph · 8.0% grade + 3m WU/CD.',
+                segments: [
+                  { kind: 'warmup', label: 'WARM-UP', seconds: 180, rpm: null, mph: 2.8, incline: 2.0 },
+                  { kind: 'steady', label: 'RUCK CLIMB', seconds: 2340, rpm: null, mph: 3.1, incline: 8.0 },
+                  { kind: 'cooldown', label: 'COOL-DOWN', seconds: 180, rpm: null, mph: 2.5, incline: 0 },
+                ],
+              },
+            ],
+            programTargets: { 'tread-ruck-climb-45': 3.2 },
+            customPlans: [
+              {
+                id: 'phase2-tough-ruck',
+                title: 'Phase 2 · Tough Ruck Boston',
+                steps: [
+                  {
+                    index: 0,
+                    week: 1,
+                    day: 1,
+                    title: 'Wk 1 · Day 1 — Indoor Ruck Climb (45m)',
+                    slots: [
+                      {
+                        equipment: 'treadmill',
+                        programId: 'tread-ruck-climb-45',
+                        intervalsType: 'Walk',
+                        name: 'Indoor Ruck Climb (45m)',
+                        description: '35 lb pack · 3.2 mph @ 8.0% incline.',
+                        seconds: 2700,
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+            queuePatch: {
+              planId: 'phase2-tough-ruck',
+              stepIndex: 0,
+              stagedDate: '2027-01-11',
+              resetStepProgress: true,
+              clearPlanStepOverrides: true,
+            },
+            settings: {
+              freestyleTread: { runMph: 5.4, runIncline: 1.0, restMph: 3.0, restIncline: 1.0, restTimerSec: 60, restOpenEnded: false },
+              treadmillProgramHidden: ['tread-galloway-1-1-20'],
+              treadmillProgramOrder: ['tread-ruck-climb-45', 'tread-galloway-3-1-48'],
+            },
+          },
+        ],
+      }, h.deps);
+
+      expect(res.applied).toHaveLength(1);
+      const st = h.getState();
+      // Custom program registered & placed before tread-free
+      expect(programById('tread-ruck-climb-45')?.name).toBe('Indoor Ruck Climb (45m)');
+      const treadList = programsForEquipment('treadmill');
+      const customIdx = treadList.findIndex((p) => p.id === 'tread-ruck-climb-45');
+      const freeIdx = treadList.findIndex((p) => p.id === 'tread-free');
+      expect(customIdx).toBeGreaterThanOrEqual(0);
+      expect(customIdx).toBeLessThan(freeIdx);
+      expect(st.programTargets['tread-ruck-climb-45']).toBe(3.2);
+
+      // Custom plan registered & queue switched cleanly
+      expect(planById('phase2-tough-ruck').title).toBe('Phase 2 · Tough Ruck Boston');
+      expect(st.queue.planId).toBe('phase2-tough-ruck');
+      expect(st.queue.stepIndex).toBe(0);
+      expect(st.queue.stagedDate).toBe('2027-01-11');
+      expect(st.queue.completedSlots).toEqual([]);
+      expect(st.planStepOverrides).toEqual({});
+
+      // Freestyle & list visibility settings applied
+      expect(st.freestyleTread.restMph).toBe(3.0);
+      expect(st.freestyleTread.runMph).toBe(5.4);
+      expect(st.treadmillProgramHidden).toEqual(['tread-galloway-1-1-20']);
+      expect(st.treadmillProgramOrder).toEqual(['tread-ruck-climb-45', 'tread-galloway-3-1-48']);
+    } finally {
+      registerCustomPrograms([]);
+      registerCustomPlans([]);
+    }
   });
 
   it('mergeIntervalsStreamsIntoSamples & recomputeCardioMetaFromSamples preserve local tr/inc/GPS while replacing HR/watts/speed', () => {

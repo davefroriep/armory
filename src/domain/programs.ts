@@ -450,8 +450,85 @@ export const TREADMILL_PROGRAMS: Program[] = [
   },
 ];
 
-export const programsForEquipment = (eq: 'airbike' | 'spin' | 'treadmill'): Program[] =>
-  eq === 'spin' ? SPIN_PROGRAMS : eq === 'treadmill' ? TREADMILL_PROGRAMS : PROGRAMS;
+let CUSTOM_PROGRAMS: Program[] = [];
+
+export function sanitizeCustomPrograms(raw: unknown): Program[] {
+  if (!Array.isArray(raw)) return [];
+  const byId = new Map<string, Program>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const p = item as Partial<Program>;
+    const id = typeof p.id === 'string' ? p.id.trim() : '';
+    const name = typeof p.name === 'string' ? p.name.trim() : '';
+    if (!id || !name || !Array.isArray(p.segments)) continue;
+    const eq: 'airbike' | 'spin' | 'treadmill' =
+      p.equipment === 'spin' || p.equipment === 'treadmill' ? p.equipment : 'airbike';
+    const group: Program['group'] =
+      p.group === 'z5' || p.group === 'hiit' || p.group === 'free' ? p.group : 'z2';
+    const zone: Program['zone'] = p.zone === 'Z2' || p.zone === 'Z5' ? p.zone : null;
+    const segments: Segment[] = [];
+    for (const seg of p.segments) {
+      if (!seg || typeof seg !== 'object') continue;
+      const g = seg as Partial<Segment>;
+      const secs = typeof g.seconds === 'number' && Number.isFinite(g.seconds) ? Math.max(5, Math.round(g.seconds)) : 0;
+      if (!secs) continue;
+      const kind: PhaseKind = PHASE_KINDS.includes(g.kind as PhaseKind) ? (g.kind as PhaseKind) : 'work';
+      const cleaned: Segment = {
+        kind,
+        label: typeof g.label === 'string' && g.label.trim() ? g.label.trim() : kind.toUpperCase(),
+        seconds: secs,
+        rpm: typeof g.rpm === 'number' && Number.isFinite(g.rpm) ? g.rpm : null,
+      };
+      if (typeof g.tag === 'string' && g.tag.trim()) cleaned.tag = g.tag.trim();
+      if (typeof g.watts === 'number' && Number.isFinite(g.watts)) cleaned.watts = g.watts;
+      if (typeof g.mph === 'number' && Number.isFinite(g.mph)) cleaned.mph = Math.round(g.mph * 10) / 10;
+      if (typeof g.incline === 'number' && Number.isFinite(g.incline)) cleaned.incline = clampTreadIncline(g.incline);
+      if (g.allOut) cleaned.allOut = true;
+      if (g.gate && typeof g.gate === 'object' && typeof g.gate.minSec === 'number' && typeof g.gate.maxSec === 'number') {
+        cleaned.gate = { minSec: Math.max(5, Math.round(g.gate.minSec)), maxSec: Math.max(5, Math.round(g.gate.maxSec)) };
+      }
+      segments.push(cleaned);
+    }
+    if (segments.length === 0 && group !== 'free') continue;
+    byId.set(id, {
+      id,
+      name,
+      intervalsName: typeof p.intervalsName === 'string' && p.intervalsName.trim() ? p.intervalsName.trim() : name,
+      group,
+      zone,
+      equipment: eq,
+      blurb: typeof p.blurb === 'string' ? p.blurb.trim() : '',
+      ...(p.hidden ? { hidden: true } : {}),
+      segments,
+    });
+  }
+  return Array.from(byId.values());
+}
+
+export function registerCustomPrograms(list: Program[] | null | undefined): void {
+  CUSTOM_PROGRAMS = sanitizeCustomPrograms(list);
+}
+
+export function getCustomPrograms(): readonly Program[] {
+  return CUSTOM_PROGRAMS;
+}
+
+export const programsForEquipment = (eq: 'airbike' | 'spin' | 'treadmill'): Program[] => {
+  const base = eq === 'spin' ? SPIN_PROGRAMS : eq === 'treadmill' ? TREADMILL_PROGRAMS : PROGRAMS;
+  const extras = CUSTOM_PROGRAMS.filter((p) => (p.equipment ?? 'airbike') === eq);
+  if (extras.length === 0) return base;
+  const overrideMap = new Map(extras.map((p) => [p.id, p]));
+  const merged = base.map((p) => overrideMap.get(p.id) ?? p);
+  const existingIds = new Set(base.map((p) => p.id));
+  const appended = extras.filter((p) => !existingIds.has(p.id));
+  if (appended.length === 0) return merged;
+  const freeIdx = merged.findIndex((p) => p.group === 'free');
+  if (freeIdx >= 0) {
+    merged.splice(freeIdx, 0, ...appended);
+    return merged;
+  }
+  return [...merged, ...appended];
+};
 
 export function defaultProgramTarget(p: Program): number | null {
   const ref = p.segments.find((g) => (g.kind === 'work' || g.kind === 'steady') && !g.allOut);
@@ -882,7 +959,8 @@ export function resolveProgram(
 }
 
 export const programById = (id: string | null | undefined): Program | undefined =>
-  PROGRAMS.find((p) => p.id === id)
+  CUSTOM_PROGRAMS.find((p) => p.id === id)
+  ?? PROGRAMS.find((p) => p.id === id)
   ?? SPIN_PROGRAMS.find((p) => p.id === id)
   ?? TREADMILL_PROGRAMS.find((p) => p.id === id);
 
