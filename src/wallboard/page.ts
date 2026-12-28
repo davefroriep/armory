@@ -4191,7 +4191,10 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       wbNpPill.hidden = true;
       return;
     }
-    const txt = String(song.title || '').trim();
+    const a = String(song.artist || '').trim();
+    const t = String(song.title || '').trim();
+    const showArt = !!(a && a !== 'Fire TV YouTube' && !t.toLowerCase().includes(a.toLowerCase()));
+    const txt = (showArt ? (a + ' — ') : '') + t;
     if (txt !== muLastNpTxt) {
       muLastNpTxt = txt;
       wbNpTxt.textContent = txt;
