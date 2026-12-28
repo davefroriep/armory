@@ -562,6 +562,12 @@
   - Evidence: node --check PASS; 10/10 voice_audit Python unit tests PASS; 430/430 Vitest + tsc PASS; live service_voice PID 7060 Playwright 2-pass desktop+360px PASS (0px overflow, 0 errors, Dismiss->Reload->Undo roundtrip PASS); 2026-12-26 refreshed to 1/1 (100.0%), 0/0 false ducks/emits, needsReview=False.
   - Files: server/armory_cam/nightly_voice_audit.py, server/armory_cam/armory_cam_server.py, server/armory_cam/web/voice_audit.html, server/armory_cam/test_armory_cam.py
 
+## wallboard
+
+- ✅ **D170** (2026-12-28) **Toshiba Fire TV numpad channel hijack & Accessibility lockout** — Remap non-hijacked numpad keys (Enter, Dot, Add, Multiply, Divide) in WallboardActivity.dispatchKeyEvent; do not attempt app-layer or AccessibilityService interception of NUMPAD_0..9/NUMPAD_SUBTRACT on Toshiba Fire OS 6 (.204).
+  - Evidence: Live dumpsys window policy + logcat on .204 (AFTBAMR311) proved PhoneWindowManager.mKeyMapping routes KEYCODE_NUMPAD_0..9 and KEYCODE_NUMPAD_SUBTRACT directly to com.amazon.tv.quicksettings/.GlobalKeyHandler before Activity dispatch, and Fire OS 6 SettingsProvider silently drops ADB enabled_accessibility_services writes.
+  - Files: wallboard-tv/src/com/froriep/armorywallboard/WallboardActivity.java, docs/context/strength_ui.md
+
 ## wallboard_music
 
 - ✅ **D168** (2026-12-28) **Split-Screen Music Browse, Interactive Wallboard Controls & Auto-Clip Outage Recovery (v0.267)** — Added zero-auth ytmusicapi autocomplete (/api/music/suggest), All/Videos/Songs/Artists/Albums/Playlists search filters, Artist/Album/Public Playlist drill-down pages with Back stack and atomic /api/music/play-list, HTML5 drag-and-drop Up Next queue reordering, >=960px side-by-side desktop split-screen on /music, and compact Pin button in Wallboard sidebar (keeping 10s default timeout without timer/Hide clutter). Added main-Wallboard Lift keyboard controls (Up/Down row nav, Left/Right weight/reps toggle, inline numeric edits, Space/Enter check-off), 1-click 1x camera badge replay, and station ... menu (+ Set, - Set, searchable Swap Exercise, Add Exercise via /api/remote/exercises). Fixed Gym Cam autoClipRecent and autoClipPr to re-probe automatically if gymCam.online dropped during a brief OptiPlex outage.

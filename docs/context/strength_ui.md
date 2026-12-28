@@ -17,3 +17,4 @@
 - Dual-Mic A/B benchmark/shootout UI removed (`6afc48a4`).
 - No Intervals.icu planned-event staging (removed `v0.33`; local `QueueState` is sole scheduler).
 - `Hey Armory` wake word is permanently retired — **`Hey Jarvis`** only.
+- Toshiba Fire TV (`.204`, `AFTBAMR311`, Fire OS 6) OS-hijacks `KEYCODE_NUMPAD_0`..`9` & `KEYCODE_NUMPAD_SUBTRACT` to `com.amazon.tv.quicksettings/.GlobalKeyHandler` (Live TV channel pad) before apps see them, and silently drops ADB `enabled_accessibility_services` writes — do NOT attempt app-layer or AccessibilityService interception; `WallboardActivity` remaps non-hijacked numpad keys (`Enter`/`.`/`+`/`*`/`/`) and top-row `0`–`9`/`-` work natively.
