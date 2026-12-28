@@ -60,12 +60,24 @@ export interface RoomDisplayState {
   wallboard: { label: string; available: boolean };
 }
 
+export interface RoomMusicState {
+  available: boolean;
+  target?: 'cube' | 'pc';
+  online?: boolean;
+  title?: string;
+  artist?: string;
+  videoId?: string;
+  isPaused?: boolean;
+  liked?: boolean;
+}
+
 export interface RoomState {
   ok: boolean;
   audio: RoomAudioState;
   lights: RoomLightState[];
   fans: RoomFanState[];
   displays: RoomDisplayState;
+  music?: RoomMusicState;
   fullRemotePath?: string;
 }
 
@@ -76,8 +88,9 @@ export type RoomActionPayload =
   | { domain: 'audio'; action: 'mute'; muted: boolean }
   | { domain: 'audio'; action: 'power'; on: boolean }
   | { domain: 'lights'; action: 'on' | 'off' | 'toggle'; id?: string }
-  | { domain: 'displays'; action: 'monitor1' | 'monitor2' | 'monitor_auto' | 'wallboard_on' | 'wallboard_off' | 'spin_on' | 'spin_off' | 'tv_on' | 'tv_off' | 'tv_hdmi1' | 'tv_hdmi2' | 'tv_home' }
-  | { domain: 'fans'; action: 'on' | 'off' | 'level'; id: string; level?: string };
+  | { domain: 'displays'; action: 'monitor1' | 'monitor2' | 'monitor_auto' | 'wallboard_on' | 'wallboard_off' | 'wallboard_reload' | 'spin_on' | 'spin_off' | 'tv_on' | 'tv_off' | 'tv_hdmi1' | 'tv_hdmi2' | 'tv_home' }
+  | { domain: 'fans'; action: 'on' | 'off' | 'level'; id: string; level?: string }
+  | { domain: 'music'; action: 'toggle' | 'next' | 'previous' | 'quick_mix' | 'like' | 'dislike'; mixId?: string };
 
 export interface RoomActionResult {
   ok: boolean;

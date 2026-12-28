@@ -950,6 +950,61 @@ def parse_display_voice_command(
 
     # 1b. Media playback commands on Fire TV Cube / Denon AVR (skip if user said clip/video/replay)
     if not re.search(r"\b(?:clip|video|replay)\b", cmd):
+        # 5 Jarvis taste / queue / discovery commands (evaluated before generic `play ...` matchers)
+        if re.search(
+            r"\b(?:thumbs?\s+down(?:\s+(?:this|the|that)\s+(?:song|track|one))?"
+            r"|never\s+play\s+(?:this|that)(?:\s+(?:song|track|one|again))?"
+            r"|ban\s+(?:this|the|that)\s+(?:song|track|one)"
+            r"|(?:i\s+)?hate\s+(?:this|that)\s+(?:song|track|one)"
+            r"|dislike\s+(?:this|the|that)\s+(?:song|track|one))\b",
+            cmd,
+        ):
+            return {"target": "music", "targets": ["music"], "action": "dislike", "speech": "Skipped and banned"}
+        if re.search(
+            r"\b(?:thumbs?\s+up(?:\s+(?:this|the|that)\s+(?:song|track|one))?"
+            r"|save\s+(?:this|the|that)\s+(?:song|track|one)"
+            r"|(?:i\s+)?(?:love|like)\s+(?:this|that)\s+(?:song|track|one))\b",
+            cmd,
+        ):
+            return {"target": "music", "targets": ["music"], "action": "like", "speech": "Saved to Gym Bangers"}
+        if re.search(
+            r"\b(?:what\s+(?:song|track|tune)\s+is\s+(?:this|playing)"
+            r"|what\s+is\s+(?:this\s+)?(?:song|track|tune)"
+            r"|what(?:\s+is|\s*s)\s+playing(?:\s+(?:right\s+now|now))?"
+            r"|who\s+(?:sings|is\s+singing|plays|is\s+playing|made)\s+(?:this|that)(?:\s+(?:song|track|one))?)\b",
+            cmd,
+        ):
+            return {"target": "music", "targets": ["music"], "action": "now_playing", "speech": "Checking current track"}
+        if re.search(
+            r"\b(?:(?:play\s+)?(?:more|something|songs?|music|tracks?)\s+like\s+(?:this|that)(?:\s+(?:song|track|one))?"
+            r"|play\s+similar(?:\s+(?:music|songs?|tracks?))?)\b",
+            cmd,
+        ):
+            return {"target": "music", "targets": ["music"], "action": "similar", "speech": "Playing more like this"}
+        q_next_m = (
+            re.search(r"\b(?:queue(?:\s+up)?|cue(?:\s+up)?)\s+(.+?)\s+(?:up\s+)?next$", cmd)
+            or re.search(r"\bplay\s+(.+?)\s+(?:up\s+)?next$", cmd)
+            or re.search(r"\b(?:add|queue(?:\s+up)?|cue(?:\s+up)?)\s+(.+?)\s+to\s+(?:the\s+)?(?:music\s+)?queue$", cmd)
+            or re.search(r"\b(?:queue(?:\s+up)?|cue(?:\s+up)?)\s+(.+)$", cmd)
+        )
+        if q_next_m:
+            q_next_txt = re.sub(
+                r"\b(?:on\s+(?:the\s+)?(?:cube|tv|fire\s*tv|youtube|amazon(?:\s+music)?|speakers))\b",
+                "",
+                str(q_next_m.group(1) or ""),
+            ).strip()
+            if (
+                q_next_txt
+                and q_next_txt not in ("it", "that", "this", "the", "a", "up", "next", "song", "track", "music")
+                and not re.search(r"\b(?:workout|exercise|set|sets|timer|rest)\b", q_next_txt)
+            ):
+                return {
+                    "target": "music",
+                    "targets": ["music"],
+                    "action": f"queue_next:{q_next_txt}",
+                    "speech": f"Queued {q_next_txt} next",
+                }
+
         if re.search(
             r"\b(?:play\s+(?:some\s+)?(?:music|songs?|tracks?|tunes|radio|playlist|mix)|(?:start|turn\s+on|put\s+on)\s+(?:some\s+|the\s+)?music)\b",
             cmd,
@@ -2628,6 +2683,92 @@ class GymDisplayController:
     def _control_music(self, action: str) -> dict[str, Any]:
         raw_act = str(action or "").strip()
         low = raw_act.lower()
+        if low.startswith("queue_next:"):
+            q = raw_act.split(":", 1)[1].strip()
+            if self.yt_music is None or not hasattr(self.yt_music, "queue_search_next"):
+                return {"ok": False, "target": "music", "action": raw_act, "error": "Music controller unavailable"}
+            res = self.yt_music.queue_search_next(q)
+            if res.get("ok"):
+                title = str(res.get("title") or q).strip()
+                speech = f"Queued {title} next"
+                return {**res, "target": "music", "action": raw_act, "speech": speech, "message": speech}
+            return {**res, "target": "music", "action": raw_act}
+
+        if low == "now_playing":
+            cur: dict[str, Any] | None = None
+            if self.yt_music is not None:
+                if hasattr(self.yt_music, "get_current_track"):
+                    cur = self.yt_music.get_current_track()
+                elif hasattr(self.yt_music, "get_state"):
+                    st = self.yt_music.get_state()
+                    s = st.get("song") if isinstance(st, dict) else None
+                    cur = dict(s) if isinstance(s, dict) and s.get("title") else None
+            if cur and str(cur.get("title") or "").strip():
+                title = str(cur.get("title") or "").strip()
+                artist = str(cur.get("artist") or "").strip()
+                if artist and artist.lower() != "fire tv youtube":
+                    speech = f"{title} by {artist}"
+                else:
+                    speech = title
+                return {
+                    "ok": True,
+                    "target": "music",
+                    "action": "now_playing",
+                    "playing": True,
+                    "song": cur,
+                    "speech": speech,
+                    "message": speech,
+                }
+            msg = "Nothing is playing right now"
+            return {
+                "ok": True,
+                "target": "music",
+                "action": "now_playing",
+                "playing": False,
+                "song": None,
+                "speech": msg,
+                "message": msg,
+            }
+
+        if low == "dislike":
+            if self.yt_music is None or not hasattr(self.yt_music, "dislike_track"):
+                return {"ok": False, "target": "music", "action": "dislike", "error": "Music controller unavailable"}
+            res = self.yt_music.dislike_track(skip=True)
+            if res.get("ok"):
+                trk = res.get("track") if isinstance(res.get("track"), dict) else {}
+                title = str(trk.get("title") or "track").strip()
+                speech = f"Skipped and banned {title}"
+                return {**res, "target": "music", "action": "dislike", "speech": speech, "message": speech}
+            return {**res, "target": "music", "action": "dislike"}
+
+        if low == "like":
+            if self.yt_music is None or not hasattr(self.yt_music, "like_track"):
+                return {"ok": False, "target": "music", "action": "like", "error": "Music controller unavailable"}
+            res = self.yt_music.like_track()
+            if res.get("ok"):
+                trk = res.get("track") if isinstance(res.get("track"), dict) else {}
+                title = str(trk.get("title") or "track").strip()
+                speech = f"Saved {title} to Gym Bangers" if res.get("liked", True) else f"Removed like on {title}"
+                return {**res, "target": "music", "action": "like", "speech": speech, "message": speech}
+            return {**res, "target": "music", "action": "like"}
+
+        if low == "similar":
+            if self.yt_music is None or not hasattr(self.yt_music, "play_similar_to_current"):
+                return {"ok": False, "target": "music", "action": "similar", "error": "Music controller unavailable"}
+            res = self.yt_music.play_similar_to_current(10)
+            if res.get("ok"):
+                seed_title = str(res.get("seedTitle") or "this").strip()
+                speech = f"Playing more like {seed_title}"
+                now_ms = int(time.time() * 1000)
+                with self._lock:
+                    self._primary_last_cmd_ms = now_ms
+                    self._primary_idle_since_ms = None
+                    self._primary_idle_polls = 0
+                    self._spin_last_cmd_ms = now_ms
+                    self._spin_idle_since_ms = None
+                return {**res, "target": "music", "action": "similar", "speech": speech, "message": speech}
+            return {**res, "target": "music", "action": "similar"}
+
         if low == "play" or low.startswith("play:"):
             q_over = raw_act.split(":", 1)[1].strip() if ":" in raw_act else ""
             if self.denon is not None:
@@ -3144,10 +3285,52 @@ class GymDisplayController:
             def _open_cube_chain() -> dict[str, Any]:
                 out: dict[str, Any] = {"cube": self.ensure_cube_awake()}
                 if cfg.open_gym_play_music and self.yt_music is not None and cfg.open_gym_music_provider == "youtube":
+                    open_mix = "surprise"
+                    settings_obj: dict[str, Any] = {}
+                    if hasattr(self.yt_music, "get_settings"):
+                        try:
+                            raw_s = self.yt_music.get_settings()
+                            if isinstance(raw_s, dict):
+                                settings_obj = raw_s
+                                open_mix = str(raw_s.get("openGymMix") or "surprise").strip()
+                        except Exception:
+                            open_mix = "surprise"
+                    open_mix_low = open_mix.lower()
+                    if open_mix_low == "off":
+                        out["music"] = {
+                            "ok": True,
+                            "skipped": True,
+                            "reason": "open_gym_mix_off",
+                            "provider": "youtube_cube",
+                            "message": "Open Gym music off",
+                        }
+                        return out
                     ser = self._adb_serial(cfg.cube_host, cfg.cube_adb_port)
                     already_playing = bool(ser and self._cube_is_media_playing(ser))
                     if already_playing:
                         out["music"] = {"ok": True, "alreadyPlaying": True, "provider": "youtube_cube", "message": "Cube media already playing"}
+                    elif open_mix_low.startswith("playlist:"):
+                        pid = open_mix.split(":", 1)[1].strip()
+                        if pid and hasattr(self.yt_music, "play_playlist"):
+                            out["music"] = self.yt_music.play_playlist(pid, shuffle=True)
+                        elif hasattr(self.yt_music, "play_gym_mix"):
+                            out["music"] = self.yt_music.play_gym_mix()
+                    elif open_mix_low == "surprise":
+                        q_mixes = settings_obj.get("quickMixes") if isinstance(settings_obj.get("quickMixes"), list) else []
+                        s_preset = next((m for m in q_mixes if isinstance(m, dict) and str(m.get("id") or "").lower() == "surprise"), None)
+                        has_custom_surprise = bool(
+                            s_preset and (str(s_preset.get("playlistId") or "").strip() or str(s_preset.get("query") or "").strip())
+                        )
+                        if has_custom_surprise and hasattr(self.yt_music, "play_quick_mix"):
+                            out["music"] = self.yt_music.play_quick_mix("surprise")
+                        elif hasattr(self.yt_music, "play_gym_mix"):
+                            out["music"] = self.yt_music.play_gym_mix()
+                    elif hasattr(self.yt_music, "play_quick_mix"):
+                        qm_res = self.yt_music.play_quick_mix(open_mix)
+                        if qm_res.get("ok") or "unknown quick mix" not in str(qm_res.get("error") or "").lower():
+                            out["music"] = qm_res
+                        elif hasattr(self.yt_music, "play_gym_mix"):
+                            out["music"] = self.yt_music.play_gym_mix()
                     elif hasattr(self.yt_music, "play_gym_mix"):
                         out["music"] = self.yt_music.play_gym_mix()
                 return out

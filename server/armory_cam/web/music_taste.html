@@ -1,0 +1,610 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Music Taste Speed Round — Armory Fit</title>
+<style>
+  :root{
+    --bg:#0b1220;
+    --card:#111b2e;
+    --card2:#0f172a;
+    --line:#23324d;
+    --fg:#e2e8f0;
+    --mut:#94a3b8;
+    --accent:#38bdf8;
+    --ok:#22c55e;
+    --bad:#ef4444;
+    --amber:#f59e0b;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0;max-width:100%;overflow-x:hidden;background:var(--bg);color:var(--fg);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;-webkit-tap-highlight-color:transparent}
+  .wrap{width:100%;max-width:540px;margin:0 auto;padding:14px 12px 36px}
+  .top{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;margin-bottom:12px}
+  .title-col{min-width:0;flex:1}
+  h1{margin:0;font-size:20px;line-height:1.2;letter-spacing:-.01em}
+  .sub{color:var(--mut);font-size:12px;margin-top:3px}
+  .back-btn{flex:0 0 auto;border:1px solid var(--line);background:#162238;color:var(--fg);border-radius:10px;padding:8px 11px;font:600 12px/1 inherit;text-decoration:none;cursor:pointer;white-space:nowrap}
+  .back-btn:hover{background:#1f304d}
+  .stats{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+  .pills{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+  .pill{display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:999px;font-size:12px;font-weight:700;background:#162238;border:1px solid var(--line);color:#cbd5e1}
+  .pill.ok{background:rgba(34,197,94,.14);border-color:rgba(34,197,94,.45);color:#86efac}
+  .pill.bad{background:rgba(239,68,68,.14);border-color:rgba(239,68,68,.45);color:#fca5a5}
+  .pill.accent{background:rgba(56,189,248,.14);border-color:rgba(56,189,248,.45);color:#7dd3fc}
+  .filter-bar{display:flex;gap:6px;overflow-x:auto;padding:2px 0 8px;margin-bottom:6px;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+  .filter-bar::-webkit-scrollbar{display:none}
+  .fchip{flex:0 0 auto;border:1px solid var(--line);background:var(--card2);color:var(--mut);border-radius:999px;padding:6px 11px;font:600 12px/1 inherit;cursor:pointer;transition:all .14s}
+  .fchip.active{background:rgba(56,189,248,.18);border-color:var(--accent);color:#e0f2fe}
+  .prog-row{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}
+  .prog-txt{font-size:12px;font-weight:700;color:#cbd5e1}
+  .undo-btn{border:1px solid var(--line);background:transparent;color:var(--mut);border-radius:8px;padding:4px 9px;font:600 12px/1.1 inherit;cursor:pointer}
+  .undo-btn:hover:not(:disabled){color:var(--fg);border-color:#3a527a}
+  .undo-btn:disabled{opacity:.38;cursor:default}
+  .prog-track{width:100%;height:6px;border-radius:999px;background:#162238;overflow:hidden;margin-bottom:12px}
+  .prog-fill{height:100%;width:0%;border-radius:999px;background:linear-gradient(90deg,var(--accent),var(--ok));transition:width .2s ease}
+  .stage{position:relative;margin-bottom:12px}
+  .deck-card{background:linear-gradient(165deg,#15233d 0%,#101a2e 100%);border:1px solid var(--line);border-radius:18px;padding:22px 16px 20px;min-height:224px;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;box-shadow:0 12px 30px rgba(0,0,0,.32);transition:transform .18s ease,border-color .18s ease,opacity .18s ease;user-select:none;touch-action:pan-y}
+  .deck-card.flash-love{border-color:var(--ok);transform:translateX(14px) rotate(1.5deg);box-shadow:0 0 0 2px rgba(34,197,94,.35)}
+  .deck-card.flash-never{border-color:var(--bad);transform:translateX(-14px) rotate(-1.5deg);box-shadow:0 0 0 2px rgba(239,68,68,.35)}
+  .deck-card.flash-skip{opacity:.65;transform:translateY(6px)}
+  .card-badges{display:flex;gap:6px;flex-wrap:wrap;justify-content:center;margin-bottom:10px}
+  .card-icon{font-size:46px;line-height:1;margin-bottom:10px}
+  .card-name{font-size:22px;font-weight:800;line-height:1.2;letter-spacing:-.01em;margin:0 0 8px;word-break:break-word}
+  .card-sample{font-size:13px;color:var(--mut);max-width:340px;line-height:1.4;margin:0}
+  .actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:8px}
+  .act-btn{border:1px solid var(--line);border-radius:14px;padding:14px 6px;font:800 14px/1.1 inherit;cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-height:62px;transition:transform .1s ease,background .14s ease,border-color .14s ease}
+  .act-btn:active{transform:scale(.97)}
+  .act-btn .ico{font-size:20px;line-height:1}
+  .act-btn.never{background:rgba(239,68,68,.14);border-color:rgba(239,68,68,.45);color:#fecaca}
+  .act-btn.never:hover{background:rgba(239,68,68,.24)}
+  .act-btn.skip{background:#162238;border-color:var(--line);color:#cbd5e1}
+  .act-btn.skip:hover{background:#1f304d}
+  .act-btn.love{background:rgba(34,197,94,.16);border-color:rgba(34,197,94,.5);color:#bbf7d0}
+  .act-btn.love:hover{background:rgba(34,197,94,.26)}
+  .kbd-hint{text-align:center;font-size:11px;color:var(--mut);margin-bottom:14px}
+  .done-box{display:flex;flex-direction:column;align-items:center;gap:10px}
+  .done-btns{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:4px}
+  .panel{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:13px;margin-bottom:12px}
+  .panel h2{margin:0 0 10px;font-size:14px;font-weight:800;display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .field{margin-bottom:10px}
+  .field:last-of-type{margin-bottom:12px}
+  label{display:block;font-size:11px;font-weight:700;color:var(--mut);text-transform:uppercase;letter-spacing:.04em;margin-bottom:5px}
+  input[type=text]{width:100%;background:#09101d;border:1px solid var(--line);border-radius:10px;color:var(--fg);padding:10px 11px;font:14px/1.25 inherit}
+  input[type=text]:focus{outline:none;border-color:var(--accent)}
+  .save-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .btn{border:1px solid var(--line);background:#1b2942;color:var(--fg);border-radius:10px;padding:10px 14px;font:700 13px/1.1 inherit;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px}
+  .btn:hover{background:#243554}
+  .btn.pri{background:#0284c7;border-color:#0ea5e9;color:#fff;flex:1 1 160px}
+  .btn.pri:hover{background:#0369a1}
+  .btn.danger{background:rgba(239,68,68,.12);border-color:rgba(239,68,68,.4);color:#fca5a5}
+  .btn.sm{padding:6px 10px;font-size:12px;border-radius:8px}
+  .btn:disabled{opacity:.5;cursor:wait}
+  .status{font-size:12px;min-height:18px;margin-top:8px;color:var(--mut)}
+  .status.ok{color:#86efac}
+  .status.err{color:#fca5a5}
+  details.banned-box{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:11px 13px;margin-bottom:12px}
+  details.banned-box summary{cursor:pointer;font-size:14px;font-weight:800;list-style:none;display:flex;align-items:center;justify-content:space-between;gap:8px}
+  details.banned-box summary::-webkit-details-marker{display:none}
+  .ban-list{display:flex;flex-direction:column;gap:7px;margin-top:10px}
+  .ban-row{display:flex;align-items:center;justify-content:space-between;gap:8px;background:#0c1424;border:1px solid #1e2d47;border-radius:10px;padding:8px 10px}
+  .ban-meta{min-width:0;flex:1}
+  .ban-title{font-size:13px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ban-sub{font-size:11px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .chip-wrap{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+  .lchip{display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:999px;font-size:12px;font-weight:600;background:rgba(34,197,94,.12);border:1px solid rgba(34,197,94,.35);color:#bbf7d0;max-width:100%}
+  .empty{font-size:12px;color:var(--mut);padding:4px 0}
+  @media (max-width:420px){
+    .kbd-hint{display:none}
+    .deck-card{padding:18px 14px;min-height:208px}
+    .card-name{font-size:20px}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <div class="title-col">
+      <h1>⚡ Music Taste Speed Round</h1>
+      <div class="sub">Train your Armory AI Gym Mix in 60 seconds</div>
+    </div>
+    <button class="back-btn" id="backBtn" type="button">← Back</button>
+  </div>
+
+  <div class="stats">
+    <div class="pills">
+      <span class="pill ok" id="lovedCountPill">👍 0 Loved</span>
+      <span class="pill bad" id="bannedCountPill">👎 0 Banned</span>
+    </div>
+    <span class="pill accent" id="unsavedPill" style="display:none">Unsaved changes</span>
+  </div>
+
+  <div class="filter-bar" id="filterBar" aria-label="Filter deck by genre"></div>
+
+  <div class="prog-row">
+    <span class="prog-txt" id="progTxt">0 / 36</span>
+    <button class="undo-btn" id="undoBtn" type="button" disabled>↩ Undo</button>
+  </div>
+  <div class="prog-track"><div class="prog-fill" id="progFill"></div></div>
+
+  <div class="stage">
+    <div class="deck-card" id="deckCard">
+      <div class="empty">Loading speed round deck…</div>
+    </div>
+  </div>
+
+  <div class="actions" id="actionRow">
+    <button class="act-btn never" id="btnNever" type="button"><span class="ico">👎</span><span>Never</span></button>
+    <button class="act-btn skip" id="btnSkip" type="button"><span class="ico">⏭</span><span>Skip</span></button>
+    <button class="act-btn love" id="btnLove" type="button"><span class="ico">👍</span><span>Love</span></button>
+  </div>
+  <div class="kbd-hint">Shortcuts: ← Never · ↓ Skip · → Love · Z Undo</div>
+
+  <div class="panel">
+    <h2><span>🎯 Custom AI Guidance</span><span class="pill" id="likedSongsPill">0 Liked Songs</span></h2>
+    <div class="field">
+      <label for="customIncludeIn">Always Include (artists, decades, remixes, vibes)</label>
+      <input id="customIncludeIn" type="text" maxlength="400" placeholder="e.g. Big Bootie Mixes, iconic live rock vocals, 2000s gym rap">
+    </div>
+    <div class="field">
+      <label for="customExcludeIn">Never Play (genres, moods, artists to avoid)</label>
+      <input id="customExcludeIn" type="text" maxlength="400" placeholder="e.g. slow acoustic ballads, screaming death metal, podcasts">
+    </div>
+    <div class="save-row">
+      <button class="btn pri" id="saveBtn" type="button">💾 Save Taste Profile</button>
+      <button class="btn danger sm" id="resetBtn" type="button">Reset</button>
+    </div>
+    <div class="status" id="statusMsg" role="status" aria-live="polite"></div>
+    <div id="lovedChipsWrap" style="margin-top:10px;display:none">
+      <label>Loved Artists &amp; Vibes</label>
+      <div class="chip-wrap" id="lovedChips"></div>
+    </div>
+  </div>
+
+  <details class="banned-box" id="bannedDetails">
+    <summary>
+      <span>🚫 Banned Tracks &amp; Artists</span>
+      <span class="pill bad" id="bannedBadge">0</span>
+    </summary>
+    <div class="ban-list" id="bannedList"></div>
+  </details>
+</div>
+
+<script>
+(() => {
+  let deck = [];
+  let taste = {
+    likedVideos: [],
+    bannedVideos: [],
+    likedArtists: [],
+    bannedArtists: [],
+    customInclude: '',
+    customExclude: '',
+  };
+  let activeFilter = 'All';
+  let filteredCards = [];
+  let cursor = 0;
+  let historyStack = [];
+  let roundLiked = new Set();
+  let roundBanned = new Set();
+  let dirty = false;
+  let touchStartX = null;
+
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s == null ? '' : s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+
+  function setStatus(msg, cls = '') {
+    const el = $('statusMsg');
+    el.textContent = msg || '';
+    el.className = 'status' + (cls ? ' ' + cls : '');
+  }
+
+  function normKey(s) {
+    return String(s || '').trim().toLowerCase();
+  }
+
+  function effectiveLovedSet() {
+    const out = new Map();
+    for (const a of (taste.likedArtists || [])) out.set(normKey(a), a);
+    for (const a of roundBanned) out.delete(normKey(a));
+    for (const a of roundLiked) out.set(normKey(a), a);
+    return out;
+  }
+
+  function effectiveBannedSet() {
+    const out = new Map();
+    for (const a of (taste.bannedArtists || [])) out.set(normKey(a), a);
+    for (const a of roundLiked) out.delete(normKey(a));
+    for (const a of roundBanned) out.set(normKey(a), a);
+    return out;
+  }
+
+  function artistState(name) {
+    const k = normKey(name);
+    if (effectiveLovedSet().has(k)) return 'loved';
+    if (effectiveBannedSet().has(k)) return 'banned';
+    return 'unrated';
+  }
+
+  function rebuildFilterList(resetCursor = false) {
+    if (activeFilter === 'All') {
+      filteredCards = deck.slice();
+    } else if (activeFilter === 'Unrated') {
+      filteredCards = deck.filter((c) => artistState(c.name) === 'unrated');
+    } else {
+      filteredCards = deck.filter((c) => c.genre === activeFilter);
+    }
+    if (resetCursor) {
+      cursor = 0;
+    } else if (cursor > filteredCards.length) {
+      cursor = filteredCards.length;
+    }
+  }
+
+  function renderFilters() {
+    const genres = [];
+    for (const c of deck) {
+      if (c.genre && !genres.includes(c.genre)) genres.push(c.genre);
+    }
+    const items = ['All', 'Unrated', ...genres];
+    $('filterBar').innerHTML = items.map((g) => (
+      `<button type="button" class="fchip ${g === activeFilter ? 'active' : ''}" data-filter="${esc(g)}">${esc(g)}</button>`
+    )).join('');
+  }
+
+  function renderStats() {
+    const loved = effectiveLovedSet();
+    const bannedA = effectiveBannedSet();
+    const bannedV = taste.bannedVideos || [];
+    const totalBanned = bannedA.size + bannedV.length;
+    $('lovedCountPill').textContent = `👍 ${loved.size} Loved`;
+    $('bannedCountPill').textContent = `👎 ${totalBanned} Banned`;
+    $('bannedBadge').textContent = String(totalBanned);
+    $('likedSongsPill').textContent = `${(taste.likedVideos || []).length} Liked Songs`;
+    $('unsavedPill').style.display = dirty ? 'inline-flex' : 'none';
+    $('undoBtn').disabled = historyStack.length === 0;
+
+    const lovedArr = Array.from(loved.values());
+    if (lovedArr.length) {
+      $('lovedChipsWrap').style.display = 'block';
+      $('lovedChips').innerHTML = lovedArr.map((a) => `<span class="lchip">👍 ${esc(a)}</span>`).join('');
+    } else {
+      $('lovedChipsWrap').style.display = 'none';
+    }
+
+    const rows = [];
+    for (const v of bannedV) {
+      rows.push(`
+        <div class="ban-row">
+          <div class="ban-meta">
+            <div class="ban-title">🎵 ${esc(v.title || v.videoId)}</div>
+            <div class="ban-sub">${esc(v.artist || 'Banned Track')}</div>
+          </div>
+          <button type="button" class="btn sm" data-unban-vid="${esc(v.videoId)}">Unban</button>
+        </div>
+      `);
+    }
+    for (const a of bannedA.values()) {
+      rows.push(`
+        <div class="ban-row">
+          <div class="ban-meta">
+            <div class="ban-title">🚫 ${esc(a)}</div>
+            <div class="ban-sub">Banned Artist / Vibe</div>
+          </div>
+          <button type="button" class="btn sm" data-unban-artist="${esc(a)}">Unban</button>
+        </div>
+      `);
+    }
+    $('bannedList').innerHTML = rows.length
+      ? rows.join('')
+      : '<div class="empty">Nothing banned yet. Tap 👎 Never on any card or song to block it forever.</div>';
+  }
+
+  function renderCard() {
+    const total = filteredCards.length;
+    const cardEl = $('deckCard');
+    cardEl.classList.remove('flash-love', 'flash-never', 'flash-skip');
+
+    if (total === 0) {
+      $('progTxt').textContent = '0 / 0';
+      $('progFill').style.width = '100%';
+      $('actionRow').style.display = 'none';
+      cardEl.innerHTML = `
+        <div class="done-box">
+          <div class="card-icon">✅</div>
+          <div class="card-name">All caught up!</div>
+          <p class="card-sample">No unrated cards left in "${esc(activeFilter)}".</p>
+          <div class="done-btns">
+            <button type="button" class="btn" id="showAllBtn">Browse All (${deck.length})</button>
+            <button type="button" class="btn pri" id="saveDoneBtn">💾 Save Taste</button>
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    if (cursor >= total) {
+      $('progTxt').textContent = `${total} / ${total}`;
+      $('progFill').style.width = '100%';
+      $('actionRow').style.display = 'none';
+      cardEl.innerHTML = `
+        <div class="done-box">
+          <div class="card-icon">🔥</div>
+          <div class="card-name">Speed Round Complete!</div>
+          <p class="card-sample">Hit Save Taste below to lock these picks into your Armory AI Gym Mix.</p>
+          <div class="done-btns">
+            <button type="button" class="btn pri" id="saveDoneBtn">💾 Save Taste Profile</button>
+            <button type="button" class="btn" id="restartBtn">↻ Restart Deck</button>
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    $('actionRow').style.display = 'grid';
+    const item = filteredCards[cursor];
+    const st = artistState(item.name);
+    const badgeHtml = st === 'loved'
+      ? '<span class="pill ok">👍 Loved</span>'
+      : (st === 'banned' ? '<span class="pill bad">👎 Banned</span>' : '');
+    $('progTxt').textContent = `${cursor + 1} / ${total}`;
+    $('progFill').style.width = `${Math.round(((cursor + 1) / total) * 100)}%`;
+    cardEl.innerHTML = `
+      <div class="card-badges">
+        <span class="pill accent">${esc(item.genre || 'Gym')}</span>
+        ${badgeHtml}
+      </div>
+      <div class="card-icon">${esc(item.icon || '🎵')}</div>
+      <h2 class="card-name">${esc(item.name)}</h2>
+      <p class="card-sample">${esc(item.sample || '')}</p>
+    `;
+  }
+
+  function decide(choice) {
+    if (cursor >= filteredCards.length) return;
+    const item = filteredCards[cursor];
+    const cardEl = $('deckCard');
+    historyStack.push({
+      cursor,
+      item,
+      prevLiked: new Set(roundLiked),
+      prevBanned: new Set(roundBanned),
+      prevDirty: dirty,
+    });
+    const k = normKey(item.name);
+    if (choice === 'love') {
+      for (const a of Array.from(roundBanned)) { if (normKey(a) === k) roundBanned.delete(a); }
+      roundLiked.add(item.name);
+      dirty = true;
+      cardEl.classList.add('flash-love');
+    } else if (choice === 'never') {
+      for (const a of Array.from(roundLiked)) { if (normKey(a) === k) roundLiked.delete(a); }
+      roundBanned.add(item.name);
+      dirty = true;
+      cardEl.classList.add('flash-never');
+    } else {
+      cardEl.classList.add('flash-skip');
+    }
+    cursor += 1;
+    renderStats();
+    setTimeout(() => {
+      if (activeFilter === 'Unrated') {
+        rebuildFilterList(false);
+        cursor = Math.max(0, cursor - 1);
+      }
+      renderCard();
+    }, 120);
+  }
+
+  function undo() {
+    if (!historyStack.length) return;
+    const prev = historyStack.pop();
+    roundLiked = prev.prevLiked;
+    roundBanned = prev.prevBanned;
+    dirty = prev.prevDirty;
+    rebuildFilterList(false);
+    cursor = Math.min(prev.cursor, Math.max(0, filteredCards.length - 1));
+    renderStats();
+    renderCard();
+  }
+
+  async function saveRound() {
+    const btn = $('saveBtn');
+    btn.disabled = true;
+    setStatus('Saving taste profile…');
+    try {
+      const payload = {
+        action: 'save_round',
+        likedArtists: Array.from(roundLiked),
+        bannedArtists: Array.from(roundBanned),
+        customInclude: $('customIncludeIn').value.trim(),
+        customExclude: $('customExcludeIn').value.trim(),
+      };
+      const res = await fetch('/api/music/taste', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || 'Save failed');
+      applyServerTaste(data.taste || data);
+      roundLiked.clear();
+      roundBanned.clear();
+      dirty = false;
+      renderStats();
+      renderCard();
+      setStatus('✓ Saved! Future AI Gym Mixes will use your taste immediately.', 'ok');
+    } catch (err) {
+      setStatus('✗ ' + (err.message || err), 'err');
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function unbanVideo(videoId) {
+    setStatus('Unbanning track…');
+    try {
+      const res = await fetch('/api/music/taste', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'unban_video', videoId }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || 'Unban failed');
+      applyServerTaste(data.taste || data);
+      renderStats();
+      renderCard();
+      setStatus('✓ Track unbanned.', 'ok');
+    } catch (err) {
+      setStatus('✗ ' + (err.message || err), 'err');
+    }
+  }
+
+  async function unbanArtist(artist) {
+    const k = normKey(artist);
+    for (const a of Array.from(roundBanned)) { if (normKey(a) === k) roundBanned.delete(a); }
+    setStatus('Unbanning artist…');
+    try {
+      const res = await fetch('/api/music/taste', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'unban_artist', artist }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || 'Unban failed');
+      applyServerTaste(data.taste || data);
+      renderStats();
+      renderCard();
+      setStatus(`✓ Unbanned ${artist}.`, 'ok');
+    } catch (err) {
+      setStatus('✗ ' + (err.message || err), 'err');
+    }
+  }
+
+  async function resetTaste() {
+    if (!confirm('Reset all loved/banned artists, songs, and custom taste notes?')) return;
+    setStatus('Resetting taste…');
+    try {
+      const res = await fetch('/api/music/taste', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'reset' }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || 'Reset failed');
+      roundLiked.clear();
+      roundBanned.clear();
+      historyStack = [];
+      dirty = false;
+      applyServerTaste(data.taste || data);
+      rebuildFilterList(true);
+      renderStats();
+      renderCard();
+      setStatus('✓ Taste profile reset.', 'ok');
+    } catch (err) {
+      setStatus('✗ ' + (err.message || err), 'err');
+    }
+  }
+
+  function applyServerTaste(data) {
+    taste = {
+      likedVideos: Array.isArray(data.likedVideos) ? data.likedVideos : [],
+      bannedVideos: Array.isArray(data.bannedVideos) ? data.bannedVideos : [],
+      likedArtists: Array.isArray(data.likedArtists) ? data.likedArtists : [],
+      bannedArtists: Array.isArray(data.bannedArtists) ? data.bannedArtists : [],
+      customInclude: String(data.customInclude || ''),
+      customExclude: String(data.customExclude || ''),
+    };
+    if (Array.isArray(data.deck) && data.deck.length) {
+      deck = data.deck;
+    }
+    $('customIncludeIn').value = taste.customInclude;
+    $('customExcludeIn').value = taste.customExclude;
+  }
+
+  async function init() {
+    try {
+      const res = await fetch('/api/music/taste', { cache: 'no-store' });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || 'Failed to load taste');
+      applyServerTaste(data);
+      renderFilters();
+      rebuildFilterList(true);
+      renderStats();
+      renderCard();
+    } catch (err) {
+      $('deckCard').innerHTML = `<div class="empty">Could not load taste deck: ${esc(err.message || err)}</div>`;
+    }
+  }
+
+  $('backBtn').addEventListener('click', () => {
+    if (window.history.length > 1) window.history.back();
+    else window.location.href = '/';
+  });
+  $('btnNever').addEventListener('click', () => decide('never'));
+  $('btnSkip').addEventListener('click', () => decide('skip'));
+  $('btnLove').addEventListener('click', () => decide('love'));
+  $('undoBtn').addEventListener('click', undo);
+  $('saveBtn').addEventListener('click', saveRound);
+  $('resetBtn').addEventListener('click', resetTaste);
+  $('customIncludeIn').addEventListener('input', () => { dirty = true; renderStats(); });
+  $('customExcludeIn').addEventListener('input', () => { dirty = true; renderStats(); });
+
+  $('filterBar').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-filter]');
+    if (!btn) return;
+    activeFilter = btn.getAttribute('data-filter') || 'All';
+    renderFilters();
+    rebuildFilterList(true);
+    renderCard();
+  });
+
+  $('deckCard').addEventListener('click', (e) => {
+    if (e.target.closest('#saveDoneBtn')) { saveRound(); return; }
+    if (e.target.closest('#restartBtn')) { cursor = 0; renderCard(); return; }
+    if (e.target.closest('#showAllBtn')) {
+      activeFilter = 'All';
+      renderFilters();
+      rebuildFilterList(true);
+      renderCard();
+    }
+  });
+
+  $('deckCard').addEventListener('touchstart', (e) => {
+    if (e.touches && e.touches.length === 1) touchStartX = e.touches[0].clientX;
+  }, { passive: true });
+  $('deckCard').addEventListener('touchend', (e) => {
+    if (touchStartX == null || !e.changedTouches || !e.changedTouches.length) return;
+    const dx = e.changedTouches[0].clientX - touchStartX;
+    touchStartX = null;
+    if (dx > 55) decide('love');
+    else if (dx < -55) decide('never');
+  }, { passive: true });
+
+  $('bannedList').addEventListener('click', (e) => {
+    const vb = e.target.closest('[data-unban-vid]');
+    if (vb) { unbanVideo(vb.getAttribute('data-unban-vid')); return; }
+    const ab = e.target.closest('[data-unban-artist]');
+    if (ab) { unbanArtist(ab.getAttribute('data-unban-artist')); }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    const tag = (document.activeElement && document.activeElement.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+    if (e.key === 'ArrowLeft') { e.preventDefault(); decide('never'); }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); decide('love'); }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); decide('skip'); }
+    else if (e.key === 'z' || e.key === 'Z' || e.key === 'Backspace') {
+      if (historyStack.length) { e.preventDefault(); undo(); }
+    }
+  });
+
+  init();
+})();
+</script>
+</body>
+</html>

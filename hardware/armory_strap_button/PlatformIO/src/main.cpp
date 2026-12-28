@@ -553,8 +553,8 @@ static void onButtonActionEspNow(const char* action, uint8_t btnId, const char* 
 
 static void startFreshWifiScan(bool useDhcp) {
   gRtcWifi.magic = 0;
-  WiFi.disconnect(false);  // Keep STA enabled (wifioff=true wedges ESP32-C6 STA)
-  delay(25);
+  WiFi.disconnect(false, true);  // Erase stale BSSID/channel without shutting off STA radio (wifioff=false ESP32-C6 fix)
+  delay(150);  // Let ESP-IDF STA state settle before fresh config + scan
   if (useDhcp) {
     WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE);
   } else {
@@ -594,7 +594,7 @@ static void onButtonAction(const char* action, uint8_t btnId, const char* gestur
     mic.startRingCapture(static_cast<float>(gMicGain), isDualMicPod());
   }
 
-  // If waking from sleep or reconnecting, finish association (fresh static scan at 4.0s; DHCP deferred to 12s)
+  // If waking from sleep or reconnecting, finish association (fresh static scan at 4.0s; DHCP deferred to 9.0s)
   uint32_t waitStart = millis();
   while (WiFi.status() != WL_CONNECTED && (millis() - waitStart) < WIFI_CONNECT_TIMEOUT_MS) {
     const uint32_t elapsed = millis() - waitStart;
@@ -722,8 +722,8 @@ static void maintainWifiHealth(uint32_t now) {
   if (gWifiLostSinceMs == 0) gWifiLostSinceMs = now;
   if (now - gLastRetryMs >= WIFI_RETRY_INTERVAL_MS) {
     gLastRetryMs = now;
-    WiFi.disconnect(false);
-    delay(25);
+    WiFi.disconnect(false, true);
+    delay(150);
     WiFi.begin(WIFI_SSID, WIFI_PASS);
   }
   if (!usb_serial_jtag_is_connected() && (now - gWifiLostSinceMs >= WIFI_OFFLINE_SLEEP_MS)) {
@@ -1266,6 +1266,13 @@ void setup() {
   gPttTrueMode = prefs.getBool("ptt_true", true);
   gPttTailMs = constrain(prefs.getUShort("ptt_tail", DEFAULT_PTT_TAIL_MS), static_cast<uint16_t>(50), static_cast<uint16_t>(400));
   gHapticEnabled = prefs.getBool("haptic_en", true);
+  if (prefs.getUChar("hap_mig", 0) < 1) {
+    const uint16_t oldHap = prefs.getUShort("hap_ms", DEFAULT_HAPTIC_MS);
+    if (oldHap <= 120) {
+      prefs.putUShort("hap_ms", DEFAULT_HAPTIC_MS);
+    }
+    prefs.putUChar("hap_mig", 1);
+  }
   gHapticMs = constrain(prefs.getUShort("hap_ms", DEFAULT_HAPTIC_MS), static_cast<uint16_t>(40), static_cast<uint16_t>(300));
   haptic.init(PIN_HAPTIC, gHapticEnabled);
   haptic.setBaseMs(gHapticMs);

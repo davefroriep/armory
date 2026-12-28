@@ -173,4 +173,74 @@ describe('Room API helpers and store', () => {
     ]);
     fetchMock.mockRestore();
   });
+
+  it('sends wallboard_reload and music control actions and syncs music state', async () => {
+    const sentPayloads: unknown[] = [];
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation((_input, init) => {
+      const body = JSON.parse(String(init?.body || '{}'));
+      sentPayloads.push(body);
+      const isLiked = body.action === 'like' ? true : body.action === 'dislike' ? false : false;
+      const isPaused = body.action === 'toggle';
+      return Promise.resolve(new Response(JSON.stringify({
+        ok: true,
+        message: `${body.domain}:${body.action}`,
+        room: {
+          ok: true,
+          audio: { ok: true, power: 'ON', volumeAbs: 60, volumeDb: -20, volumeMaxAbs: 80, activePreset: 'music_5ch' },
+          lights: [],
+          fans: [],
+          displays: {
+            hdmiOut: '1',
+            mainTv: { label: 'Hisense', available: true, input: 'hdmi2' },
+            spinTv: { label: 'Spin TV', available: true },
+            wallboard: { label: 'Wallboard', available: true },
+          },
+          music: {
+            available: true,
+            target: 'cube',
+            online: true,
+            title: body.action === 'quick_mix' ? 'Surprise Anthem' : 'Thunderstruck',
+            artist: 'AC/DC',
+            videoId: 'v2AC41dglnM',
+            isPaused,
+            liked: isLiked,
+          },
+        },
+      }), { status: 200 }));
+    });
+
+    const wbRes = await roomStore.send({ domain: 'displays', action: 'wallboard_reload' });
+    expect(wbRes.ok).toBe(true);
+
+    const toggleRes = await roomStore.send({ domain: 'music', action: 'toggle' });
+    expect(toggleRes.ok).toBe(true);
+    expect(roomStore.state?.music?.isPaused).toBe(true);
+    expect(roomStore.state?.music?.title).toBe('Thunderstruck');
+
+    await roomStore.send({ domain: 'music', action: 'previous' });
+    await roomStore.send({ domain: 'music', action: 'next' });
+
+    const mixRes = await roomStore.send({ domain: 'music', action: 'quick_mix', mixId: 'surprise' });
+    expect(mixRes.ok).toBe(true);
+    expect(roomStore.state?.music?.title).toBe('Surprise Anthem');
+
+    const likeRes = await roomStore.send({ domain: 'music', action: 'like' });
+    expect(likeRes.ok).toBe(true);
+    expect(roomStore.state?.music?.liked).toBe(true);
+
+    const dislikeRes = await roomStore.send({ domain: 'music', action: 'dislike' });
+    expect(dislikeRes.ok).toBe(true);
+    expect(roomStore.state?.music?.liked).toBe(false);
+
+    expect(sentPayloads).toEqual([
+      { domain: 'displays', action: 'wallboard_reload' },
+      { domain: 'music', action: 'toggle' },
+      { domain: 'music', action: 'previous' },
+      { domain: 'music', action: 'next' },
+      { domain: 'music', action: 'quick_mix', mixId: 'surprise' },
+      { domain: 'music', action: 'like' },
+      { domain: 'music', action: 'dislike' },
+    ]);
+    fetchMock.mockRestore();
+  });
 });

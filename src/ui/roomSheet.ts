@@ -94,6 +94,7 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
 
   let pollTimer: ReturnType<typeof setInterval> | null = null;
   let followUpRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+  let musicRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   let offStore = (): void => {};
 
   const sh = openSheet('<div id="roomBody"></div>', {
@@ -104,6 +105,7 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
       clearPwrArm();
       if (pollTimer) clearInterval(pollTimer);
       if (followUpRefreshTimer) clearTimeout(followUpRefreshTimer);
+      if (musicRefreshTimer) clearTimeout(musicRefreshTimer);
       offStore();
       activeRoomSheet = null;
     },
@@ -161,6 +163,19 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
       </div>
     </section>
 
+    <section class="rm-sec" id="rmMusicSec">
+      <div class="rm-sec-h"><span>MUSIC</span><b id="rmMusicLbl">YouTube</b></div>
+      <div class="rm-music-now" id="rmMusicNow"><span class="rm-m-idle">Idle — tap ▶ or Mix to start</span></div>
+      <div class="rm-music-row" id="rmMusicRow">
+        <button class="rm-mbtn" type="button" data-music="previous" aria-label="Previous track">⏮</button>
+        <button class="rm-mbtn" id="rmMusicToggle" type="button" data-music="toggle" aria-label="Play or pause">▶</button>
+        <button class="rm-mbtn" type="button" data-music="next" aria-label="Next track">⏭</button>
+        <button class="rm-mbtn rm-mbtn-mix" type="button" data-music="quick_mix">🔥 Mix</button>
+        <button class="rm-mbtn" id="rmMusicLike" type="button" data-music="like" aria-label="Like track">👍</button>
+        <button class="rm-mbtn" type="button" data-music="dislike" aria-label="Dislike track">👎</button>
+      </div>
+    </section>
+
     <section class="rm-sec">
       <div class="rm-sec-h"><span>DISPLAYS &amp; WALLBOARD</span><b id="rmHdmiLbl">--</b></div>
       <div class="rm-sub-row" id="rmTvRow">
@@ -180,8 +195,9 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
         </div>
       </div>
       <div class="rm-wb-row" id="rmWbRow">
-        <button class="rm-dbtn" type="button" data-disp="wallboard_on">📺 Wallboard Wake</button>
-        <button class="rm-dbtn" type="button" data-disp="wallboard_off">🌙 Wallboard Sleep</button>
+        <button class="rm-dbtn" type="button" data-disp="wallboard_on">📺 Wake / Relaunch</button>
+        <button class="rm-dbtn" type="button" data-disp="wallboard_reload">↻ Reload</button>
+        <button class="rm-dbtn" type="button" data-disp="wallboard_off">🌙 Sleep</button>
       </div>
     </section>
 
@@ -286,6 +302,29 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
     const muteBtn = q('rmMuteBtn');
     muteBtn.classList.toggle('on', muted);
     muteBtn.textContent = muted ? '🔊 Unmute' : '🔇 Mute';
+
+    const m = st.music;
+    q('rmMusicSec').hidden = m?.available === false;
+    const tgtLbl = m?.target === 'pc' ? 'PC' : m?.target === 'cube' ? 'Cube' : 'YouTube';
+    const titleTxt = (m?.title || '').trim();
+    const artistTxt = (m?.artist || '').trim();
+    const hasTrack = titleTxt.length > 0;
+    const isPaused = Boolean(m?.isPaused);
+    q('rmMusicLbl').textContent = hasTrack
+      ? (isPaused ? `${tgtLbl} · Paused` : tgtLbl)
+      : (m?.online === false ? `${tgtLbl} · Idle` : tgtLbl);
+    const nowEl = q('rmMusicNow');
+    if (hasTrack) {
+      nowEl.innerHTML = `<b class="rm-m-title">♫ ${esc(titleTxt)}</b>${artistTxt ? `<span class="rm-m-art"> · ${esc(artistTxt)}</span>` : ''}`;
+    } else {
+      nowEl.innerHTML = '<span class="rm-m-idle">Idle — tap ▶ or Mix to start</span>';
+    }
+    const togBtn = q<HTMLButtonElement>('rmMusicToggle');
+    const playing = hasTrack && !isPaused;
+    togBtn.textContent = playing ? '⏸' : '▶';
+    togBtn.setAttribute('aria-label', playing ? 'Pause' : 'Play');
+    togBtn.classList.toggle('on', playing);
+    q('rmMusicLike').classList.toggle('on', Boolean(m?.liked));
 
     const hdmi = String(st.displays?.hdmiOut || '').toUpperCase();
     const tvInput = String(st.displays?.mainTv?.input || '').toLowerCase();
@@ -421,6 +460,62 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
       return;
     }
 
+    const mBtn = t.closest<HTMLElement>('[data-music]');
+    if (mBtn) {
+      const act = mBtn.dataset.music as 'toggle' | 'next' | 'previous' | 'quick_mix' | 'like' | 'dislike';
+      const m = roomStore.state?.music;
+      const prevPaused = m?.isPaused;
+      const prevLiked = m?.liked;
+      const hadTrack = Boolean(m?.title && m.title.trim());
+
+      if (act === 'toggle' && m && hadTrack) {
+        m.isPaused = !m.isPaused;
+        paint();
+      } else if (act === 'like' && m && hadTrack) {
+        m.liked = !m.liked;
+        paint();
+      } else if (act === 'dislike' && m) {
+        m.liked = false;
+        paint();
+      }
+
+      mBtn.classList.add('busy');
+      const payload = act === 'quick_mix'
+        ? ({ domain: 'music', action: 'quick_mix', mixId: 'surprise' } as const)
+        : ({ domain: 'music', action: act } as const);
+      const fallbackMsg: Record<typeof act, string> = {
+        previous: 'Previous track',
+        toggle: hadTrack ? (prevPaused ? 'Resumed' : 'Paused') : 'Starting music…',
+        next: 'Next track',
+        quick_mix: 'Starting Surprise Mix…',
+        like: prevLiked ? 'Removed like' : 'Liked track',
+        dislike: 'Disliked · skipping',
+      };
+
+      void roomStore.send(payload).then((r) => {
+        if (!r.ok && !r.room && roomStore.state?.music) {
+          if (act === 'toggle') roomStore.state.music.isPaused = prevPaused;
+          if (act === 'like' || act === 'dislike') roomStore.state.music.liked = prevLiked;
+          paint();
+        }
+        toast(r.ok ? (r.message || fallbackMsg[act]) : (r.error || 'Music action failed'));
+        if (
+          r.ok
+          && !dead
+          && (act === 'next' || act === 'previous' || act === 'quick_mix' || act === 'dislike' || (act === 'toggle' && !hadTrack))
+        ) {
+          if (musicRefreshTimer) clearTimeout(musicRefreshTimer);
+          musicRefreshTimer = setTimeout(() => {
+            musicRefreshTimer = null;
+            if (!dead && !document.hidden) void roomStore.refresh(false);
+          }, 1500);
+        }
+      }).finally(() => {
+        if (!dead) mBtn.classList.remove('busy');
+      });
+      return;
+    }
+
     const dBtn = t.closest<HTMLElement>('[data-disp]');
     if (dBtn) {
       const act = dBtn.dataset.disp as
@@ -431,7 +526,8 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
         | 'tv_hdmi2'
         | 'tv_home'
         | 'wallboard_on'
-        | 'wallboard_off';
+        | 'wallboard_off'
+        | 'wallboard_reload';
       const prevHdmi = roomStore.state?.displays?.hdmiOut;
       const prevTvInput = roomStore.state?.displays?.mainTv?.input;
       if (act === 'monitor1' || act === 'monitor2' || act === 'monitor_auto') {
@@ -445,6 +541,11 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
         }
         paint();
       }
+      const dispFallback: Partial<Record<typeof act, string>> = {
+        wallboard_on: 'Wallboard waking / relaunching',
+        wallboard_reload: 'Reloading wallboard',
+        wallboard_off: 'Wallboard sleeping',
+      };
       void roomStore.send({ domain: 'displays', action: act }).then((r) => {
         if (!r.ok && !r.room && roomStore.state?.displays) {
           if (prevHdmi !== undefined) roomStore.state.displays.hdmiOut = prevHdmi;
@@ -453,7 +554,7 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
           }
           paint();
         }
-        toast(r.ok ? (r.message || act) : (r.error || 'Display action failed'));
+        toast(r.ok ? (r.message || dispFallback[act] || act) : (r.error || 'Display action failed'));
       });
       return;
     }

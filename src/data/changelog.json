@@ -1,5 +1,15 @@
 [
   {
+    "tag": "v0.266",
+    "date": "2026-12-28",
+    "title": "Room Pill Music Controls, Wallboard Reload & Jarvis Music Upgrades",
+    "changes": [
+      "Added a compact Music mini-bar right inside the shared Room bottom sheet (Home and all indoor workout modalities) showing the live Now Playing track with 1-tap Previous, Play/Pause, Next, Surprise Mix, Like, and Dislike buttons.",
+      "Upgraded the Room sheet's Wallboard controls to Wake / Relaunch, a dedicated Reload button for the Fire TV wallboard page, and Sleep side by side.",
+      "Upgraded the Wallboard Music sidebar and Jarvis voice music commands with synced playback state, quick-mix launching, and track liking."
+    ]
+  },
+  {
     "tag": "v0.265",
     "date": "2026-12-28",
     "title": "Full Zero-APK OTA Programming (Custom Workouts, Plans & Freestyle Prefs)",

@@ -3029,6 +3029,73 @@ class FireTvAdbController:
                 "message": f"Slept {cur_model or ser}",
             }
 
+    def reload_page(self, cfg: WallboardConfig) -> dict[str, Any]:
+        """Send ADB `KEYCODE_MENU` to the Wallboard Fire TV to reload the page cleanly without sleeping."""
+        ser = self.serial(cfg)
+        if not cfg.enabled or not ser:
+            state = "disabled" if not cfg.enabled else "unconfigured"
+            msg = "Fire TV IP not configured yet" if not ser else "Wallboard ADB disabled"
+            return {
+                "ok": False,
+                "configured": bool(ser),
+                "state": state,
+                "serial": ser,
+                "error": msg,
+                "message": msg,
+            }
+        with self.op_lock:
+            st, detail = self._connect_and_status(ser)
+            if st != "device":
+                self._evict_serial(ser)
+                msg = (
+                    self._offline_diagnostic_message(ser, detail)
+                    if st == "offline"
+                    else f"Reload failed ({st}): {detail}"
+                )
+                with self.state_lock:
+                    self.adb_state = st
+                    self.last_error = msg
+                return {
+                    "ok": False,
+                    "configured": True,
+                    "state": st,
+                    "serial": ser,
+                    "error": msg,
+                    "message": msg,
+                }
+            try:
+                rc, out, err = self._run(
+                    ["-s", ser, "shell", "input", "keyevent", "KEYCODE_MENU"],
+                    timeout=5.0,
+                )
+            finally:
+                self.disconnect_serial(ser)
+            if rc != 0:
+                msg = f"Wallboard reload keyevent failed: {(err or out).strip()}"
+                with self.state_lock:
+                    self.last_error = msg
+                return {
+                    "ok": False,
+                    "configured": True,
+                    "state": self.adb_state,
+                    "serial": ser,
+                    "error": msg,
+                    "message": msg,
+                }
+            with self.state_lock:
+                self.last_action = "reload (KEYCODE_MENU)"
+                self.last_error = ""
+                cur_model = self.last_model
+            return {
+                "ok": True,
+                "configured": True,
+                "state": self.adb_state,
+                "serial": ser,
+                "model": cur_model,
+                "keyevent": "KEYCODE_MENU",
+                "message": f"Reloaded {cur_model or ser}",
+            }
+
     def check_timers(
         self,
         cfg: WallboardConfig,
@@ -16355,6 +16422,11 @@ class ArmoryCamService:
             cfg = WallboardConfig.from_dict(self.wallboard_cfg.to_dict())
         return self.adb.schedule_sleep(cfg, delay_sec=0.0, reason="display_off")
 
+    def _reload_wallboard_sync(self) -> dict[str, Any]:
+        with self.lock:
+            cfg = WallboardConfig.from_dict(self.wallboard_cfg.to_dict())
+        return self.adb.reload_page(cfg)
+
     def _fetch_matter_bridge_status(self, *, force: bool = False, max_age_sec: float = 2.0) -> dict[str, Any] | None:
         """Fetch Matter Bridge (:8787/api/status) with a short cache for live Armory Lights/Fan states."""
         with self._matter_bridge_lock:
@@ -16458,9 +16530,37 @@ class ArmoryCamService:
         with self.lock:
             wb_cfg = WallboardConfig.from_dict(self.wallboard_cfg.to_dict())
 
+        music_snap: dict[str, Any]
+        try:
+            if getattr(self, "yt_music", None) is not None and hasattr(self.yt_music, "get_compact_room_music"):
+                music_snap = self.yt_music.get_compact_room_music(timeout=0.5)
+            else:
+                music_snap = {
+                    "available": False,
+                    "target": "",
+                    "online": False,
+                    "title": "",
+                    "artist": "",
+                    "videoId": "",
+                    "isPaused": True,
+                    "liked": False,
+                }
+        except Exception:
+            music_snap = {
+                "available": False,
+                "target": "",
+                "online": False,
+                "title": "",
+                "artist": "",
+                "videoId": "",
+                "isPaused": True,
+                "liked": False,
+            }
+
         return {
             "ok": True,
             "audio": audio,
+            "music": music_snap,
             "lights": [
                 {
                     "id": "armory_lights",
@@ -16594,6 +16694,10 @@ class ArmoryCamService:
                 res = self.displays.execute("wallboard", sub)
                 res["message"] = ("Wallboard waking" if sub == "on" else "Wallboard sleeping") if res.get("ok") else res.get("error")
                 code = 200 if res.get("ok") else 502
+            elif action == "wallboard_reload":
+                res = self._reload_wallboard_sync()
+                res["message"] = res.get("message") or ("Wallboard reloaded" if res.get("ok") else res.get("error"))
+                code = 200 if res.get("ok") else 502
             elif action in ("spin_on", "spin_off"):
                 sub = "on" if action == "spin_on" else "off"
                 res = self.displays.execute("spin", sub)
@@ -16612,6 +16716,34 @@ class ArmoryCamService:
                 res = self.displays.execute("tv", sub_map[action])
                 res["message"] = lbl_map[action] if res.get("ok") else res.get("error")
                 code = 200 if res.get("ok") else 502
+
+        elif domain == "music":
+            if action in ("toggle", "next", "previous"):
+                res = self.yt_music.control(action)
+                lbls = {"toggle": "Play/Pause", "next": "Next track", "previous": "Previous track"}
+                if res.get("ok") and not res.get("message"):
+                    res["message"] = lbls.get(action, action)
+            elif action == "quick_mix":
+                mix_id = str(body.get("id") or body.get("mixId") or "surprise").strip()
+                res = self.yt_music.play_quick_mix(mix_id)
+            elif action == "like":
+                trk = body.get("track") if isinstance(body.get("track"), dict) else None
+                res = self.yt_music.like_track(trk)
+                if res.get("ok") and not res.get("message"):
+                    res["message"] = "Saved to Gym Bangers" if res.get("liked") else "Removed like"
+            elif action == "dislike":
+                trk = body.get("track") if isinstance(body.get("track"), dict) else None
+                skip_flag = bool(body.get("skip", True))
+                res = self.yt_music.dislike_track(trk, skip=skip_flag)
+                if res.get("ok") and not res.get("message"):
+                    res["message"] = "Skipped and banned" if res.get("skipped") else "Track banned"
+            else:
+                res = {"ok": False, "error": f"Unsupported action: music:{action}"}
+            if res.get("ok"):
+                code = 200
+            else:
+                err_low = str(res.get("error") or "").lower()
+                code = 400 if any(k in err_low for k in ("unknown", "invalid", "no song", "unsupported", "empty")) else 502
 
         elif domain == "fans":
             fan_id = str(body.get("id") or "").strip()
@@ -16647,7 +16779,7 @@ class ArmoryCamService:
 
         room_state = self.get_room_state(
             force=(domain in ("lights", "fans")),
-            matter_max_age=(15.0 if domain == "audio" else 2.0),
+            matter_max_age=(15.0 if domain in ("audio", "music") else 2.0),
         )
         out = {
             **res,
@@ -17074,7 +17206,7 @@ class ArmoryCamService:
             err_msg = str(res.get("error") or "Display command failed").strip()
             speech = "" if silent else (raw_speech if ok else err_msg)
             ack_label = raw_speech or str(res.get("message") or "Done").strip()
-            return {
+            out_voice: dict[str, Any] = {
                 "handled": True,
                 "ok": ok,
                 "target": parsed["target"],
@@ -17084,6 +17216,9 @@ class ArmoryCamService:
                 "ackText": f"✓ {ack_label}" if ok else f"✗ {err_msg}",
                 "result": res,
             }
+            if parsed["target"] == "music" and parsed["action"] == "now_playing":
+                out_voice["alwaysReadback"] = True
+            return out_voice
 
         if self.role not in ("all", "clips"):
             return None
@@ -21037,7 +21172,16 @@ def create_app(service: ArmoryCamService) -> Flask:
         err = str(res.get("error") or "").lower()
         if "not found" in err:
             return resp, 404
-        if "required" in err or "empty" in err or "invalid" in err or "unknown" in err or "no tracks" in err or "no song" in err or "enter a" in err:
+        if (
+            "required" in err
+            or "empty" in err
+            or "invalid" in err
+            or "unknown" in err
+            or "no tracks" in err
+            or "no song" in err
+            or "enter a" in err
+            or "no unbanned" in err
+        ):
             return resp, 400
         return resp, 502
 
@@ -21141,6 +21285,71 @@ def create_app(service: ArmoryCamService) -> Flask:
         if not isinstance(body, dict):
             return _music_json({"ok": False, "error": "Invalid payload"}, 400)
         return _music_json(service.yt_music.play_quick_mix(str(body.get("id") or "")))
+
+    @app.post("/api/music/like")
+    def api_music_like() -> tuple[Response, int]:
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return _music_json({"ok": False, "error": "Invalid payload"}, 400)
+        trk = body.get("track") if isinstance(body.get("track"), dict) else (body if body.get("videoId") else None)
+        return _music_json(service.yt_music.like_track(trk))
+
+    @app.post("/api/music/dislike")
+    def api_music_dislike() -> tuple[Response, int]:
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return _music_json({"ok": False, "error": "Invalid payload"}, 400)
+        trk = body.get("track") if isinstance(body.get("track"), dict) else (body if body.get("videoId") else None)
+        skip_flag = bool(body.get("skip", True))
+        return _music_json(service.yt_music.dislike_track(trk, skip=skip_flag))
+
+    @app.post("/api/music/similar")
+    def api_music_similar() -> tuple[Response, int]:
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return _music_json({"ok": False, "error": "Invalid payload"}, 400)
+        try:
+            cnt = max(4, min(25, int(body.get("count") or 10)))
+        except (TypeError, ValueError):
+            cnt = 10
+        return _music_json(service.yt_music.play_similar_to_current(count=cnt))
+
+    @app.post("/api/music/playlists/import")
+    def api_music_playlists_import() -> tuple[Response, int]:
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return _music_json({"ok": False, "error": "Invalid payload"}, 400)
+        url_or_id = str(body.get("url") or body.get("playlistId") or body.get("urlOrId") or "").strip()
+        name = str(body.get("name") or "").strip()
+        return _music_json(service.yt_music.import_youtube_playlist(url_or_id, name=name))
+
+    @app.get("/api/music/taste")
+    def api_music_taste_get() -> tuple[Response, int]:
+        return _music_json(service.yt_music.get_taste(), 200)
+
+    @app.post("/api/music/taste")
+    def api_music_taste_post() -> tuple[Response, int]:
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return _music_json({"ok": False, "error": "Invalid payload"}, 400)
+        return _music_json(service.yt_music.save_taste(body))
+
+    @app.get("/api/music/settings")
+    def api_music_settings_get() -> tuple[Response, int]:
+        return _music_json({"ok": True, "settings": service.yt_music.get_settings()}, 200)
+
+    @app.post("/api/music/settings")
+    def api_music_settings_post() -> tuple[Response, int]:
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return _music_json({"ok": False, "error": "Invalid payload"}, 400)
+        return _music_json(service.yt_music.update_settings(body))
+
+    @app.get("/music/taste")
+    def music_taste_page() -> Response:
+        resp = Response(_load_web_html("music_taste.html"), mimetype="text/html; charset=utf-8")
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
 
     @app.get("/api/audio/vol")
     def api_audio_vol_get() -> tuple[Response, int]:

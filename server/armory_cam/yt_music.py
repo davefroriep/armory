@@ -16,6 +16,7 @@ import subprocess
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
@@ -58,13 +59,129 @@ FALLBACK_GYM_SEARCHES: tuple[str, ...] = (
 )
 
 QUICK_MIX_PRESETS: tuple[dict[str, str], ...] = (
-    {"id": "surprise", "label": "Surprise Gym Mix", "icon": "🔥", "query": "", "kind": "ai_mix", "desc": "Fresh 12-video AI mix"},
-    {"id": "big_bootie", "label": "Big Bootie Mix", "icon": "🎉", "query": "Big Bootie Mix", "kind": "search", "desc": "Official Two Friends drop"},
-    {"id": "rock_metal", "label": "Rock & Metal", "icon": "🎸", "query": "high energy gym rock alternative and metal lifting anthems", "kind": "ai_mix", "desc": "12 lifting rock videos"},
-    {"id": "hiphop_90s", "label": "90s / 00s Hip-Hop", "icon": "🎤", "query": "90s and 2000s hip hop rap gym workout bangers", "kind": "ai_mix", "desc": "12 classic rap videos"},
-    {"id": "edm_mashups", "label": "EDM & Mashups", "icon": "⚡", "query": "high tempo EDM festival dance workout mashups", "kind": "ai_mix", "desc": "12 high-tempo videos"},
-    {"id": "classic_rock", "label": "Stadium Rock", "icon": "🏟️", "query": "classic stadium rock and iconic live concert anthems", "kind": "ai_mix", "desc": "12 classic & live cuts"},
+    {"id": "surprise", "label": "Surprise Gym Mix", "icon": "🔥", "query": "", "kind": "ai_mix", "desc": "Fresh 12-video AI mix", "playlistId": ""},
+    {"id": "big_bootie", "label": "Big Bootie Mix", "icon": "🎉", "query": "Big Bootie Mix", "kind": "search", "desc": "Official Two Friends drop", "playlistId": ""},
+    {"id": "rock_metal", "label": "Rock & Metal", "icon": "🎸", "query": "high energy gym rock alternative and metal lifting anthems", "kind": "ai_mix", "desc": "12 lifting rock videos", "playlistId": ""},
+    {"id": "hiphop_90s", "label": "90s / 00s Hip-Hop", "icon": "🎤", "query": "90s and 2000s hip hop rap gym workout bangers", "kind": "ai_mix", "desc": "12 classic rap videos", "playlistId": ""},
+    {"id": "edm_mashups", "label": "EDM & Mashups", "icon": "⚡", "query": "high tempo EDM festival dance workout mashups", "kind": "ai_mix", "desc": "12 high-tempo videos", "playlistId": ""},
+    {"id": "classic_rock", "label": "Stadium Rock", "icon": "🏟️", "query": "classic stadium rock and iconic live concert anthems", "kind": "ai_mix", "desc": "12 classic & live cuts", "playlistId": ""},
 )
+
+TASTE_DECK: tuple[dict[str, str], ...] = (
+    # Rock / Alt (5)
+    {"id": "linkin_park", "name": "Linkin Park", "genre": "Rock/Alt", "icon": "🎸", "sample": "Numb / Encore · Faint · Bleed It Out"},
+    {"id": "foo_fighters", "name": "Foo Fighters", "genre": "Rock/Alt", "icon": "🔥", "sample": "Everlong · The Pretender · My Hero"},
+    {"id": "ratm", "name": "Rage Against the Machine", "genre": "Rock/Alt", "icon": "⚡", "sample": "Killing in the Name · Bulls on Parade"},
+    {"id": "audioslave", "name": "Audioslave", "genre": "Rock/Alt", "icon": "🤘", "sample": "Show Me How to Live · Cochise"},
+    {"id": "rhcp", "name": "Red Hot Chili Peppers", "genre": "Rock/Alt", "icon": "🌶️", "sample": "Can't Stop · Give It Away · Dani California"},
+    # Classic / Stadium Rock (5)
+    {"id": "acdc", "name": "AC/DC", "genre": "Classic/Stadium Rock", "icon": "⚡", "sample": "Thunderstruck · Back in Black · Shoot to Thrill"},
+    {"id": "queen", "name": "Queen", "genre": "Classic/Stadium Rock", "icon": "👑", "sample": "We Will Rock You · Don't Stop Me Now"},
+    {"id": "gnr", "name": "Guns N' Roses", "genre": "Classic/Stadium Rock", "icon": "🌹", "sample": "Welcome to the Jungle · Paradise City"},
+    {"id": "journey", "name": "Journey", "genre": "Classic/Stadium Rock", "icon": "🏟️", "sample": "Separate Ways · Don't Stop Believin'"},
+    {"id": "led_zeppelin", "name": "Led Zeppelin", "genre": "Classic/Stadium Rock", "icon": "🥁", "sample": "Immigrant Song · Whole Lotta Love"},
+    # 90s / 00s Hip-Hop (5)
+    {"id": "eminem", "name": "Eminem", "genre": "90s/00s Hip-Hop", "icon": "🎤", "sample": "Till I Collapse · Lose Yourself · Cinderella Man"},
+    {"id": "jay_z", "name": "Jay-Z", "genre": "90s/00s Hip-Hop", "icon": "💎", "sample": "99 Problems · Encore · Public Service Announcement"},
+    {"id": "dmx", "name": "DMX", "genre": "90s/00s Hip-Hop", "icon": "🐕", "sample": "X Gon' Give It to Ya · Ruff Ryders' Anthem"},
+    {"id": "50_cent", "name": "50 Cent", "genre": "90s/00s Hip-Hop", "icon": "💰", "sample": "In Da Club · Many Men · Patiently Waiting"},
+    {"id": "dre_snoop", "name": "Dr. Dre & Snoop Dogg", "genre": "90s/00s Hip-Hop", "icon": "🎧", "sample": "Still D.R.E. · The Next Episode · Forgot About Dre"},
+    # Modern Rap (4)
+    {"id": "kendrick", "name": "Kendrick Lamar", "genre": "Modern Rap", "icon": "🏆", "sample": "HUMBLE. · DNA. · Not Like Us"},
+    {"id": "travis_scott", "name": "Travis Scott", "genre": "Modern Rap", "icon": "🚀", "sample": "SICKO MODE · FE!N · goosebumps"},
+    {"id": "drake", "name": "Drake", "genre": "Modern Rap", "icon": "🦉", "sample": "Nonstop · Energy · Knife Talk"},
+    {"id": "future_metro", "name": "Future & Metro Boomin", "genre": "Modern Rap", "icon": "🦅", "sample": "Like That · Superhero · Mask Off"},
+    # EDM / Mashups (5)
+    {"id": "two_friends", "name": "Two Friends / Big Bootie Mix", "genre": "EDM/Mashups", "icon": "🎉", "sample": "Big Bootie Mix Vol. 21–27 · High-Energy Mashups"},
+    {"id": "fred_again", "name": "Fred again..", "genre": "EDM/Mashups", "icon": "🎛️", "sample": "Rumble · Turn On The Lights again.. · leavemealone"},
+    {"id": "calvin_harris", "name": "Calvin Harris", "genre": "EDM/Mashups", "icon": "⚡", "sample": "Summer · Feel So Close · Miracle"},
+    {"id": "tiesto", "name": "Tiësto", "genre": "EDM/Mashups", "icon": "🔊", "sample": "The Business · Red Lights · 10:35"},
+    {"id": "skrillex", "name": "Skrillex", "genre": "EDM/Mashups", "icon": "💥", "sample": "Bangarang · Rumble · Make It Bun Dem"},
+    # Metal (4)
+    {"id": "metallica", "name": "Metallica", "genre": "Metal", "icon": "🤘", "sample": "Enter Sandman · Master of Puppets · Fuel"},
+    {"id": "soad", "name": "System of a Down", "genre": "Metal", "icon": "🔥", "sample": "Chop Suey! · B.Y.O.B. · Toxicity"},
+    {"id": "disturbed", "name": "Disturbed", "genre": "Metal", "icon": "⛓️", "sample": "Down with the Sickness · Indestructible · Stricken"},
+    {"id": "slipknot", "name": "Slipknot", "genre": "Metal", "icon": "🎭", "sample": "Duality · Psychosocial · Before I Forget"},
+    # Country (3)
+    {"id": "morgan_wallen", "name": "Morgan Wallen", "genre": "Country", "icon": "🤠", "sample": "Whiskey Glasses · Up Down · Last Night"},
+    {"id": "luke_combs", "name": "Luke Combs", "genre": "Country", "icon": "🍺", "sample": "Beer Never Broke My Heart · When It Rains It Pours"},
+    {"id": "chris_stapleton", "name": "Chris Stapleton", "genre": "Country", "icon": "🎸", "sample": "Parachute · White Horse · Tennessee Whiskey"},
+    # Pop-Punk (3)
+    {"id": "blink_182", "name": "Blink-182", "genre": "Pop-Punk", "icon": "🛹", "sample": "All The Small Things · Dammit · First Date"},
+    {"id": "green_day", "name": "Green Day", "genre": "Pop-Punk", "icon": "💣", "sample": "American Idiot · Basket Case · Holiday"},
+    {"id": "fall_out_boy", "name": "Fall Out Boy", "genre": "Pop-Punk", "icon": "🔥", "sample": "Centuries · Sugar, We're Goin Down · My Songs Know"},
+    # Live Anthems (2)
+    {"id": "phil_collins_live", "name": "Phil Collins (Live)", "genre": "Live Anthems", "icon": "🥁", "sample": "In The Air Tonight (Live) · Sussudio (Live)"},
+    {"id": "mumford_live", "name": "Mumford & Sons (Live)", "genre": "Live Anthems", "icon": "🎻", "sample": "I Will Wait (Live) · Little Lion Man (Live)"},
+)
+
+_PLAYLIST_ID_RAW_RE = re.compile(r"^(?:(?:PL|RD|OLAK|UU|FL|WL|LL|LM)[A-Za-z0-9_-]{4,96}|[A-Za-z0-9_-]{12,100})$")
+
+
+def extract_youtube_playlist_id(url_or_id: str) -> str:
+    """Extract a YouTube `list=` playlist ID from a URL or validate a raw playlist ID."""
+    raw = str(url_or_id or "").strip()
+    if not raw:
+        return ""
+    if "list=" in raw or raw.lower().startswith(("http://", "https://")) or "youtube.com" in raw.lower() or "youtu.be" in raw.lower():
+        try:
+            candidate = raw if "://" in raw else f"https://{raw}"
+            parsed = urllib.parse.urlparse(candidate)
+            qs = urllib.parse.parse_qs(parsed.query)
+            vals = qs.get("list") or []
+            if vals:
+                pid = str(vals[0] or "").strip()
+                if re.fullmatch(r"[A-Za-z0-9_-]{2,100}", pid):
+                    return pid
+        except Exception:
+            pass
+        m = re.search(r"[?&]list=([A-Za-z0-9_-]{2,100})", raw)
+        if m:
+            return m.group(1)
+        return ""
+    if _PLAYLIST_ID_RAW_RE.fullmatch(raw):
+        return raw
+    return ""
+
+
+def _default_ytm_playlist_loader(playlist_id: str, limit: int = 50) -> dict[str, Any]:
+    from ytmusicapi import YTMusic  # type: ignore[import-untyped]
+
+    return YTMusic().get_playlist(playlist_id, limit=max(1, min(50, int(limit or 50))))
+
+
+def build_taste_prompt_notes(taste: dict[str, Any] | None) -> str:
+    """Build concise, clean listener taste guidance for Gemini playlist prompts."""
+    if not isinstance(taste, dict):
+        return ""
+    parts: list[str] = []
+    liked_artists = [str(a).strip() for a in (taste.get("likedArtists") or []) if str(a).strip()][:18]
+    if liked_artists:
+        parts.append(f"Favorite artists/vibes: {', '.join(liked_artists)}.")
+    liked_vids = [v for v in (taste.get("likedVideos") or []) if isinstance(v, dict) and v.get("title")][-8:]
+    if liked_vids:
+        fav_songs = [
+            f"{str(v.get('title') or '').strip()} - {str(v.get('artist') or '').strip()}".strip(" -")
+            for v in liked_vids
+        ]
+        parts.append(f"Recent favorites: {'; '.join(fav_songs)}.")
+    custom_inc = str(taste.get("customInclude") or "").strip()[:240]
+    if custom_inc:
+        parts.append(f"Always welcome / include vibes: {custom_inc}.")
+    banned_artists = [str(a).strip() for a in (taste.get("bannedArtists") or []) if str(a).strip()][:25]
+    if banned_artists:
+        parts.append(f"NEVER include these banned artists: {', '.join(banned_artists)}.")
+    banned_vids = [v for v in (taste.get("bannedVideos") or []) if isinstance(v, dict) and v.get("title")][-15:]
+    if banned_vids:
+        ban_titles = [str(v.get("title") or "").strip() for v in banned_vids if str(v.get("title") or "").strip()]
+        if ban_titles:
+            parts.append(f"NEVER include these banned tracks: {'; '.join(ban_titles)}.")
+    custom_exc = str(taste.get("customExclude") or "").strip()[:240]
+    if custom_exc:
+        parts.append(f"Strictly avoid: {custom_exc}.")
+    if not parts:
+        return ""
+    return "Listener taste preferences: " + " ".join(parts)
 
 
 def _default_http_req(
@@ -103,7 +220,12 @@ def _load_gemini_key(secrets_path: Path | None = None) -> str:
     return ""
 
 
-def _default_ai_generate(prompt: str, count: int, secrets_path: Path | None = None) -> dict[str, Any]:
+def _default_ai_generate(
+    prompt: str,
+    count: int,
+    secrets_path: Path | None = None,
+    taste: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     api_key = _load_gemini_key(secrets_path)
     if not api_key:
         raise RuntimeError("Missing Gemini API key (tts_secrets.json / GEMINI_API_KEY)")
@@ -117,6 +239,9 @@ def _default_ai_generate(prompt: str, count: int, secrets_path: Path | None = No
         f"user asks otherwise. Avoid duplicates. Return strictly JSON with shape: "
         f'{{"name": "Short Playlist Name", "tracks": [{{"title": "Song Title", "artist": "Artist Name"}}]}}'
     )
+    taste_notes = build_taste_prompt_notes(taste)
+    if taste_notes:
+        sys_prompt = f"{sys_prompt}\n{taste_notes}"
     payload = {
         "systemInstruction": {"parts": [{"text": sys_prompt}]},
         "contents": [{"role": "user", "parts": [{"text": str(prompt).strip()}]}],
@@ -463,17 +588,21 @@ class YtMusicManager:
         keep_alive_fn: Callable[[], bool] | None = None,
         allow_network: bool = True,
         default_target: str | None = None,
+        playlist_loader: Callable[[str, int], dict[str, Any]] | None = None,
     ) -> None:
         self.base_url = str(base_url or DEFAULT_YT_MUSIC_URL).rstrip("/")
         self.root_dir = Path(root_dir) if root_dir is not None else None
         self.playlists_path = (self.root_dir / "music_playlists.json") if self.root_dir is not None else None
         self.target_path = (self.root_dir / "music_target.json") if self.root_dir is not None else None
         self.recent_path = (self.root_dir / "music_recent_openers.json") if self.root_dir is not None else None
+        self.taste_path = (self.root_dir / "music_taste.json") if self.root_dir is not None else None
+        self.settings_path = (self.root_dir / "music_settings.json") if self.root_dir is not None else None
         self.app_exe = Path(app_exe) if app_exe is not None else DEFAULT_YT_MUSIC_EXE
         self._secrets_path = secrets_path or DEFAULT_SECRETS_PATH
         self._http_req = http_req or _default_http_req
         self._ai_generate = ai_generate
         self._launch_fn = launch_fn or _default_launch_app
+        self._playlist_loader = playlist_loader or _default_ytm_playlist_loader
         self._lock = threading.RLock()
         self._playlists: list[dict[str, Any]] = []
         self._building: dict[str, dict[str, Any]] = {}
@@ -482,6 +611,8 @@ class YtMusicManager:
         self._mix_inflight: bool = False
         self._last_mix_ts: float = 0.0
         self._last_mix_res: dict[str, Any] | None = None
+        self._taste: dict[str, Any] = self._default_taste()
+        self._settings: dict[str, Any] = self._default_settings()
 
         if cube_client is not None:
             self._cube: Any | None = cube_client
@@ -506,7 +637,513 @@ class YtMusicManager:
         self._load_target()
         self._load_recent_openers()
         self._load_playlists()
+        self._load_taste()
+        self._load_settings()
         self._seed_cube_meta_from_playlists()
+
+    @staticmethod
+    def _default_taste() -> dict[str, Any]:
+        return {
+            "likedVideos": [],
+            "bannedVideos": [],
+            "likedArtists": [],
+            "bannedArtists": [],
+            "customInclude": "",
+            "customExclude": "",
+        }
+
+    @staticmethod
+    def _default_settings() -> dict[str, Any]:
+        return {
+            "openGymMix": "surprise",
+            "autoHideSec": 90,
+            "showTargetToggle": True,
+            "showWallboardNowPlaying": True,
+            "quickMixes": [dict(m) for m in QUICK_MIX_PRESETS],
+        }
+
+    @staticmethod
+    def _dedup_str_list(items: Any, *, limit: int = 120) -> list[str]:
+        if not isinstance(items, (list, tuple)):
+            return []
+        out: list[str] = []
+        seen: set[str] = set()
+        for raw in items:
+            s = re.sub(r"\s+", " ", str(raw or "")).strip()[:120]
+            if not s:
+                continue
+            key = s.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(s)
+            if len(out) >= limit:
+                break
+        return out
+
+    @staticmethod
+    def _normalize_quick_mixes(raw_list: Any) -> list[dict[str, Any]]:
+        if not isinstance(raw_list, list):
+            return [dict(m) for m in QUICK_MIX_PRESETS]
+        out: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        for idx, item in enumerate(raw_list[:6]):
+            if not isinstance(item, dict):
+                continue
+            label = str(item.get("label") or "").strip()[:48]
+            if not label:
+                continue
+            raw_id = re.sub(r"[^a-z0-9_-]+", "_", str(item.get("id") or label).strip().lower()).strip("_")[:40]
+            mid = raw_id or f"mix_{idx + 1}"
+            if mid in seen_ids:
+                mid = f"{mid[:34]}_{idx + 1}"
+            seen_ids.add(mid)
+            playlist_id = str(item.get("playlistId") or "").strip()[:48]
+            raw_kind = str(item.get("kind") or ("playlist" if playlist_id else "ai_mix")).strip().lower()
+            kind = raw_kind if raw_kind in ("ai_mix", "search", "playlist") else ("playlist" if playlist_id else "ai_mix")
+            out.append({
+                "id": mid,
+                "label": label,
+                "icon": (str(item.get("icon") or "🎵").strip()[:8] or "🎵"),
+                "query": str(item.get("query") or "").strip()[:200],
+                "kind": kind,
+                "desc": str(item.get("desc") or "").strip()[:80],
+                "playlistId": playlist_id,
+            })
+        return out if out else [dict(m) for m in QUICK_MIX_PRESETS]
+
+    def _load_taste(self) -> None:
+        if self.taste_path is None or not self.taste_path.is_file():
+            return
+        try:
+            raw = json.loads(self.taste_path.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                return
+            liked_vids: list[dict[str, Any]] = []
+            seen_l: set[str] = set()
+            for v in raw.get("likedVideos") or []:
+                if not isinstance(v, dict):
+                    continue
+                vid = str(v.get("videoId") or "").strip()
+                if not vid or not _VIDEO_ID_RE.match(vid) or vid in seen_l:
+                    continue
+                seen_l.add(vid)
+                liked_vids.append({
+                    "videoId": vid,
+                    "title": str(v.get("title") or vid).strip()[:160],
+                    "artist": str(v.get("artist") or "").strip()[:120],
+                    "thumb": str(v.get("thumb") or "").strip(),
+                    "addedAtMs": int(v.get("addedAtMs") or 0),
+                })
+            banned_vids: list[dict[str, Any]] = []
+            seen_b: set[str] = set()
+            for v in raw.get("bannedVideos") or []:
+                if not isinstance(v, dict):
+                    continue
+                vid = str(v.get("videoId") or "").strip()
+                if not vid or not _VIDEO_ID_RE.match(vid) or vid in seen_b:
+                    continue
+                seen_b.add(vid)
+                banned_vids.append({
+                    "videoId": vid,
+                    "title": str(v.get("title") or vid).strip()[:160],
+                    "artist": str(v.get("artist") or "").strip()[:120],
+                    "bannedAtMs": int(v.get("bannedAtMs") or 0),
+                })
+            with self._lock:
+                self._taste = {
+                    "likedVideos": liked_vids,
+                    "bannedVideos": banned_vids,
+                    "likedArtists": self._dedup_str_list(raw.get("likedArtists")),
+                    "bannedArtists": self._dedup_str_list(raw.get("bannedArtists")),
+                    "customInclude": str(raw.get("customInclude") or "").strip()[:400],
+                    "customExclude": str(raw.get("customExclude") or "").strip()[:400],
+                }
+        except Exception:
+            pass
+
+    def _save_taste_locked(self) -> None:
+        if self.taste_path is None:
+            return
+        try:
+            self.taste_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.taste_path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(self._taste, indent=2), encoding="utf-8")
+            tmp.replace(self.taste_path)
+        except Exception:
+            pass
+
+    def _load_settings(self) -> None:
+        if self.settings_path is None or not self.settings_path.is_file():
+            return
+        try:
+            raw = json.loads(self.settings_path.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                return
+            base = self._default_settings()
+            ogm = str(raw.get("openGymMix") or base["openGymMix"]).strip()[:80]
+            try:
+                ah = max(0, min(600, int(round(float(raw.get("autoHideSec", base["autoHideSec"]))))))
+            except (TypeError, ValueError):
+                ah = base["autoHideSec"]
+            with self._lock:
+                self._settings = {
+                    "openGymMix": ogm or "surprise",
+                    "autoHideSec": ah,
+                    "showTargetToggle": bool(raw.get("showTargetToggle", base["showTargetToggle"])),
+                    "showWallboardNowPlaying": bool(raw.get("showWallboardNowPlaying", base["showWallboardNowPlaying"])),
+                    "quickMixes": self._normalize_quick_mixes(raw.get("quickMixes")),
+                }
+        except Exception:
+            pass
+
+    def _save_settings_locked(self) -> None:
+        if self.settings_path is None:
+            return
+        try:
+            self.settings_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.settings_path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(self._settings, indent=2), encoding="utf-8")
+            tmp.replace(self.settings_path)
+        except Exception:
+            pass
+
+    def get_settings(self) -> dict[str, Any]:
+        with self._lock:
+            return json.loads(json.dumps(self._settings))
+
+    def update_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(patch, dict):
+            return {"ok": False, "error": "Invalid settings payload"}
+        with self._lock:
+            cur = json.loads(json.dumps(self._settings))
+            if "openGymMix" in patch:
+                ogm = str(patch.get("openGymMix") or "").strip()[:80]
+                cur["openGymMix"] = ogm or "surprise"
+            if "autoHideSec" in patch:
+                try:
+                    raw_ah = float(patch.get("autoHideSec"))  # type: ignore[arg-type]
+                except (TypeError, ValueError):
+                    return {"ok": False, "error": "Invalid autoHideSec value"}
+                cur["autoHideSec"] = max(0, min(600, int(round(raw_ah))))
+            if "showTargetToggle" in patch:
+                cur["showTargetToggle"] = bool(patch.get("showTargetToggle"))
+            if "showWallboardNowPlaying" in patch:
+                cur["showWallboardNowPlaying"] = bool(patch.get("showWallboardNowPlaying"))
+            if bool(patch.get("resetQuickMixes")):
+                cur["quickMixes"] = [dict(m) for m in QUICK_MIX_PRESETS]
+            elif "quickMixes" in patch:
+                if not isinstance(patch.get("quickMixes"), list):
+                    return {"ok": False, "error": "Invalid quickMixes list"}
+                cur["quickMixes"] = self._normalize_quick_mixes(patch.get("quickMixes"))
+            self._settings = cur
+            self._save_settings_locked()
+            return {"ok": True, "settings": json.loads(json.dumps(self._settings))}
+
+    def _is_video_liked(self, video_id: str) -> bool:
+        vid = str(video_id or "").strip()
+        if not vid:
+            return False
+        with self._lock:
+            return any(str(v.get("videoId")) == vid for v in self._taste.get("likedVideos") or [])
+
+    def _is_spec_banned(self, title: str, artist: str) -> bool:
+        t_low = str(title or "").strip().lower()
+        a_low = str(artist or "").strip().lower()
+        hay = f"{a_low} {t_low}".strip()
+        with self._lock:
+            banned_artists = [str(a).strip().lower() for a in (self._taste.get("bannedArtists") or []) if len(str(a).strip()) >= 2]
+        for ba in banned_artists:
+            if ba in a_low or (hay and re.search(rf"\b{re.escape(ba)}\b", hay)):
+                return True
+        return False
+
+    def _is_track_banned(self, cand: dict[str, Any]) -> bool:
+        if not isinstance(cand, dict):
+            return False
+        vid = str(cand.get("videoId") or "").strip()
+        with self._lock:
+            if vid and any(str(v.get("videoId")) == vid for v in self._taste.get("bannedVideos") or []):
+                return True
+        return self._is_spec_banned(str(cand.get("title") or ""), str(cand.get("artist") or ""))
+
+    def _taste_summary(self, current_video_id: str = "") -> dict[str, Any]:
+        with self._lock:
+            liked_vids = list(self._taste.get("likedVideos") or [])
+            banned_vids = [dict(v) for v in (self._taste.get("bannedVideos") or [])]
+            liked_artists = list(self._taste.get("likedArtists") or [])
+            banned_artists = list(self._taste.get("bannedArtists") or [])
+        cur = str(current_video_id or "").strip()
+        return {
+            "currentLiked": bool(cur and any(str(v.get("videoId")) == cur for v in liked_vids)),
+            "likedCount": len(liked_vids),
+            "bannedCount": len(banned_vids),
+            "likedArtists": liked_artists,
+            "bannedArtists": banned_artists,
+            "bannedVideos": banned_vids,
+        }
+
+    def get_taste(self) -> dict[str, Any]:
+        with self._lock:
+            snap = json.loads(json.dumps(self._taste))
+        return {
+            "ok": True,
+            **snap,
+            "deck": [dict(d) for d in TASTE_DECK],
+        }
+
+    def save_taste(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(payload, dict):
+            return {"ok": False, "error": "Invalid taste payload"}
+        action = str(payload.get("action") or "").strip().lower()
+        if not action and any(k in payload for k in ("likedArtists", "bannedArtists", "customInclude", "customExclude")):
+            action = "set_lists"
+        with self._lock:
+            if action == "save_round":
+                add_liked = self._dedup_str_list(payload.get("likedArtists"))
+                add_banned = self._dedup_str_list(payload.get("bannedArtists"))
+                add_liked_low = {a.lower() for a in add_liked}
+                add_banned_low = {a.lower() for a in add_banned}
+                cur_liked = [a for a in self._taste["likedArtists"] if a.lower() not in add_banned_low]
+                cur_banned = [a for a in self._taste["bannedArtists"] if a.lower() not in add_liked_low]
+                self._taste["likedArtists"] = self._dedup_str_list([*cur_liked, *add_liked])
+                self._taste["bannedArtists"] = self._dedup_str_list([*cur_banned, *add_banned])
+                if "customInclude" in payload:
+                    self._taste["customInclude"] = str(payload.get("customInclude") or "").strip()[:400]
+                if "customExclude" in payload:
+                    self._taste["customExclude"] = str(payload.get("customExclude") or "").strip()[:400]
+            elif action == "unban_video":
+                vid = str(payload.get("videoId") or "").strip()
+                if not vid:
+                    return {"ok": False, "error": "videoId is required"}
+                self._taste["bannedVideos"] = [
+                    v for v in self._taste["bannedVideos"] if str(v.get("videoId")) != vid
+                ]
+            elif action == "unban_artist":
+                artist = str(payload.get("artist") or "").strip().lower()
+                if not artist:
+                    return {"ok": False, "error": "artist is required"}
+                self._taste["bannedArtists"] = [
+                    a for a in self._taste["bannedArtists"] if str(a).strip().lower() != artist
+                ]
+            elif action == "set_lists":
+                if "likedArtists" in payload:
+                    self._taste["likedArtists"] = self._dedup_str_list(payload.get("likedArtists"))
+                if "bannedArtists" in payload:
+                    self._taste["bannedArtists"] = self._dedup_str_list(payload.get("bannedArtists"))
+                banned_low = {a.lower() for a in self._taste["bannedArtists"]}
+                self._taste["likedArtists"] = [a for a in self._taste["likedArtists"] if a.lower() not in banned_low]
+                if "customInclude" in payload:
+                    self._taste["customInclude"] = str(payload.get("customInclude") or "").strip()[:400]
+                if "customExclude" in payload:
+                    self._taste["customExclude"] = str(payload.get("customExclude") or "").strip()[:400]
+            elif action == "reset":
+                self._taste = self._default_taste()
+            else:
+                return {"ok": False, "error": f"Unknown taste action: {action}"}
+            self._save_taste_locked()
+            snap = json.loads(json.dumps(self._taste))
+        taste_full = {"ok": True, **snap, "deck": [dict(d) for d in TASTE_DECK]}
+        return {"ok": True, "action": action, **snap, "taste": taste_full}
+
+    def get_current_track(self) -> dict[str, Any] | None:
+        """Read currently playing song on active target (`cube` or `pc`), returning normalized track or None."""
+        if self.get_target() == "cube" and self._cube is not None:
+            try:
+                st = self._cube.get_state()
+                s = st.get("song") if isinstance(st, dict) else None
+                if isinstance(s, dict) and s.get("videoId"):
+                    return self._norm_track(s)
+            except Exception:
+                return None
+            return None
+        try:
+            sc, rc = self._call("GET", "/api/v1/song", timeout=1.5)
+            if sc == 200 and rc:
+                s = json.loads(rc)
+                if isinstance(s, dict) and s.get("videoId"):
+                    return self._norm_track(s)
+        except Exception:
+            pass
+        return None
+
+    def _ensure_gym_bangers_playlist_locked(self) -> dict[str, Any]:
+        for pl in self._playlists:
+            if str(pl.get("name") or "").strip().lower() == "gym bangers":
+                return pl
+        now_ms = int(time.time() * 1000)
+        pl = {
+            "id": f"pl_{uuid.uuid4().hex[:10]}",
+            "name": "Gym Bangers",
+            "prompt": "Auto-saved liked gym tracks",
+            "createdAtMs": now_ms,
+            "updatedAtMs": now_ms,
+            "tracks": [],
+        }
+        self._playlists.insert(0, pl)
+        self._save_playlists_locked()
+        return pl
+
+    def like_track(self, track: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Toggle like on current (or supplied) track; auto-adds newly liked Cube tracks to 'Gym Bangers'."""
+        nt = self._norm_track(track) if isinstance(track, dict) else self.get_current_track()
+        if nt is None:
+            return {"ok": False, "error": "No song currently playing"}
+        vid = nt["videoId"]
+        now_ms = int(time.time() * 1000)
+        target = self.get_target()
+
+        if target == "pc":
+            try:
+                self._call("POST", "/api/v1/like", timeout=1.6)
+            except Exception:
+                pass
+
+        with self._lock:
+            existing = [v for v in self._taste["likedVideos"] if str(v.get("videoId")) == vid]
+            if existing:
+                self._taste["likedVideos"] = [v for v in self._taste["likedVideos"] if str(v.get("videoId")) != vid]
+                liked = False
+            else:
+                self._taste["likedVideos"].append({
+                    "videoId": vid,
+                    "title": nt["title"],
+                    "artist": nt["artist"],
+                    "thumb": nt["thumb"],
+                    "addedAtMs": now_ms,
+                })
+                self._taste["bannedVideos"] = [v for v in self._taste["bannedVideos"] if str(v.get("videoId")) != vid]
+                liked = True
+            self._save_taste_locked()
+
+            if liked and target == "cube":
+                gb = self._ensure_gym_bangers_playlist_locked()
+                tracks = gb.setdefault("tracks", [])
+                if not any(str(t.get("videoId")) == vid for t in tracks):
+                    tracks.append(dict(nt))
+                    gb["updatedAtMs"] = now_ms
+                    self._save_playlists_locked()
+
+        if liked and self._cube is not None and hasattr(self._cube, "remember_tracks"):
+            try:
+                self._cube.remember_tracks([nt])
+            except Exception:
+                pass
+
+        return {
+            "ok": True,
+            "liked": liked,
+            "track": nt,
+            "taste": self.get_taste(),
+        }
+
+    def dislike_track(self, track: dict[str, Any] | None = None, *, skip: bool = True) -> dict[str, Any]:
+        """Ban current (or supplied) track from AI/search picks, remove from likes, and optionally skip immediately."""
+        nt = self._norm_track(track) if isinstance(track, dict) else self.get_current_track()
+        if nt is None:
+            return {"ok": False, "error": "No song currently playing"}
+        vid = nt["videoId"]
+        now_ms = int(time.time() * 1000)
+
+        with self._lock:
+            self._taste["likedVideos"] = [v for v in self._taste["likedVideos"] if str(v.get("videoId")) != vid]
+            self._taste["bannedVideos"] = [v for v in self._taste["bannedVideos"] if str(v.get("videoId")) != vid]
+            self._taste["bannedVideos"].append({
+                "videoId": vid,
+                "title": nt["title"],
+                "artist": nt["artist"],
+                "bannedAtMs": now_ms,
+            })
+            self._save_taste_locked()
+
+        if self.get_target() == "pc":
+            try:
+                self._call("POST", "/api/v1/dislike", timeout=1.6)
+            except Exception:
+                pass
+
+        skipped = False
+        if skip:
+            try:
+                nxt_res = self.control("next")
+                skipped = bool(nxt_res.get("ok"))
+            except Exception:
+                skipped = False
+
+        return {
+            "ok": True,
+            "banned": True,
+            "skipped": skipped,
+            "track": nt,
+            "taste": self.get_taste(),
+        }
+
+    def _run_ai_generate(self, prompt: str, count: int) -> dict[str, Any]:
+        with self._lock:
+            taste_snap = json.loads(json.dumps(self._taste))
+        if self._ai_generate is None:
+            return _default_ai_generate(prompt, count, self._secrets_path, taste=taste_snap)
+        notes = build_taste_prompt_notes(taste_snap)
+        eff_prompt = f"{prompt}\n\n{notes}" if notes else prompt
+        return self._ai_generate(eff_prompt, count)
+
+    def get_compact_room_music(self, *, timeout: float = 0.5) -> dict[str, Any]:
+        """Fast, non-blocking compact music snapshot for `/api/room/state` (never blocks >1s)."""
+        target = self.get_target()
+        online = False
+        title = ""
+        artist = ""
+        vid = ""
+        is_paused = True
+
+        if target == "cube" and self._cube is not None:
+            if isinstance(self._cube, CubeYouTubeClient):
+                # Read live Lounge-event state directly under lock (0 network latency)
+                with self._cube._lock:
+                    online = bool(self._cube._connected)
+                    cur_vid = self._cube._video_id if online else ""
+                    is_paused = (self._cube._play_state != 1) if online else True
+                if cur_vid:
+                    meta = self._cube._meta_for(cur_vid)
+                    vid = cur_vid
+                    title = str(meta.get("title") or "")
+                    artist = str(meta.get("artist") or "")
+            else:
+                try:
+                    st = self._cube.get_state()
+                    online = bool(st.get("online"))
+                    s = st.get("song") if isinstance(st, dict) else None
+                    if isinstance(s, dict):
+                        vid = str(s.get("videoId") or "")
+                        title = str(s.get("title") or "")
+                        artist = str(s.get("artist") or "")
+                        is_paused = bool(s.get("isPaused", False))
+                except Exception:
+                    online = False
+        else:
+            try:
+                sc, rc = self._call("GET", "/api/v1/song", timeout=max(0.15, min(0.8, float(timeout))))
+                if sc == 200 and rc:
+                    online = True
+                    s = json.loads(rc)
+                    if isinstance(s, dict):
+                        vid = str(s.get("videoId") or "")
+                        title = str(s.get("title") or "")
+                        artist = str(s.get("artist") or "")
+                        is_paused = bool(s.get("isPaused", False))
+            except Exception:
+                online = False
+
+        return {
+            "available": True,
+            "target": target,
+            "online": online,
+            "title": title,
+            "artist": artist,
+            "videoId": vid,
+            "isPaused": is_paused,
+            "liked": self._is_video_liked(vid),
+        }
 
     def _load_recent_openers(self) -> None:
         if self.recent_path is None or not self.recent_path.is_file():
@@ -680,13 +1317,18 @@ class YtMusicManager:
 
     def get_state(self) -> dict[str, Any]:
         """Fetch live playback + queue state for active target (`cube` or `pc`)."""
+        settings = self.get_settings()
+        quick_mixes = list(settings.get("quickMixes") or [])
         if self.get_target() == "cube" and self._cube is not None:
             st = dict(self._cube.get_state())
+            cur_vid = str(((st.get("song") or {}) if isinstance(st.get("song"), dict) else {}).get("videoId") or "")
             st["target"] = "cube"
             st["availableTargets"] = self.available_targets()
             st["playlists"] = self.list_playlists()
             st["building"] = self._building_snapshot()
-            st["quickMixes"] = [dict(m) for m in QUICK_MIX_PRESETS]
+            st["quickMixes"] = quick_mixes
+            st["settings"] = settings
+            st["taste"] = self._taste_summary(cur_vid)
             st["recent"] = self._recent_snapshot()
             return st
 
@@ -706,7 +1348,9 @@ class YtMusicManager:
                 "queue": [],
                 "playlists": self.list_playlists(),
                 "building": self._building_snapshot(),
-                "quickMixes": [dict(m) for m in QUICK_MIX_PRESETS],
+                "quickMixes": quick_mixes,
+                "settings": settings,
+                "taste": self._taste_summary(""),
                 "recent": self._recent_snapshot(),
             }
 
@@ -767,6 +1411,7 @@ class YtMusicManager:
         except Exception:
             pass
 
+        cur_vid = str((song or {}).get("videoId") or "")
         return {
             "ok": True,
             "target": "pc",
@@ -779,7 +1424,9 @@ class YtMusicManager:
             "queue": queue,
             "playlists": self.list_playlists(),
             "building": self._building_snapshot(),
-            "quickMixes": [dict(m) for m in QUICK_MIX_PRESETS],
+            "quickMixes": quick_mixes,
+            "settings": settings,
+            "taste": self._taste_summary(cur_vid),
             "recent": self._recent_snapshot(),
         }
 
@@ -1077,9 +1724,8 @@ class YtMusicManager:
         if not clean_prompt:
             return {"ok": False, "error": "Enter a mood, genre, or workout vibe"}
         eff_count = max(5, min(25, int(count or 15)))
-        ai_fn = self._ai_generate or (lambda p, c: _default_ai_generate(p, c, self._secrets_path))
         try:
-            ai_res = ai_fn(clean_prompt, eff_count)
+            ai_res = self._run_ai_generate(clean_prompt, eff_count)
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
         if not isinstance(ai_res, dict):
@@ -1104,7 +1750,7 @@ class YtMusicManager:
         start_target = self.get_target()
         if start_target == "cube" and self._cube is not None:
             # Resolve all specs in parallel (~1s) so Cube receives ONE atomic setPlaylist (zero 'Video added' toast spam)
-            vids, _first_title, resolved_tracks = self._resolve_specs_parallel(specs, recent=set(), max_tracks=eff_count)
+            vids, _first_title, resolved_tracks = self._resolve_specs_parallel(specs, recent=set(), max_tracks=eff_count, prefer_cube=True)
             created = self.create_playlist(pl_name, prompt=clean_prompt, tracks=resolved_tracks)
             if not created.get("ok"):
                 return created
@@ -1123,9 +1769,13 @@ class YtMusicManager:
         initial_tracks: list[dict[str, Any]] = []
         seen_vids: set[str] = set()
         for t, a in specs[:2]:
+            if self._is_spec_banned(t, a):
+                continue
             q = f"{t} {a}".strip()
-            sr = self.search(q, limit=3)
+            sr = self.search(q, limit=4)
             for cand in sr.get("results") or []:
+                if self._is_track_banned(cand):
+                    continue
                 nt = self._norm_track(cand)
                 if nt and nt["videoId"] not in seen_vids:
                     seen_vids.add(nt["videoId"])
@@ -1156,18 +1806,21 @@ class YtMusicManager:
             queued_vids: list[str] = []
             try:
                 for t, a in remaining_specs:
-                    q = f"{t} {a}".strip()
-                    sr = self.search(q, limit=3)
-                    picked: dict[str, Any] | None = None
-                    for cand in sr.get("results") or []:
-                        nt = self._norm_track(cand)
-                        if nt and nt["videoId"] not in seen_vids:
-                            seen_vids.add(nt["videoId"])
-                            picked = nt
-                            break
-                    if picked is not None:
-                        self.add_track(pid, picked)
-                        queued_vids.append(picked["videoId"])
+                    if not self._is_spec_banned(t, a):
+                        q = f"{t} {a}".strip()
+                        sr = self.search(q, limit=4)
+                        picked: dict[str, Any] | None = None
+                        for cand in sr.get("results") or []:
+                            if self._is_track_banned(cand):
+                                continue
+                            nt = self._norm_track(cand)
+                            if nt and nt["videoId"] not in seen_vids:
+                                seen_vids.add(nt["videoId"])
+                                picked = nt
+                                break
+                        if picked is not None:
+                            self.add_track(pid, picked)
+                            queued_vids.append(picked["videoId"])
                     with self._lock:
                         if pid in self._building:
                             self._building[pid]["done"] += 1
@@ -1236,13 +1889,17 @@ class YtMusicManager:
 
     def play_quick_mix(self, mix_id: str) -> dict[str, Any]:
         key = str(mix_id or "").strip().lower()
-        preset = next((m for m in QUICK_MIX_PRESETS if m["id"] == key), None)
+        active_mixes = self.get_settings().get("quickMixes") or []
+        preset = next((m for m in active_mixes if str(m.get("id") or "").lower() == key), None)
         if preset is None:
             return {"ok": False, "error": f"Unknown quick mix: {mix_id}"}
+        playlist_id = str(preset.get("playlistId") or "").strip()
+        if playlist_id:
+            return self.play_playlist(playlist_id, shuffle=True)
         if self.get_target() == "pc":
             if preset.get("kind") == "search" and preset.get("query"):
-                sr = self.search(preset["query"], limit=6)
-                res_list = sr.get("results") or []
+                sr = self.search(preset["query"], limit=8)
+                res_list = [r for r in (sr.get("results") or []) if not self._is_track_banned(r)]
                 if not res_list:
                     return {"ok": False, "error": f"No results for {preset['label']}"}
                 return self.play_video(res_list[0]["videoId"], mode="now")
@@ -1260,32 +1917,45 @@ class YtMusicManager:
         *,
         recent: set[str],
         max_tracks: int = 12,
+        exclude_video_ids: set[str] | None = None,
+        prefer_cube: bool | None = None,
     ) -> tuple[list[str], str, list[dict[str, Any]]]:
         """Resolve Gemini track specs into YouTube video IDs in parallel (~0.8s total) for a single setPlaylist."""
-        if not specs or self._cube is None:
+        use_cube = (self._cube is not None) if prefer_cube is True else (
+            False if prefer_cube is False else (self.get_target() == "cube" and self._cube is not None)
+        )
+        if not specs:
+            return [], "", []
+
+        filtered_specs = [(t_s, a_s) for (t_s, a_s) in specs if not self._is_spec_banned(t_s, a_s)]
+        if not filtered_specs:
             return [], "", []
 
         def _lookup(pair: tuple[str, str]) -> list[dict[str, Any]]:
             t_s, a_s = pair
             q_trk = f"{t_s} {a_s}".strip()
             try:
-                cands = self._cube.search(q_trk, limit=4)
-                return rank_search_results(q_trk, cands, limit=4, prefer_video=True)
+                if use_cube and self._cube is not None:
+                    cands = self._cube.search(q_trk, limit=5)
+                    return rank_search_results(q_trk, cands, limit=5, prefer_video=True)
+                sr = self.search(q_trk, limit=5)
+                return list(sr.get("results") or [])
             except Exception:
                 return []
 
-        pool_sz = max(1, min(6, len(specs)))
+        pool_sz = max(1, min(6, len(filtered_specs)))
         with ThreadPoolExecutor(max_workers=pool_sz, thread_name_prefix="cube-mix-res") as pool:
-            results = list(pool.map(_lookup, specs))
+            results = list(pool.map(_lookup, filtered_specs))
 
+        excluded = set(exclude_video_ids or ())
         vids: list[str] = []
         picked_tracks: list[dict[str, Any]] = []
         first_title = ""
         seen: set[str] = set()
-        for (t_s, _a_s), ranked in zip(specs, results):
+        for (t_s, _a_s), ranked in zip(filtered_specs, results):
             for cand in ranked:
-                vid = cand["videoId"]
-                if vid in seen:
+                vid = str(cand.get("videoId") or "").strip()
+                if not vid or vid in seen or vid in excluded or self._is_track_banned(cand):
                     continue
                 seen.add(vid)
                 vids.append(vid)
@@ -1304,12 +1974,182 @@ class YtMusicManager:
                 if fresh_idx < len(picked_tracks):
                     picked_tracks.insert(0, picked_tracks.pop(fresh_idx))
                     first_title = str(picked_tracks[0].get("title") or first_title)
-        if picked_tracks and hasattr(self._cube, "remember_tracks"):
+        if picked_tracks and self._cube is not None and hasattr(self._cube, "remember_tracks"):
             try:
                 self._cube.remember_tracks(picked_tracks)
             except Exception:
                 pass
         return vids, first_title, picked_tracks
+
+    def play_similar_to_current(self, count: int = 10) -> dict[str, Any]:
+        """Generate a fresh AI mix matching the energy/genre/vibe of the currently playing song."""
+        cur = self.get_current_track()
+        if cur is None:
+            return {"ok": False, "error": "No song currently playing"}
+        seed_vid = cur["videoId"]
+        seed_title = str(cur.get("title") or seed_vid).strip()
+        seed_artist = str(cur.get("artist") or "").strip()
+        eff_count = max(4, min(25, int(count or 10)))
+
+        by_clause = f" by {seed_artist}" if (seed_artist and seed_artist.lower() != "fire tv youtube") else ""
+        sim_prompt = (
+            f"Create a fresh gym playlist of tracks very similar in energy, genre, tempo, and vibe to "
+            f"'{seed_title}'{by_clause}. Do NOT include '{seed_title}' itself."
+        )
+        try:
+            ai_res = self._run_ai_generate(sim_prompt, eff_count)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        raw_tracks = (ai_res.get("tracks") if isinstance(ai_res, dict) else None) or []
+        specs: list[tuple[str, str]] = []
+        for rt in raw_tracks[:eff_count]:
+            if isinstance(rt, dict) and str(rt.get("title") or "").strip():
+                specs.append((str(rt.get("title") or "").strip(), str(rt.get("artist") or "").strip()))
+            elif isinstance(rt, str) and rt.strip():
+                specs.append((rt.strip(), ""))
+        if not specs:
+            return {"ok": False, "error": "AI returned no similar tracks"}
+
+        with self._lock:
+            recent = set(self._recent_openers)
+        vids, first_title, _picked = self._resolve_specs_parallel(
+            specs,
+            recent=recent,
+            max_tracks=eff_count,
+            exclude_video_ids={seed_vid},
+        )
+        if not vids:
+            return {"ok": False, "error": f"Could not resolve similar tracks for '{seed_title}'"}
+
+        target = self.get_target()
+        if target == "cube" and self._cube is not None:
+            start_res = self._cube.play_playlist(vids)
+            if not start_res.get("ok"):
+                return {**start_res, "seedTitle": seed_title}
+        else:
+            first_res = self.play_video(vids[0], mode="now")
+            if not first_res.get("ok"):
+                return {**first_res, "seedTitle": seed_title}
+            if len(vids) > 1:
+                self._queue_remaining_ordered(vids[1:])
+
+        self._record_opener(vids[0])
+        return {
+            "ok": True,
+            "seedTitle": seed_title,
+            "seedArtist": seed_artist,
+            "seedVideoId": seed_vid,
+            "videoId": vids[0],
+            "title": first_title or vids[0],
+            "total": len(vids),
+            "target": target,
+            "message": f"Playing more like {seed_title}",
+        }
+
+    def import_youtube_playlist(self, url_or_id: str, name: str = "") -> dict[str, Any]:
+        """Import up to 50 tracks from a public YouTube / YouTube Music playlist URL or ID."""
+        pid = extract_youtube_playlist_id(url_or_id)
+        if not pid:
+            return {"ok": False, "error": "Invalid YouTube playlist URL or ID"}
+        try:
+            raw_pl = self._playlist_loader(pid, 50)
+        except Exception as exc:
+            return {"ok": False, "error": f"Could not load YouTube playlist: {exc}"}
+        if not isinstance(raw_pl, dict):
+            return {"ok": False, "error": "Invalid playlist response from YouTube"}
+        raw_tracks = raw_pl.get("tracks")
+        if not isinstance(raw_tracks, list) or not raw_tracks:
+            return {"ok": False, "error": "Playlist has no tracks"}
+
+        norm_tracks: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for row in raw_tracks:
+            if not isinstance(row, dict):
+                continue
+            vid = str(row.get("videoId") or "").strip()
+            if not vid or not _VIDEO_ID_RE.match(vid) or vid in seen:
+                continue
+            artists_val = row.get("artists")
+            artist = str(row.get("artist") or "").strip()
+            if not artist and isinstance(artists_val, list):
+                artist = ", ".join(
+                    str(a.get("name") or "").strip()
+                    for a in artists_val
+                    if isinstance(a, dict) and a.get("name")
+                )
+            elif not artist and isinstance(artists_val, str):
+                artist = artists_val.strip()
+            thumb = str(row.get("thumb") or row.get("imageSrc") or "").strip()
+            if not thumb:
+                thumbs = row.get("thumbnails")
+                if isinstance(thumbs, list) and thumbs and isinstance(thumbs[-1], dict):
+                    thumb = str(thumbs[-1].get("url") or "").strip()
+            dur = str(row.get("duration") or "").strip()
+            nt = self._norm_track({
+                "videoId": vid,
+                "title": str(row.get("title") or vid).strip(),
+                "artist": artist,
+                "duration": dur,
+                "songDuration": row.get("duration_seconds") or row.get("songDuration") or 0,
+                "thumb": thumb,
+            })
+            if nt is not None:
+                seen.add(vid)
+                norm_tracks.append(nt)
+            if len(norm_tracks) >= 50:
+                break
+
+        if not norm_tracks:
+            return {"ok": False, "error": "Playlist has no tracks"}
+
+        pl_name = str(name or "").strip()[:80] or str(raw_pl.get("title") or "").strip()[:80] or f"YouTube Playlist {pid[:12]}"
+        created = self.create_playlist(pl_name, prompt=f"Imported YouTube playlist {pid}", tracks=norm_tracks)
+        if not created.get("ok"):
+            return created
+        if self._cube is not None and hasattr(self._cube, "remember_tracks"):
+            try:
+                self._cube.remember_tracks(norm_tracks)
+            except Exception:
+                pass
+        pl = created["playlist"]
+        return {
+            "ok": True,
+            "playlist": pl,
+            "importedCount": len(pl.get("tracks") or []),
+            "sourcePlaylistId": pid,
+        }
+
+    def queue_search_next(self, query: str) -> dict[str, Any]:
+        """Search for a track/artist (excluding banned tracks) and queue top result up next."""
+        q = str(query or "").strip()
+        if not q:
+            return {"ok": False, "error": "Empty query"}
+        sr = self.search(q, limit=10)
+        if not sr.get("ok"):
+            return sr
+        results = [r for r in (sr.get("results") or []) if not self._is_track_banned(r)]
+        if not results:
+            return {"ok": False, "error": f"No unbanned results for '{q}'"}
+        top = results[0]
+        vid = str(top.get("videoId") or "").strip()
+        title = str(top.get("title") or q).strip()
+        artist = str(top.get("artist") or "").strip()
+        if self._cube is not None and hasattr(self._cube, "remember_tracks"):
+            try:
+                self._cube.remember_tracks([top])
+            except Exception:
+                pass
+        pv = self.play_video(vid, mode="next")
+        if not pv.get("ok"):
+            return {**pv, "videoId": vid, "title": title, "artist": artist}
+        return {
+            "ok": True,
+            "videoId": vid,
+            "title": title,
+            "artist": artist,
+            "target": self.get_target(),
+            "message": f"Queued {title} next",
+        }
 
     def play_gym_mix(
         self,
@@ -1351,7 +2191,11 @@ class YtMusicManager:
                             matched_pl = json.loads(json.dumps(pl))
                             break
                 if matched_pl is not None:
-                    vids = [str(t.get("videoId") or "") for t in matched_pl.get("tracks") or [] if t.get("videoId")]
+                    vids = [
+                        str(t.get("videoId") or "")
+                        for t in matched_pl.get("tracks") or []
+                        if t.get("videoId") and not self._is_track_banned(t)
+                    ]
                     if vids:
                         random.shuffle(vids)
                         fresh = [v for v in vids if v not in recent]
@@ -1379,7 +2223,10 @@ class YtMusicManager:
             # 2) Specific song / artist / series search (e.g. Big Bootie Mix, Phil Collins In The Air Tonight live)
             if clean_q and not force_ai_mix and not self._is_vibe_or_generic_query(clean_q):
                 cands = self._cube.search(clean_q, limit=12)
-                ranked = rank_search_results(clean_q, cands, limit=12, prefer_video=True)
+                ranked = [
+                    r for r in rank_search_results(clean_q, cands, limit=12, prefer_video=True)
+                    if not self._is_track_banned(r)
+                ]
                 if not ranked:
                     return {"ok": False, "provider": "youtube_cube", "query": clean_q, "error": f"No YouTube results for '{clean_q}'"}
                 if hasattr(self._cube, "remember_tracks"):
@@ -1427,9 +2274,8 @@ class YtMusicManager:
 
             eff_count = max(6, min(20, int(count or 12)))
             specs: list[tuple[str, str]] = []
-            ai_fn = self._ai_generate or (lambda p, c: _default_ai_generate(p, c, self._secrets_path))
             try:
-                ai_res = ai_fn(vibe_prompt, eff_count)
+                ai_res = self._run_ai_generate(vibe_prompt, eff_count)
                 raw_tracks = (ai_res.get("tracks") if isinstance(ai_res, dict) else None) or []
                 for rt in raw_tracks[:eff_count]:
                     if isinstance(rt, dict) and str(rt.get("title") or "").strip():
@@ -1438,14 +2284,14 @@ class YtMusicManager:
             except Exception:
                 specs = []
 
-            all_vids, initial_title, _ = self._resolve_specs_parallel(specs, recent=recent, max_tracks=eff_count)
+            all_vids, initial_title, _ = self._resolve_specs_parallel(specs, recent=recent, max_tracks=eff_count, prefer_cube=True)
 
             # Bulletproof fallback if Gemini failed or returned no playable videos
             if not all_vids:
                 fb_list = list(FALLBACK_GYM_SEARCHES)
                 random.shuffle(fb_list)
                 fb_specs = [(q_s, "") for q_s in fb_list]
-                all_vids, initial_title, _ = self._resolve_specs_parallel(fb_specs, recent=recent, max_tracks=6)
+                all_vids, initial_title, _ = self._resolve_specs_parallel(fb_specs, recent=recent, max_tracks=6, prefer_cube=True)
 
             if not all_vids:
                 return {"ok": False, "provider": "youtube_cube", "error": "Could not resolve any YouTube tracks"}
