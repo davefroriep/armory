@@ -1263,7 +1263,7 @@ a.metro { text-decoration: none; }
 .rm-mute { padding: 4px 10px; border-radius: 999px; background: #12161b; border: 1px solid var(--line); color: #cbd5e1; font-size: .72rem; font-weight: 800; letter-spacing: 0; }
 .rm-mute.on { background: rgba(255, 77, 46, .2); border-color: rgba(255, 77, 46, .6); color: #fecaca; }
 .rm-vol-row { display: flex; align-items: center; gap: 7px; }
-.rm-vstep { min-width: 44px; height: 42px; border-radius: 11px; background: #12161b; border: 1px solid var(--line); font-weight: 900; font-size: .88rem; color: var(--txt); flex: none; }
+.rm-vstep { min-width: 44px; height: 42px; border-radius: 11px; background: #12161b; border: 1px solid var(--line); font-weight: 900; font-size: .88rem; color: var(--txt); flex: none; touch-action: manipulation; user-select: none; }
 .rm-vread { flex: 1; min-width: 0; text-align: center; background: #0d1015; border: 1px solid var(--line); border-radius: 11px; padding: 5px 8px; }
 .rm-vread b { display: block; font-size: 1.15rem; font-weight: 900; font-variant-numeric: tabular-nums; line-height: 1.15; }
 .rm-vread small { display: block; font-size: .68rem; color: var(--mut); font-weight: 700; font-variant-numeric: tabular-nums; }

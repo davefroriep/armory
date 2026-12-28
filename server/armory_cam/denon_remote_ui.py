@@ -214,6 +214,8 @@ const CHANNELS = [
 
 let live = null;
 let toastTimer = null;
+let volInFlight = false;
+let volPendingAbs = null;
 let volDebounce = null;
 let toneDebounce = null;
 const cvDebounce = {};
@@ -584,12 +586,46 @@ async function applyPreset(presetId, label) {
   }
 }
 
+async function pumpFastVol() {
+  if (volInFlight || volPendingAbs == null) return;
+  volInFlight = true;
+  cmdInFlight++;
+  try {
+    while (volPendingAbs != null) {
+      const targetAbs = volPendingAbs;
+      volPendingAbs = null;
+      editingUntil = Date.now() + 1800;
+      const r = await fetch('/api/audio/vol', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ value: targetAbs }),
+      }).then(x => x.json());
+      if (r.ok) {
+        if (volPendingAbs == null && r.volumeAbs != null) {
+          curVolDb = Math.max(-60, Math.min(volMaxDb(), Math.round((Number(r.volumeAbs) - 80) * 2) / 2));
+          updateVolUI(curVolDb, r.volumeAbs);
+        }
+        if (volPendingAbs == null && r.message) toast(r.message);
+      } else if (volPendingAbs == null) {
+        toast('Error: ' + (r.error || 'Volume failed'));
+      }
+    }
+  } catch {
+    toast('Request failed');
+  } finally {
+    volInFlight = false;
+    cmdInFlight = Math.max(0, cmdInFlight - 1);
+    editingUntil = Date.now() + 700;
+  }
+}
+
 function stepVol(delta) {
   curVolDb = Math.max(-60, Math.min(volMaxDb(), Math.round((curVolDb + delta) * 2) / 2));
+  const targetAbs = Math.round((80 + curVolDb) * 2) / 2;
   editingUntil = Date.now() + 2500;
-  updateVolUI(curVolDb);
-  clearTimeout(volDebounce);
-  volDebounce = setTimeout(() => sendCmds([dbToMvCmd(curVolDb)], `Vol ${fmtVolAbs(80 + curVolDb)} (${fmtDb(curVolDb)})`), 200);
+  updateVolUI(curVolDb, targetAbs);
+  volPendingAbs = targetAbs;
+  void pumpFastVol();
 }
 
 function stepTone(kind, nextVal) {
@@ -614,6 +650,7 @@ buildTrimRows();
 
 function resetPendingEdits() {
   editingUntil = 0;
+  volPendingAbs = null;
   clearTimeout(volDebounce);
   clearTimeout(toneDebounce);
   Object.keys(cvDebounce).forEach(k => clearTimeout(cvDebounce[k]));

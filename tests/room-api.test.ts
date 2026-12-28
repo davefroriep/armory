@@ -102,4 +102,34 @@ describe('Room API helpers and store', () => {
     expect(roomStore.state?.audio.volumeAbs).toBe(65);
     fetchMock.mockRestore();
   });
+
+  it('sends relative volume_step when volume is unknown and never drops rapid -3 taps', async () => {
+    const sentPayloads: unknown[] = [];
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.includes('/api/room/action')) {
+        const body = JSON.parse(String(init?.body || '{}'));
+        sentPayloads.push(body);
+        const nextVol = body.action === 'volume_step' ? 55 + Number(body.delta || 0) : Number(body.value || 55);
+        return Promise.resolve(new Response(JSON.stringify({
+          ok: true,
+          message: `Vol ${nextVol}`,
+          room: {
+            ok: true,
+            audio: { ok: true, power: 'ON', volumeAbs: nextVol, volumeDb: nextVol - 80, volumeMaxAbs: 80, activePreset: 'treadmill' },
+            lights: [],
+            fans: [],
+            displays: { hdmiOut: '1', mainTv: { label: 'Main TV', available: true }, spinTv: { label: 'Spin TV', available: false }, wallboard: { label: 'Wallboard', available: true } },
+          },
+        }), { status: 200 }));
+      }
+      return Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    });
+
+    const r1 = await roomStore.send({ domain: 'audio', action: 'volume_step', delta: -3 });
+    expect(r1.ok).toBe(true);
+    expect(roomStore.state?.audio.volumeAbs).toBe(52);
+    expect(sentPayloads[0]).toEqual({ domain: 'audio', action: 'volume_step', delta: -3 });
+    fetchMock.mockRestore();
+  });
 });

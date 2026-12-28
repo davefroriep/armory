@@ -19,6 +19,7 @@ import json
 import math
 from pathlib import Path
 import re
+import select
 import socket
 import threading
 import time
@@ -661,6 +662,7 @@ class DenonAvrClient:
         allow_network: bool = True,
         state_dir: Path | None = None,
         async_output_restore: bool | None = None,
+        telnet_port: int = 23,
     ) -> None:
         self._get_cfg = get_cfg
         self._http_get = http_get
@@ -668,9 +670,29 @@ class DenonAvrClient:
         self._sleep = sleep_fn or time.sleep
         self._allow_network = bool(allow_network)
         self._async_output_restore_override: bool | None = async_output_restore
+        self._telnet_port: int = max(1, min(65535, int(telnet_port)))
         self._guard_path = (Path(state_dir) / "denon_vol_guard.json") if state_dir is not None else None
         self._night_mode_path = (Path(state_dir) / "denon_night_mode.json") if state_dir is not None else None
         self._lock = threading.RLock()
+        self._tx_lock = threading.Lock()
+        self._daemon_lock = threading.Lock()
+        self._daemon_cond = threading.Condition(self._daemon_lock)
+        self._daemon_stop = threading.Event()
+        self._daemon_thread: threading.Thread | None = None
+        self._daemon_sock: socket.socket | None = None
+        self._daemon_host: str = ""
+        self._daemon_connected: bool = False
+        self._daemon_hydrated: bool = False
+        self._daemon_last_rx_mono: float = 0.0
+        self._daemon_last_tx_mono: float = 0.0
+        self._daemon_reconnects: int = 0
+        self._daemon_seq: int = 0
+        self._daemon_mv_seq: int = 0
+        self._daemon_mu_seq: int = 0
+        self._daemon_pw_seq: int = 0
+        self._daemon_rehydrate_at: float = 0.0
+        self._daemon_capture: list[str] | None = None
+        self._daemon_state: dict[str, Any] = self._blank_daemon_state()
         self._duck_depth = 0
         self._duck_gen: int = 0
         self._hold_listen_duck: bool = False
@@ -741,6 +763,614 @@ class DenonAvrClient:
         with self._lock:
             return copy.deepcopy(self._night_mode_state)
 
+    def _blank_daemon_state(self) -> dict[str, Any]:
+        return {
+            "power": "",
+            "input": "",
+            "volumeDb": None,
+            "volumeAbs": None,
+            "volumeMaxAbs": float(getattr(self, "_mvmax_abs", 80.0) or 80.0),
+            "volumeMaxDb": round(float(getattr(self, "_mvmax_abs", 80.0) or 80.0) - 80.0, 1),
+            "muted": False,
+            "surround": "",
+            "psMode": "",
+            "dco": "OFF",
+            "drc": "AUTO",
+            "cinemaEq": "OFF",
+            "toneCtrl": "OFF",
+            "bassDb": 0,
+            "trebleDb": 0,
+            "cv": {ch: "50" for ch in _NIGHT_MODE_CV_KEYS},
+            "cvDb": {ch: 0.0 for ch in _NIGHT_MODE_CV_KEYS},
+        }
+
+    def start_telnet_daemon(self) -> bool:
+        """Start the single persistent Denon Telnet port-23 daemon (safe no-op in mocked/offline mode)."""
+        if not self._allow_network or self._http_get is not None or self._telnet_exec is not None:
+            return False
+        with self._daemon_lock:
+            if self._daemon_thread is not None and self._daemon_thread.is_alive():
+                return True
+            self._daemon_stop.clear()
+            t = threading.Thread(target=self._daemon_loop, name="denon-telnet-daemon", daemon=True)
+            self._daemon_thread = t
+            t.start()
+            return True
+
+    def stop_telnet_daemon(self, join_timeout: float = 1.5) -> None:
+        """Cleanly close the persistent Denon Telnet socket so port 23 is released immediately."""
+        self._daemon_stop.set()
+        sock_to_close: socket.socket | None = None
+        thr: threading.Thread | None = None
+        with self._daemon_lock:
+            sock_to_close = self._daemon_sock
+            self._daemon_sock = None
+            self._daemon_connected = False
+            self._daemon_hydrated = False
+            thr = self._daemon_thread
+            self._daemon_cond.notify_all()
+        if sock_to_close is not None:
+            try:
+                sock_to_close.shutdown(socket.SHUT_RDWR)
+            except Exception:
+                pass
+            try:
+                sock_to_close.close()
+            except Exception:
+                pass
+        if thr is not None and thr.is_alive() and thr is not threading.current_thread():
+            thr.join(timeout=max(0.1, float(join_timeout)))
+
+    def is_telnet_daemon_connected(self) -> bool:
+        with self._daemon_lock:
+            return bool(self._daemon_connected and self._daemon_sock is not None)
+
+    def get_telnet_daemon_info(self) -> dict[str, Any]:
+        with self._daemon_lock:
+            return {
+                "connected": bool(self._daemon_connected),
+                "hydrated": bool(self._daemon_hydrated),
+                "host": self._daemon_host,
+                "port": self._telnet_port,
+                "seq": self._daemon_seq,
+                "mvSeq": self._daemon_mv_seq,
+                "reconnects": self._daemon_reconnects,
+                "lastRxAgeSec": (
+                    round(max(0.0, time.monotonic() - self._daemon_last_rx_mono), 2)
+                    if self._daemon_last_rx_mono > 0.0
+                    else None
+                ),
+            }
+
+    def _apply_daemon_token_locked(self, raw_tok: str) -> None:
+        tok = raw_tok.strip().upper()
+        if not tok:
+            return
+        now_m = time.monotonic()
+        self._daemon_last_rx_mono = now_m
+        self._daemon_seq += 1
+        if self._daemon_capture is not None:
+            self._daemon_capture.append(tok)
+
+        st = self._daemon_state
+        if tok in ("PWON", "PWSTANDBY"):
+            prev_pwr = st.get("power")
+            st["power"] = "ON" if tok == "PWON" else "STANDBY"
+            self._daemon_pw_seq += 1
+            if tok == "PWSTANDBY":
+                st["volumeDb"] = None
+                st["volumeAbs"] = None
+            elif prev_pwr == "STANDBY":
+                self._daemon_rehydrate_at = now_m + 0.45
+        elif tok.startswith("SI") and not tok.startswith("SID"):
+            val = tok[2:].strip()
+            if val:
+                st["input"] = val
+        elif re.match(r"^MV\d{2,3}$", tok):
+            v_db = _denon_code_to_offset(tok[2:], 80.0)
+            v_abs = round(80.0 + v_db, 1)
+            st["volumeDb"] = v_db
+            st["volumeAbs"] = v_abs
+            if not st.get("power"):
+                st["power"] = "ON"
+            self._daemon_mv_seq += 1
+        elif re.match(r"^MVMAX\s+\d{2,3}$", tok):
+            code = tok.split(None, 1)[1].strip()
+            max_raw = (float(int(code)) / 10.0) if len(code) == 3 else float(int(code))
+            max_clamped = round(max(40.0, min(98.0, max_raw)), 1)
+            self._mvmax_abs = max_clamped
+            st["volumeMaxAbs"] = max_clamped
+            st["volumeMaxDb"] = round(max_clamped - 80.0, 1)
+        elif tok in ("MUON", "MUOFF"):
+            st["muted"] = tok == "MUON"
+            self._daemon_mu_seq += 1
+        elif tok.startswith("MS"):
+            st["surround"] = tok
+        elif tok.startswith("PSMODE:"):
+            st["psMode"] = tok.split(":", 1)[1].strip()
+        elif tok.startswith("PSCINEMA EQ."):
+            st["cinemaEq"] = tok.split(".", 1)[1].strip()
+        elif tok.startswith("PSDCO "):
+            val = tok.split(None, 1)[1].strip()
+            if val in ("OFF", "LOW", "MID", "HIGH"):
+                st["dco"] = val
+        elif tok.startswith("PSDRC "):
+            val = tok.split(None, 1)[1].strip()
+            if val in ("OFF", "LOW", "MID", "HI", "HIGH", "AUTO"):
+                st["drc"] = "HI" if val == "HIGH" else val
+        elif tok.startswith("PSTONE CTRL "):
+            parts = tok.split(None, 2)
+            if len(parts) == 3 and parts[2].strip() in ("ON", "OFF"):
+                st["toneCtrl"] = parts[2].strip()
+        elif tok.startswith("PSBAS "):
+            m_b = re.match(r"^PSBAS\s+(\d+)", tok)
+            if m_b:
+                st["bassDb"] = int(round(_denon_code_to_offset(m_b.group(1), 50.0)))
+        elif tok.startswith("PSTRE "):
+            m_t = re.match(r"^PSTRE\s+(\d+)", tok)
+            if m_t:
+                st["trebleDb"] = int(round(_denon_code_to_offset(m_t.group(1), 50.0)))
+        else:
+            for ch in _NIGHT_MODE_CV_KEYS:
+                m_cv = re.match(rf"^{ch}\s+(\d{{2,3}})\b", tok)
+                if m_cv:
+                    code = m_cv.group(1)
+                    st["cv"][ch] = code
+                    st["cvDb"][ch] = _denon_code_to_offset(code, 50.0)
+                    break
+
+        if st.get("power") == "STANDBY":
+            self._daemon_hydrated = True
+        self._daemon_cond.notify_all()
+
+    def _daemon_snapshot_dict(self, cfg: HouseAudioConfig) -> dict[str, Any] | None:
+        with self._daemon_lock:
+            if not (self._daemon_connected and self._daemon_hydrated):
+                return None
+            snap = copy.deepcopy(self._daemon_state)
+            host = self._daemon_host or self._extract_host(cfg)
+            seq = self._daemon_seq
+        sig_info = self._fetch_denon_audio_info(cfg)
+        out: dict[str, Any] = {
+            "ok": True,
+            "host": host,
+            **snap,
+            "signal": sig_info.get("signal", ""),
+            "format": sig_info.get("format", ""),
+            "fs": sig_info.get("fs", ""),
+            "soundModeLabel": sig_info.get("soundModeLabel", ""),
+            "nightMode": copy.deepcopy(self._night_mode_state),
+            "presets": copy.deepcopy(DENON_AUDIO_PRESET_META),
+            "telnetConnected": True,
+            "seq": seq,
+        }
+        out["activePreset"] = detect_denon_active_preset(out)
+        return out
+
+    def _daemon_drop_socket(self, sock: socket.socket | None) -> None:
+        with self._daemon_lock:
+            if sock is not None and self._daemon_sock is sock:
+                self._daemon_sock = None
+                self._daemon_connected = False
+                self._daemon_cond.notify_all()
+        if sock is not None:
+            try:
+                sock.close()
+            except Exception:
+                pass
+
+    def _daemon_send_raw(self, cmd: str) -> bool:
+        with self._tx_lock:
+            with self._daemon_lock:
+                sock = self._daemon_sock
+                if sock is None or not self._daemon_connected:
+                    return False
+            try:
+                sock.sendall((cmd.strip() + "\r").encode("ascii"))
+                with self._daemon_lock:
+                    self._daemon_last_tx_mono = time.monotonic()
+                return True
+            except OSError:
+                self._daemon_drop_socket(sock)
+                return False
+
+    def _daemon_bootstrap_queries(self, sock: socket.socket) -> None:
+        boot_cmds = ("PW?", "SI?", "MV?", "MU?", "MS?", "PSMODE: ?", "PSCINEMA EQ. ?", "CV?")
+        with self._tx_lock:
+            for idx, q in enumerate(boot_cmds):
+                if self._daemon_stop.is_set():
+                    return
+                with self._daemon_lock:
+                    if self._daemon_sock is not sock or not self._daemon_connected:
+                        return
+                try:
+                    sock.sendall((q + "\r").encode("ascii"))
+                    with self._daemon_lock:
+                        self._daemon_last_tx_mono = time.monotonic()
+                except OSError:
+                    self._daemon_drop_socket(sock)
+                    return
+                if idx < len(boot_cmds) - 1:
+                    self._daemon_stop.wait(0.025)
+        # Allow final CV?/MS? tokens to drain into _daemon_state before marking fully hydrated
+        self._daemon_stop.wait(0.12)
+        with self._daemon_lock:
+            if self._daemon_sock is sock and self._daemon_connected and self._daemon_state.get("power"):
+                self._daemon_hydrated = True
+                self._daemon_cond.notify_all()
+
+    def _daemon_loop(self) -> None:
+        backoff = 0.5
+        keepalive_sec = 25.0
+        keepalive_timeout_sec = 5.0
+        while not self._daemon_stop.is_set():
+            cfg = self._get_cfg()
+            host = self._extract_host(cfg) if cfg.denon_enabled else ""
+            if not host:
+                self._daemon_stop.wait(2.0)
+                continue
+            sock: socket.socket | None = None
+            try:
+                sock = socket.create_connection((host, self._telnet_port), timeout=2.5)
+                try:
+                    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                except OSError:
+                    pass
+                try:
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+                except OSError:
+                    pass
+                sock.setblocking(False)
+                now_m = time.monotonic()
+                with self._daemon_lock:
+                    self._daemon_sock = sock
+                    self._daemon_host = host
+                    self._daemon_connected = True
+                    self._daemon_hydrated = False
+                    self._daemon_state = self._blank_daemon_state()
+                    self._daemon_last_rx_mono = now_m
+                    self._daemon_last_tx_mono = now_m
+                    self._daemon_rehydrate_at = 0.0
+                    self._daemon_cond.notify_all()
+                backoff = 0.5
+                boot_t = threading.Thread(
+                    target=self._daemon_bootstrap_queries,
+                    args=(sock,),
+                    name="denon-telnet-boot",
+                    daemon=True,
+                )
+                boot_t.start()
+
+                buf = ""
+                ping_sent_at = 0.0
+                while not self._daemon_stop.is_set():
+                    cfg_now = self._get_cfg()
+                    host_now = self._extract_host(cfg_now) if cfg_now.denon_enabled else ""
+                    if host_now != host:
+                        break
+                    with self._daemon_lock:
+                        if self._daemon_sock is not sock or not self._daemon_connected:
+                            break
+                        rehyd_at = self._daemon_rehydrate_at
+                    now_m = time.monotonic()
+                    if rehyd_at > 0.0 and now_m >= rehyd_at:
+                        with self._daemon_lock:
+                            self._daemon_rehydrate_at = 0.0
+                        threading.Thread(
+                            target=self._daemon_bootstrap_queries,
+                            args=(sock,),
+                            name="denon-telnet-rehydrate",
+                            daemon=True,
+                        ).start()
+
+                    try:
+                        r_ready, _, _ = select.select([sock], [], [], 0.25)
+                    except (OSError, ValueError):
+                        break
+
+                    if r_ready:
+                        try:
+                            chunk = sock.recv(4096)
+                        except BlockingIOError:
+                            chunk = b""
+                        except OSError:
+                            break
+                        if not chunk:
+                            break
+                        ping_sent_at = 0.0
+                        buf += chunk.decode("ascii", errors="replace")
+                        if len(buf) > 16384:
+                            buf = buf[-4096:]
+                        if "\r" in buf or "\n" in buf:
+                            parts = re.split(r"[\r\n]+", buf)
+                            buf = parts.pop()
+                            with self._daemon_lock:
+                                for p in parts:
+                                    if p.strip():
+                                        self._apply_daemon_token_locked(p)
+                    else:
+                        with self._daemon_lock:
+                            last_rx = self._daemon_last_rx_mono
+                        idle = time.monotonic() - last_rx
+                        if ping_sent_at > 0.0:
+                            if (time.monotonic() - ping_sent_at) >= keepalive_timeout_sec:
+                                break
+                        elif idle >= keepalive_sec:
+                            if self._daemon_send_raw("PW?"):
+                                ping_sent_at = time.monotonic()
+                            else:
+                                break
+            except OSError:
+                pass
+            finally:
+                self._daemon_drop_socket(sock)
+                with self._daemon_lock:
+                    self._daemon_reconnects += 1
+            if not self._daemon_stop.is_set():
+                self._daemon_stop.wait(backoff)
+                backoff = min(5.0, backoff * 1.8)
+
+    def _daemon_run_session(
+        self,
+        cfg: HouseAudioConfig,
+        cmds: Sequence[str],
+        *,
+        is_query: bool = False,
+        spacing_sec: float = 0.09,
+        follow_up_queries: Sequence[str] | None = None,
+    ) -> dict[str, Any] | None:
+        """Execute a Telnet batch/query over the live persistent socket without opening a 2nd port-23 connection."""
+        clean_cmds = [str(c).strip() for c in cmds if str(c).strip()]
+        clean_fq = [str(c).strip() for c in (follow_up_queries or []) if str(c).strip()]
+        host = self._extract_host(cfg)
+        with self._tx_lock:
+            with self._daemon_lock:
+                sock = self._daemon_sock
+                if sock is None or not self._daemon_connected or self._daemon_host != host:
+                    return None
+                cap: list[str] = []
+                self._daemon_capture = cap
+                start_seq = self._daemon_seq
+            responses: dict[str, str] = {}
+            try:
+                def _run_queries(q_list: Sequence[str]) -> bool:
+                    if not q_list:
+                        return True
+                    with self._daemon_lock:
+                        cap.clear()
+                        seq_before = self._daemon_seq
+                    for qi, q_str in enumerate(q_list):
+                        sock.sendall((q_str + "\r").encode("ascii"))
+                        if qi < len(q_list) - 1:
+                            self._sleep(0.025)
+                    self._sleep(0.04)
+                    # Wait for responses until quiet for 60ms (max 240ms initial wait)
+                    deadline = time.monotonic() + 0.24
+                    with self._daemon_lock:
+                        last_seen = self._daemon_seq
+                        while True:
+                            rem = deadline - time.monotonic()
+                            if rem <= 0.0:
+                                break
+                            wait_t = min(rem, 0.06 if last_seen > seq_before else rem)
+                            self._daemon_cond.wait(timeout=wait_t)
+                            if self._daemon_seq > last_seen:
+                                last_seen = self._daemon_seq
+                                deadline = min(deadline, time.monotonic() + 0.06)
+                            else:
+                                if last_seen > seq_before:
+                                    break
+                        responses[q_list[0]] = "\r".join(cap)
+                    return True
+
+                if is_query:
+                    _run_queries(clean_cmds)
+                else:
+                    has_followup = bool(clean_fq)
+                    for idx, c_str in enumerate(clean_cmds):
+                        sock.sendall((c_str + "\r").encode("ascii"))
+                        has_more = (idx < len(clean_cmds) - 1) or has_followup
+                        up = c_str.upper()
+                        if up.startswith("MS"):
+                            wait_s = max(0.22, spacing_sec) if has_more else 0.05
+                        elif up.startswith("PS"):
+                            wait_s = max(0.10, spacing_sec) if has_more else 0.04
+                        else:
+                            wait_s = spacing_sec if has_more else 0.03
+                        self._sleep(wait_s)
+                    if clean_fq:
+                        _run_queries(clean_fq)
+                with self._daemon_lock:
+                    self._daemon_last_tx_mono = time.monotonic()
+                return {"ok": True, "host": host, "responses": responses, "persistent": True, "seq": start_seq}
+            except OSError:
+                self._daemon_drop_socket(sock)
+                return None
+            finally:
+                with self._daemon_lock:
+                    self._daemon_capture = None
+
+    def _daemon_send_fast_single(
+        self,
+        cfg: HouseAudioConfig,
+        cmd: str,
+        *,
+        wait_kind: str = "mv",
+        expect_unchanged: bool = False,
+        timeout_sec: float = 0.18,
+    ) -> dict[str, Any] | None:
+        """Send one MV/MU/PW command over the persistent Telnet pipe and wait ~15-40ms for Denon's live push."""
+        host = self._extract_host(cfg)
+        with self._tx_lock:
+            with self._daemon_lock:
+                sock = self._daemon_sock
+                if sock is None or not self._daemon_connected or self._daemon_host != host:
+                    return None
+                if wait_kind == "mv":
+                    seq0 = self._daemon_mv_seq
+                elif wait_kind == "mu":
+                    seq0 = self._daemon_mu_seq
+                else:
+                    seq0 = self._daemon_pw_seq
+            try:
+                sock.sendall((cmd.strip() + "\r").encode("ascii"))
+            except OSError:
+                self._daemon_drop_socket(sock)
+                return None
+            wait_lim = 0.04 if expect_unchanged else float(timeout_sec)
+            deadline = time.monotonic() + wait_lim
+            confirmed = False
+            with self._daemon_lock:
+                self._daemon_last_tx_mono = time.monotonic()
+                while True:
+                    cur_seq = (
+                        self._daemon_mv_seq if wait_kind == "mv"
+                        else (self._daemon_mu_seq if wait_kind == "mu" else self._daemon_pw_seq)
+                    )
+                    if cur_seq > seq0:
+                        confirmed = True
+                        break
+                    rem = deadline - time.monotonic()
+                    if rem <= 0.0 or not self._daemon_connected:
+                        break
+                    self._daemon_cond.wait(timeout=rem)
+        snap = self._daemon_snapshot_dict(cfg)
+        if snap is None:
+            return None
+        return {"ok": True, "confirmed": confirmed, "via": "telnet_persistent", "state": snap}
+
+    def fast_set_volume_abs(self, raw_val: float, *, min_abs: float = 20.0) -> dict[str, Any]:
+        """Ultra-fast (~20-45 ms) Denon volume setter using persistent Telnet push (with HTTP/Telnet fallback)."""
+        with self._lock:
+            cfg = self._get_cfg()
+            if not cfg.denon_enabled:
+                return {"ok": False, "error": "Denon AVR disabled"}
+            host = self._extract_host(cfg)
+            if not host:
+                return {"ok": False, "error": "Denon host empty"}
+            max_abs = float(self._mvmax_abs or 80.0)
+            clamped = round(max(float(min_abs), min(max_abs, float(raw_val))) * 2.0) / 2.0
+            mv_cmd = vol_abs_to_denon_mv(clamped)
+            vol_str = str(int(clamped)) if clamped.is_integer() else f"{clamped:.1f}"
+
+            if self._telnet_exec is None and self.is_telnet_daemon_connected():
+                with self._daemon_lock:
+                    cur_v = self._daemon_state.get("volumeAbs")
+                    already_same = cur_v is not None and abs(float(cur_v) - clamped) < 0.1
+                fast = self._daemon_send_fast_single(cfg, mv_cmd, wait_kind="mv", expect_unchanged=already_same)
+                if fast and fast.get("ok"):
+                    st = fast["state"]
+                    # If Denon didn't echo an unchanged value, ensure requested level is reflected
+                    if st.get("volumeAbs") is None or (not fast.get("confirmed") and already_same):
+                        st["volumeAbs"] = clamped
+                        st["volumeDb"] = round(clamped - 80.0, 1)
+                    self._live_state_cache = copy.deepcopy(st)
+                    self._live_state_mono = time.monotonic()
+                    if st.get("volumeDb") is not None:
+                        self.last_status = {
+                            "ok": True,
+                            "power": st.get("power") or "ON",
+                            "input": st.get("input") or "",
+                            "volumeDb": st.get("volumeDb"),
+                            "volumeAbs": st.get("volumeAbs"),
+                            "muted": bool(st.get("muted")),
+                            "surround": st.get("surround") or "",
+                        }
+                        self._last_status_mono = self._live_state_mono
+                    return {
+                        "ok": True,
+                        "command": mv_cmd,
+                        "via": "telnet_persistent",
+                        "confirmed": bool(fast.get("confirmed")),
+                        "volumeAbs": st.get("volumeAbs"),
+                        "volumeDb": st.get("volumeDb"),
+                        "state": st,
+                        "message": f"Vol {vol_str}",
+                    }
+
+            if self._telnet_exec is not None:
+                res = self.send_remote_commands([mv_cmd])
+                if res.get("ok"):
+                    res["message"] = f"Vol {vol_str}"
+                return res
+
+            # HTTP fast fallback (no 8-query Telnet scrape!)
+            h_res = self.send_command(mv_cmd)
+            if not h_res.get("ok"):
+                return {"ok": False, "error": str(h_res.get("error") or "Denon volume failed")}
+            v_db = round(clamped - 80.0, 1)
+            base_st = copy.deepcopy(self._live_state_cache) if isinstance(self._live_state_cache, dict) else {"ok": True, "host": host, "power": "ON"}
+            base_st["ok"] = True
+            base_st["power"] = base_st.get("power") or "ON"
+            base_st["volumeAbs"] = clamped
+            base_st["volumeDb"] = v_db
+            base_st["volumeMaxAbs"] = max_abs
+            base_st["volumeMaxDb"] = round(max_abs - 80.0, 1)
+            self._live_state_cache = copy.deepcopy(base_st)
+            self._live_state_mono = time.monotonic()
+            self.last_status["volumeAbs"] = clamped
+            self.last_status["volumeDb"] = v_db
+            self._last_status_mono = self._live_state_mono
+            return {
+                "ok": True,
+                "command": mv_cmd,
+                "via": "http",
+                "volumeAbs": clamped,
+                "volumeDb": v_db,
+                "state": base_st,
+                "message": f"Vol {vol_str}",
+            }
+
+    def fast_step_volume_abs(self, delta: float, *, base_abs: float | None = None, min_abs: float = 20.0) -> dict[str, Any]:
+        """Step Denon volume by `delta` from live daemon state (or explicit `base_abs`) in ~20-45 ms."""
+        with self._lock:
+            cur_abs = float(base_abs) if base_abs is not None else None
+            if cur_abs is None:
+                with self._daemon_lock:
+                    dv = self._daemon_state.get("volumeAbs") if (self._daemon_connected and self._daemon_hydrated) else None
+                if dv is not None:
+                    cur_abs = float(dv)
+            if cur_abs is None:
+                live_st = self.get_live_remote_state()
+                if not live_st.get("ok"):
+                    return {"ok": False, "error": str(live_st.get("error") or "Denon unreachable")}
+                raw_v = live_st.get("volumeAbs")
+                cur_abs = float(raw_v) if raw_v is not None else None
+            if cur_abs is None:
+                return {"ok": False, "error": "Denon volume unknown"}
+            return self.fast_set_volume_abs(cur_abs + float(delta), min_abs=min_abs)
+
+    def fast_set_mute(self, muted: bool) -> dict[str, Any]:
+        """Ultra-fast Denon mute/unmute over persistent Telnet (with fallback)."""
+        want = bool(muted)
+        cmd = "MUON" if want else "MUOFF"
+        with self._lock:
+            cfg = self._get_cfg()
+            if not cfg.denon_enabled:
+                return {"ok": False, "error": "Denon AVR disabled"}
+            if self._telnet_exec is None and self.is_telnet_daemon_connected():
+                with self._daemon_lock:
+                    same = bool(self._daemon_state.get("muted")) == want
+                fast = self._daemon_send_fast_single(cfg, cmd, wait_kind="mu", expect_unchanged=same)
+                if fast and fast.get("ok"):
+                    st = fast["state"]
+                    st["muted"] = want
+                    self._live_state_cache = copy.deepcopy(st)
+                    self._live_state_mono = time.monotonic()
+                    self.last_status["muted"] = want
+                    return {
+                        "ok": True,
+                        "command": cmd,
+                        "via": "telnet_persistent",
+                        "muted": want,
+                        "state": st,
+                        "message": "Muted" if want else "Unmuted",
+                    }
+            res = self.send_remote_commands([cmd])
+            if res.get("ok"):
+                res["message"] = "Muted" if want else "Unmuted"
+            return res
+
     def _telnet_session(
         self,
         cfg: HouseAudioConfig,
@@ -758,6 +1388,16 @@ class DenonAvrClient:
             return self._telnet_exec(host, list(cmds), bool(is_query))
         if not self._allow_network or self._http_get is not None:
             return {"ok": False, "error": "Network disabled", "responses": {}}
+        if self.is_telnet_daemon_connected():
+            d_res = self._daemon_run_session(
+                cfg,
+                cmds,
+                is_query=is_query,
+                spacing_sec=spacing_sec,
+                follow_up_queries=follow_up_queries,
+            )
+            if d_res is not None:
+                return d_res
         sock: socket.socket | None = None
         responses: dict[str, str] = {}
         clean_cmds = [str(c).strip() for c in cmds if str(c).strip()]
@@ -785,7 +1425,7 @@ class DenonAvrClient:
             responses[q_list[0]] = "".join(chunks)
 
         try:
-            sock = socket.create_connection((host, 23), timeout=timeout)
+            sock = socket.create_connection((host, self._telnet_port), timeout=timeout)
             sock.settimeout(0.03)
             try:
                 while sock.recv(4096):
@@ -1041,6 +1681,23 @@ class DenonAvrClient:
             if not host:
                 return {"ok": False, "error": "Denon host empty"}
             now_m = time.monotonic()
+            # Fast RAM hit when persistent Telnet daemon is live & hydrated (Denon pushes all changes live!)
+            if self._telnet_exec is None and self.is_telnet_daemon_connected():
+                if not force:
+                    snap = self._daemon_snapshot_dict(cfg)
+                    if snap is not None:
+                        self._live_state_cache = copy.deepcopy(snap)
+                        self._live_state_mono = now_m
+                        return snap
+                else:
+                    # Force refresh over the ALREADY-OPEN socket (quick core queries ~80ms instead of 1.7s!)
+                    q_fast = ["PW?", "SI?", "MV?", "MU?", "MS?"]
+                    q_res = self._daemon_run_session(cfg, q_fast, is_query=True)
+                    snap = self._daemon_snapshot_dict(cfg) if q_res is not None else None
+                    if snap is not None:
+                        self._live_state_cache = copy.deepcopy(snap)
+                        self._live_state_mono = time.monotonic()
+                        return snap
             if not force and self._live_state_cache is not None and (now_m - self._live_state_mono) < 1.5:
                 return copy.deepcopy(self._live_state_cache)
             # Note: `MS?` returns surround mode + PSDCO + PSDRC + PSBAS + PSTRE + PSTONE CTRL in one reply.
@@ -1228,6 +1885,42 @@ class DenonAvrClient:
                     cv_targets[m_cv.group(1)] = m_cv.group(2)
 
             if self._telnet_exec is None:
+                # Single-command fast path over persistent Telnet pipe (zero 8-query DSP scrape!)
+                if len(clean_cmds) == 1 and self.is_telnet_daemon_connected():
+                    c0 = clean_cmds[0]
+                    if re.match(r"^MV(?:UP|DOWN|\d{2,3})$", c0):
+                        with self._daemon_lock:
+                            cur_v = self._daemon_state.get("volumeAbs")
+                            req_same = (
+                                c0[2:].isdigit()
+                                and cur_v is not None
+                                and abs(float(cur_v) - (80.0 + _denon_code_to_offset(c0[2:], 80.0))) < 0.1
+                            )
+                        fast = self._daemon_send_fast_single(cfg, c0, wait_kind="mv", expect_unchanged=req_same)
+                        if fast and fast.get("ok"):
+                            st = fast["state"]
+                            self._live_state_cache = copy.deepcopy(st)
+                            self._live_state_mono = time.monotonic()
+                            return {"ok": True, "commands": clean_cmds, "via": "telnet_persistent", "state": st}
+                    elif c0 in ("MUON", "MUOFF"):
+                        with self._daemon_lock:
+                            same = bool(self._daemon_state.get("muted")) == (c0 == "MUON")
+                        fast = self._daemon_send_fast_single(cfg, c0, wait_kind="mu", expect_unchanged=same)
+                        if fast and fast.get("ok"):
+                            st = fast["state"]
+                            self._live_state_cache = copy.deepcopy(st)
+                            self._live_state_mono = time.monotonic()
+                            return {"ok": True, "commands": clean_cmds, "via": "telnet_persistent", "state": st}
+                    elif c0 in ("PWON", "PWSTANDBY"):
+                        with self._daemon_lock:
+                            same = (self._daemon_state.get("power") == ("ON" if c0 == "PWON" else "STANDBY"))
+                        fast = self._daemon_send_fast_single(cfg, c0, wait_kind="pw", expect_unchanged=same, timeout_sec=0.35)
+                        if fast and fast.get("ok"):
+                            st = fast["state"]
+                            self._live_state_cache = copy.deepcopy(st)
+                            self._live_state_mono = time.monotonic()
+                            return {"ok": True, "commands": clean_cmds, "via": "telnet_persistent", "state": st}
+
                 # Single-TCP send + readback avoids Denon close/reopen wait & cuts mode-switch lag >2x
                 s_res = self._telnet_session(cfg, clean_cmds, is_query=False, follow_up_queries=q_cmds)
                 if not s_res.get("ok"):
@@ -1320,6 +2013,27 @@ class DenonAvrClient:
             res = {"ok": False, "error": "Denon IP not configured"}
             self.last_status = res
             return res
+        if self._http_get is None and self._telnet_exec is None:
+            with self._daemon_lock:
+                if (
+                    self._daemon_connected
+                    and self._daemon_hydrated
+                    and self._daemon_last_rx_mono > 0.0
+                    and (time.monotonic() - self._daemon_last_rx_mono) < 35.0
+                ):
+                    st_d = self._daemon_state
+                    res = {
+                        "ok": True,
+                        "power": str(st_d.get("power") or "").upper(),
+                        "input": str(st_d.get("input") or ""),
+                        "volumeDb": st_d.get("volumeDb"),
+                        "volumeAbs": st_d.get("volumeAbs"),
+                        "muted": bool(st_d.get("muted")),
+                        "surround": str(st_d.get("surround") or ""),
+                    }
+                    self.last_status = res
+                    self._last_status_mono = time.monotonic()
+                    return res
         try:
             code, raw = self._do_get(f"{base}/goform/formMainZone_MainZoneXmlStatus.xml", 1.2)
             if code >= 400:
@@ -1664,7 +2378,7 @@ class DenonAvrClient:
             return {"ok": False, "command": cmd, "via": "telnet", "error": "Denon host empty"}
         sock: socket.socket | None = None
         try:
-            sock = socket.create_connection((host, 23), timeout=timeout)
+            sock = socket.create_connection((host, self._telnet_port), timeout=timeout)
             sock.settimeout(0.15)
             sock.sendall((cmd + "\r").encode("ascii"))
             try:
@@ -1689,6 +2403,15 @@ class DenonAvrClient:
         clean = str(cmd or "").strip()
         if not clean:
             return {"ok": False, "error": "Empty command"}
+        if (
+            self._http_get is None
+            and self._telnet_exec is None
+            and self._allow_network
+            and self.is_telnet_daemon_connected()
+            and clean.upper().startswith(("MV", "MU", "PW"))
+        ):
+            if self._daemon_send_raw(clean):
+                return {"ok": True, "command": clean, "via": "telnet_persistent"}
         encoded = urllib.parse.quote(clean, safe="")
         http_err = ""
         try:

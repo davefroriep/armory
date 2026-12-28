@@ -1,5 +1,15 @@
 [
   {
+    "tag": "v0.261",
+    "date": "2026-12-27",
+    "title": "Instant Room Pill Denon Volume (Zero Dropped -3 Taps)",
+    "changes": [
+      "Upgraded OptiPlex's Denon AVR-3313CI connection to a single persistent Telnet daemon with live AVR push updates, cutting Room pill volume response from ~1.0–1.7 seconds down to tens of milliseconds.",
+      "Replaced the Room pill's cancellable 200 ms volume debounce with a leading single-flight queue that fires on tap 1, coalesces rapid -3 / +3 taps without overlapping requests, and flushes pending volume changes even if you dismiss the sheet right after tapping.",
+      "Removed the hardcoded 60 fallback when tapping volume before initial sync finishes — early taps now send a relative step straight to the Denon's live level instead of jumping."
+    ]
+  },
+  {
     "tag": "v0.260",
     "date": "2026-12-27",
     "title": "Editable Phase Setpoints Across Treadmill, Spin & AirBike (Z2 & Z5)",

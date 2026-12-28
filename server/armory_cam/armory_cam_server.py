@@ -5183,6 +5183,7 @@ class ArmoryCamService:
                     self.voice.start()
                     self.espnow_bridge.start()
             if run_hub and self._allow_hub_net:
+                self.house_audio.denon.start_telnet_daemon()
                 denon_t = threading.Thread(
                     target=self._denon_ip_control_watch_loop,
                     name="denon-ip-control-watch",
@@ -5574,6 +5575,7 @@ class ArmoryCamService:
             except Exception:
                 pass
         self.shows.stop_active_show()
+        self.house_audio.denon.stop_telnet_daemon()
         self.cardio_nodes.stop()
         self.espnow_bridge.stop()
         self.voice.stop()
@@ -16283,11 +16285,11 @@ class ArmoryCamService:
             cfg = WallboardConfig.from_dict(self.wallboard_cfg.to_dict())
         return self.adb.schedule_sleep(cfg, delay_sec=0.0, reason="display_off")
 
-    def _fetch_matter_bridge_status(self, *, force: bool = False) -> dict[str, Any] | None:
-        """Fetch Matter Bridge (:8787/api/status) with a short 2s cache for live Armory Lights/Fan states."""
+    def _fetch_matter_bridge_status(self, *, force: bool = False, max_age_sec: float = 2.0) -> dict[str, Any] | None:
+        """Fetch Matter Bridge (:8787/api/status) with a short cache for live Armory Lights/Fan states."""
         with self._matter_bridge_lock:
             now_m = time.monotonic()
-            if not force and self._matter_bridge_cache is not None and (now_m - self._matter_bridge_mono) < 2.0:
+            if not force and self._matter_bridge_cache is not None and (now_m - self._matter_bridge_mono) < float(max_age_sec):
                 return copy.deepcopy(self._matter_bridge_cache)
         if self._matter_fetch_fn is None and not self._voice_autostart:
             return None
@@ -16316,10 +16318,10 @@ class ArmoryCamService:
             )
         return st
 
-    def get_room_state(self, *, force: bool = False) -> dict[str, Any]:
+    def get_room_state(self, *, force: bool = False, matter_max_age: float = 2.0) -> dict[str, Any]:
         """Return unified Armory Room state (Denon audio, Matter Bridge lights/fans, displays/wallboard)."""
         audio = self._enrich_denon_monitor_out(self.house_audio.denon.get_live_remote_state(force=force))
-        mb = self._fetch_matter_bridge_status(force=force)
+        mb = self._fetch_matter_bridge_status(force=force, max_age_sec=matter_max_age)
 
         lights_on: bool | None = None
         lights_available = bool(self.shows.fx_hooks.resolve_lights_urls(True, "all"))
@@ -16440,11 +16442,8 @@ class ArmoryCamService:
                     raw_val = float(body.get("value"))  # type: ignore[arg-type]
                 except (TypeError, ValueError):
                     return {"ok": False, "error": "Invalid volume value"}, 400
-                max_abs = float(getattr(denon, "_mvmax_abs", 80.0) or 80.0)
-                clamped = round(max(20.0, min(max_abs, raw_val)) * 2.0) / 2.0
-                res = denon.send_remote_commands([vol_abs_to_denon_mv(clamped)])
+                res = denon.fast_set_volume_abs(raw_val)
                 self.house_audio.invalidate_probe_cache()
-                res["message"] = f"Vol {int(clamped) if clamped.is_integer() else clamped}" if res.get("ok") else res.get("error")
                 code = 200 if res.get("ok") else 502
             elif action == "volume_step":
                 try:
@@ -16452,32 +16451,20 @@ class ArmoryCamService:
                 except (TypeError, ValueError):
                     return {"ok": False, "error": "Invalid volume delta"}, 400
                 base_raw = body.get("baseAbs")
+                cur_abs: float | None = None
                 if base_raw is not None:
                     try:
                         cur_abs = float(base_raw)
                     except (TypeError, ValueError):
                         cur_abs = None
-                else:
-                    cur_abs = None
-                if cur_abs is None:
-                    live_st = denon.get_live_remote_state()
-                    if not live_st.get("ok"):
-                        return {"ok": False, "error": str(live_st.get("error") or "Denon unreachable")}, 502
-                    raw_v = live_st.get("volumeAbs")
-                    cur_abs = float(raw_v) if raw_v is not None else None
-                if cur_abs is None:
-                    return {"ok": False, "error": "Denon volume unknown"}, 400
-                max_abs = float(getattr(denon, "_mvmax_abs", 80.0) or 80.0)
-                nxt = round(max(20.0, min(max_abs, cur_abs + delta)) * 2.0) / 2.0
-                res = denon.send_remote_commands([vol_abs_to_denon_mv(nxt)])
+                res = denon.fast_step_volume_abs(delta, base_abs=cur_abs)
                 self.house_audio.invalidate_probe_cache()
-                res["message"] = f"Vol {int(nxt) if nxt.is_integer() else nxt}" if res.get("ok") else res.get("error")
-                code = 200 if res.get("ok") else 502
+                err_s = str(res.get("error") or "")
+                code = 200 if res.get("ok") else (400 if "unknown" in err_s.lower() else 502)
             elif action == "mute":
                 muted = bool(body.get("muted", True))
-                res = denon.send_remote_commands(["MUON" if muted else "MUOFF"])
+                res = denon.fast_set_mute(muted)
                 self.house_audio.invalidate_probe_cache()
-                res["message"] = "Muted" if muted else "Unmuted"
                 code = 200 if res.get("ok") else 502
             elif action == "power":
                 want_on = bool(body.get("on", True))
@@ -16569,7 +16556,10 @@ class ArmoryCamService:
                     res = {"ok": False, "error": str(exc)}
                     code = 502
 
-        room_state = self.get_room_state(force=(domain in ("lights", "fans")))
+        room_state = self.get_room_state(
+            force=(domain in ("lights", "fans")),
+            matter_max_age=(15.0 if domain == "audio" else 2.0),
+        )
         out = {
             **res,
             "room": room_state,
@@ -21041,6 +21031,93 @@ def create_app(service: ArmoryCamService) -> Flask:
     @app.post("/api/music/launch")
     def api_music_launch() -> tuple[Response, int]:
         return _music_json(service.yt_music.launch_app())
+
+    @app.get("/api/audio/vol")
+    def api_audio_vol_get() -> tuple[Response, int]:
+        st = service._enrich_denon_monitor_out(service.house_audio.denon.get_live_remote_state(force=False))
+        mb = service._fetch_matter_bridge_status(force=False, max_age_sec=10.0)
+        lights_on: bool | None = None
+        fan_on: bool | None = None
+        if isinstance(mb, dict):
+            for peer in (mb.get("directPeers") or []):
+                if isinstance(peer, dict) and str(peer.get("id") or "") == "armory_lights":
+                    if peer.get("onOff") is not None:
+                        lights_on = bool(peer.get("onOff"))
+            for dev in (mb.get("devices") or []):
+                if isinstance(dev, dict) and "fan" in str(dev.get("id") or dev.get("name") or "").lower():
+                    ds = dev.get("state") if isinstance(dev.get("state"), dict) else {}
+                    if ds.get("on") is not None:
+                        fan_on = bool(ds.get("on"))
+                        break
+        payload = {
+            "ok": bool(st.get("ok")),
+            "power": st.get("power") or "",
+            "input": st.get("input") or "",
+            "volumeAbs": st.get("volumeAbs"),
+            "volumeDb": st.get("volumeDb"),
+            "volumeMaxAbs": st.get("volumeMaxAbs", 80.0),
+            "muted": bool(st.get("muted")),
+            "surround": st.get("surround") or "",
+            "activePreset": st.get("activePreset") or "",
+            "monitorOut": st.get("monitorOut") or "",
+            "lightsOn": lights_on,
+            "fanOn": fan_on,
+            "telnet": service.house_audio.denon.get_telnet_daemon_info(),
+            "seq": st.get("seq", 0),
+        }
+        if not payload["ok"]:
+            payload["error"] = st.get("error") or "Denon unreachable"
+        resp = jsonify(payload)
+        resp.headers["Cache-Control"] = "no-store"
+        return resp, (200 if payload["ok"] else 502)
+
+    @app.post("/api/audio/vol")
+    def api_audio_vol_post() -> tuple[Response, int]:
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return jsonify({"ok": False, "error": "Invalid payload"}), 400
+        denon = service.house_audio.denon
+        if "muted" in body:
+            res = denon.fast_set_mute(bool(body.get("muted")))
+        elif "value" in body:
+            try:
+                val = float(body["value"])
+            except (TypeError, ValueError):
+                return jsonify({"ok": False, "error": "Invalid volume value"}), 400
+            res = denon.fast_set_volume_abs(val)
+        elif "delta" in body:
+            try:
+                delta = float(body["delta"])
+            except (TypeError, ValueError):
+                return jsonify({"ok": False, "error": "Invalid volume delta"}), 400
+            base_raw = body.get("baseAbs")
+            base_val: float | None = None
+            if base_raw is not None:
+                try:
+                    base_val = float(base_raw)
+                except (TypeError, ValueError):
+                    base_val = None
+            res = denon.fast_step_volume_abs(delta, base_abs=base_val)
+        else:
+            return jsonify({"ok": False, "error": "Provide value, delta, or muted"}), 400
+        service.house_audio.invalidate_probe_cache()
+        st = res.get("state") if isinstance(res.get("state"), dict) else {}
+        out = {
+            "ok": bool(res.get("ok")),
+            "via": res.get("via") or "",
+            "volumeAbs": st.get("volumeAbs", res.get("volumeAbs")),
+            "volumeDb": st.get("volumeDb", res.get("volumeDb")),
+            "volumeMaxAbs": st.get("volumeMaxAbs", 80.0),
+            "muted": bool(st.get("muted", res.get("muted", False))),
+            "power": st.get("power") or "",
+            "message": res.get("message") or "",
+            "seq": st.get("seq", 0),
+        }
+        if not out["ok"]:
+            out["error"] = res.get("error") or "Denon volume failed"
+        resp = jsonify(out)
+        resp.headers["Cache-Control"] = "no-store"
+        return resp, (200 if out["ok"] else 502)
 
     @app.post("/api/audio/denon/cmd")
     def api_audio_denon_cmd() -> Response:

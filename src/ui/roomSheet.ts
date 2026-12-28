@@ -23,11 +23,68 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
 
   let dead = false;
   let editingUntil = 0;
-  let curVolAbs = 60;
-  let curMaxAbs = 80;
-  let volTimer: ReturnType<typeof setTimeout> | null = null;
+  let curVolAbs: number | null =
+    roomStore.state?.audio?.volumeAbs != null && Number.isFinite(Number(roomStore.state.audio.volumeAbs))
+      ? clampDenonVolAbs(Number(roomStore.state.audio.volumeAbs), Number(roomStore.state.audio.volumeMaxAbs || 80))
+      : null;
+  let curMaxAbs =
+    roomStore.state?.audio?.volumeMaxAbs != null && Number.isFinite(Number(roomStore.state.audio.volumeMaxAbs))
+      ? Math.max(40, Math.min(98, Number(roomStore.state.audio.volumeMaxAbs)))
+      : 80;
+  let volInFlight = false;
+  let pendingVolTarget: number | null = null;
+  let pendingVolDelta = 0;
   let pwrArmTimer: ReturnType<typeof setTimeout> | null = null;
   let pwrArmed = false;
+
+  const pumpVolumeQueue = (): void => {
+    if (volInFlight) return;
+    if (pendingVolTarget === null && pendingVolDelta === 0) return;
+    volInFlight = true;
+    const run = async (): Promise<void> => {
+      try {
+        while (pendingVolTarget !== null || pendingVolDelta !== 0) {
+          let payload: { domain: 'audio'; action: 'volume_set'; value: number } | { domain: 'audio'; action: 'volume_step'; delta: number };
+          if (pendingVolTarget !== null) {
+            const tgt = pendingVolTarget;
+            pendingVolTarget = null;
+            pendingVolDelta = 0;
+            payload = { domain: 'audio', action: 'volume_set', value: tgt };
+          } else {
+            const d = pendingVolDelta;
+            pendingVolDelta = 0;
+            payload = { domain: 'audio', action: 'volume_step', delta: d };
+          }
+          editingUntil = Date.now() + 2000;
+          const r = await roomStore.send(payload);
+          if (!dead) {
+            if (r.ok) {
+              const liveAbs = r.room?.audio?.volumeAbs;
+              if (liveAbs != null && Number.isFinite(Number(liveAbs))) {
+                const confirmed = clampDenonVolAbs(Number(liveAbs), curMaxAbs);
+                if (pendingVolTarget === null && pendingVolDelta === 0) {
+                  curVolAbs = confirmed;
+                  paintVol(curVolAbs, false);
+                } else if (curVolAbs === null && pendingVolDelta !== 0) {
+                  // Server gave us real baseline while extra deltas queued — convert cleanly to absolute target!
+                  curVolAbs = clampDenonVolAbs(confirmed + pendingVolDelta, curMaxAbs);
+                  pendingVolTarget = curVolAbs;
+                  pendingVolDelta = 0;
+                  paintVol(curVolAbs, false);
+                }
+              }
+            } else if (pendingVolTarget === null && pendingVolDelta === 0) {
+              toast(r.error || 'Volume failed');
+            }
+          }
+        }
+      } finally {
+        volInFlight = false;
+        editingUntil = Date.now() + 800;
+      }
+    };
+    void run();
+  };
 
   const clearPwrArm = (): void => {
     if (pwrArmTimer) clearTimeout(pwrArmTimer);
@@ -40,8 +97,9 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
 
   const sh = openSheet('<div id="roomBody"></div>', {
     onClose: () => {
+      // Flush any queued volume change even if the user closes the sheet immediately after tapping!
+      pumpVolumeQueue();
       dead = true;
-      if (volTimer) clearTimeout(volTimer);
       clearPwrArm();
       if (pollTimer) clearInterval(pollTimer);
       offStore();
@@ -200,11 +258,13 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
       b.classList.toggle('on', b.dataset.preset === actPreset);
     });
 
-    if (Date.now() > editingUntil) {
+    const editingActive = volInFlight || pendingVolTarget !== null || pendingVolDelta !== 0 || Date.now() < editingUntil;
+    if (!editingActive) {
       if (a.volumeAbs != null && Number.isFinite(Number(a.volumeAbs))) {
         curVolAbs = clampDenonVolAbs(Number(a.volumeAbs), curMaxAbs);
         paintVol(curVolAbs, false);
       } else {
+        curVolAbs = null;
         paintVol(null, a.power !== 'ON');
       }
     }
@@ -296,7 +356,8 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
     if (pBtn) {
       const pid = pBtn.dataset.preset as RoomAudioPresetId;
       editingUntil = 0;
-      if (volTimer) clearTimeout(volTimer);
+      pendingVolTarget = null;
+      pendingVolDelta = 0;
       host.querySelectorAll<HTMLElement>('[data-preset]').forEach((b) => b.classList.toggle('on', b === pBtn));
       void roomStore.send({ domain: 'audio', action: 'preset', preset: pid, blastGuard: true }).then((r) => {
         toast(r.ok ? (r.message || pid) : (r.error || 'Preset failed'));
@@ -307,16 +368,18 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
     const vBtn = t.closest<HTMLElement>('[data-vstep]');
     if (vBtn) {
       const delta = Number(vBtn.dataset.vstep || 0);
-      curVolAbs = clampDenonVolAbs(curVolAbs + delta, curMaxAbs);
+      if (!delta) return;
       editingUntil = Date.now() + 2500;
-      paintVol(curVolAbs, false);
-      if (volTimer) clearTimeout(volTimer);
-      const targetAbs = curVolAbs;
-      volTimer = setTimeout(() => {
-        void roomStore.send({ domain: 'audio', action: 'volume_set', value: targetAbs }).then((r) => {
-          if (!r.ok) toast(r.error || 'Volume failed');
-        });
-      }, 200);
+      if (curVolAbs !== null) {
+        curVolAbs = clampDenonVolAbs(curVolAbs + delta, curMaxAbs);
+        pendingVolTarget = curVolAbs;
+        pendingVolDelta = 0;
+        paintVol(curVolAbs, false);
+      } else {
+        // Real AVR volume not synced yet — send relative step instead of guessing 60!
+        pendingVolDelta += delta;
+      }
+      pumpVolumeQueue();
       return;
     }
 

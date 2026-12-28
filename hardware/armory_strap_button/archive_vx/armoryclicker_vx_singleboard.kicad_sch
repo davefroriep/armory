@@ -1,0 +1,10 @@
+(kicad_sch (version 20231120) (generator "armory_vx_sandbox")
+  (uuid "00f8c146-b44f-5da8-89da-22f6594aa377")
+  (paper "A3")
+  (title_block
+    (title "ArmoryClicker vX (Version X) Single-Board Concept")
+    (rev "vX-sandbox")
+    (comment 1 "ESP32-C6-MINI-1-N4 + 2x MSM261S4030H0R (40mm) + DRV2605L + MAX17048 + TP4054 + RT9080-33")
+  )
+  (text "vX GPIO Parity: IO1=SW1 | IO2/21/22=I2S | IO23=MIC_PWR | IO6/7=I2C | IO19=DRV_EN | IO18=ALIVE_LED" (at 50 40 0) (uuid "91e02a01-3cd2-570f-bf86-8f07795ef5de"))
+)
