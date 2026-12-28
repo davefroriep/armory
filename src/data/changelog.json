@@ -1,5 +1,15 @@
 [
   {
+    "tag": "v0.262",
+    "date": "2026-12-28",
+    "title": "Room Pill Hisense Selector, Cube YouTube Lounge Voice Control & AirPlay Return",
+    "changes": [
+      "Added a 1-tap Hisense Main TV input selector (OptiPlex / Fire TV Cube / Hisense) right inside the shared Room bottom sheet across Home and all indoor workout modalities (plus matching controls on /denon).",
+      "Wired Jarvis voice transport commands (next, previous, pause, resume, restart) to control the live Fire TV Cube YouTube Lounge session first, with automatic ADB keyevent fallback for Netflix, Prime, and Spotify.",
+      "Updated 80/20 input routing without ever forcing Denon Optical: starting a Treadmill or Indoor Ruck workout pushes Hisense to Fire TV Home, while Music 5ch / Multichannel (and saying 'Hey Jarvis, back to Cube' or 'music mode' after AirPlay) switches Denon back to Fire TV Cube and returns Hisense from Home to HDMI 2 while keeping OptiPlex HDMI 1 untouched if you are computing."
+    ]
+  },
+  {
     "tag": "v0.261",
     "date": "2026-12-27",
     "title": "Instant Room Pill Denon Volume (Zero Dropped -3 Taps)",

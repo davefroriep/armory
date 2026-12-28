@@ -548,6 +548,74 @@ class TestCubeYouTubeIntegration(unittest.TestCase):
         self.assertEqual(res_pl["mode"], "saved_playlist")
         self.assertEqual(res_pl["playlistName"], pl["name"])
 
+    def test_cube_lounge_try_transport_active_idle_and_fallback_when_stopped(self) -> None:
+        from server.armory_cam import cube_youtube as cy
+
+        dial_state = {"running": True, "screenId": "scr123"}
+
+        def fake_dial(_method: str, _url: str, _to: float) -> tuple[int, str]:
+            st = "running" if dial_state["running"] else "stopped"
+            sid = f"<screenId>{dial_state['screenId']}</screenId>" if dial_state["running"] else ""
+            return 200, (
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                f'<service xmlns="urn:dial-multiscreen-org:schemas:dial"><name>YouTube</name>'
+                f'<state>{st}</state><additionalData>{sid}</additionalData></service>'
+            )
+
+        c = cy.CubeYouTubeClient(
+            host_fn=lambda: "192.168.1.151",
+            allow_network=False,
+            dial_req=fake_dial,
+        )
+        ctrl_calls: list[tuple[str, Any]] = []
+
+        class _FakeApi:
+            def connected(self) -> bool:
+                return True
+
+        c._api = _FakeApi()
+        c._connected = True
+        c._video_id = "_1oO4wzPCmE"
+        c._play_state = 1
+        c.control = lambda act, payload=None: (ctrl_calls.append((act, payload)), {"ok": True, "action": act, "target": "cube"})[1]
+
+        mgr = ytm.YtMusicManager(root_dir=self.tmp, http_req=self.fake_http, cube_client=c)
+        # Even if Wallboard sidebar is set to "pc", Jarvis Cube transport still uses Cube Lounge!
+        mgr.set_target("pc")
+        r_next = mgr.control_cube_transport("next")
+        self.assertIsNotNone(r_next)
+        self.assertEqual(r_next["via"], "youtube_lounge")
+        self.assertEqual(ctrl_calls[-1], ("next", None))
+
+        r_prev = mgr.control_cube_transport("prev")
+        self.assertEqual(r_prev["via"], "youtube_lounge")
+        self.assertEqual(ctrl_calls[-1], ("previous", None))
+
+        r_pause = mgr.control_cube_transport("pause")
+        self.assertEqual(r_pause["via"], "youtube_lounge")
+        self.assertEqual(ctrl_calls[-1], ("pause", None))
+
+        r_resume = mgr.control_cube_transport("resume")
+        self.assertEqual(r_resume["via"], "youtube_lounge")
+        self.assertEqual(ctrl_calls[-1], ("play", None))
+
+        r_restart = mgr.control_cube_transport("restart")
+        self.assertEqual(r_restart["via"], "youtube_lounge")
+        self.assertEqual(ctrl_calls[-1], ("seek", {"seconds": 0.0}))
+
+        # Idle browse screen (no active video) returns None so ADB can control another app
+        c._video_id = ""
+        c._play_state = -1
+        self.assertIsNone(mgr.control_cube_transport("next"))
+
+        # Stopped YouTube (e.g. Netflix/Prime/Spotify) disconnects stale Lounge and returns None (never auto-launches)
+        c._video_id = "_1oO4wzPCmE"
+        c._play_state = 1
+        dial_state["running"] = False
+        c._dial_cache = (0.0, {})
+        self.assertIsNone(mgr.control_cube_transport("pause"))
+        self.assertFalse(c._connected)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1171,7 +1171,9 @@ class DenonAvrClient:
                         sock.sendall((c_str + "\r").encode("ascii"))
                         has_more = (idx < len(clean_cmds) - 1) or has_followup
                         up = c_str.upper()
-                        if up.startswith("MS"):
+                        if up.startswith("SI"):
+                            wait_s = max(0.40, spacing_sec) if has_more else 0.08
+                        elif up.startswith("MS"):
                             wait_s = max(0.22, spacing_sec) if has_more else 0.05
                         elif up.startswith("PS"):
                             wait_s = max(0.10, spacing_sec) if has_more else 0.04
@@ -1440,7 +1442,9 @@ class DenonAvrClient:
                     sock.sendall((c_str + "\r").encode("ascii"))
                     has_more = (idx < len(clean_cmds) - 1) or has_followup
                     up = c_str.upper()
-                    if up.startswith("MS"):
+                    if up.startswith("SI"):
+                        wait_s = max(0.40, spacing_sec) if has_more else 0.08
+                    elif up.startswith("MS"):
                         wait_s = max(0.22, spacing_sec) if has_more else 0.06
                     elif up.startswith("PS"):
                         wait_s = max(0.10, spacing_sec) if has_more else 0.05
@@ -1743,11 +1747,12 @@ class DenonAvrClient:
             if not host:
                 return {"ok": False, "error": "Denon host empty"}
 
-            # Check live surround + volume for Music 5ch blast-guard before switching
+            # Check live power, input, surround & volume for Music 5ch Cube input return & blast-guard
             cur_power = ""
+            cur_input = ""
             cur_surround = ""
             cur_vol_abs: float | None = None
-            if pid == "music_5ch" and blast_guard:
+            if pid == "music_5ch":
                 now_m = time.monotonic()
                 if (
                     self._live_state_cache is not None
@@ -1755,26 +1760,42 @@ class DenonAvrClient:
                     and self._live_state_cache.get("ok")
                 ):
                     cur_power = str(self._live_state_cache.get("power") or "").upper()
+                    cur_input = str(self._live_state_cache.get("input") or "").upper()
                     cur_surround = str(self._live_state_cache.get("surround") or "").upper()
                     raw_v = self._live_state_cache.get("volumeAbs")
                     cur_vol_abs = float(raw_v) if raw_v is not None else None
                 else:
-                    pre_q = self._telnet_session(cfg, ["PW?", "MV?", "MS?"], is_query=True)
-                    if pre_q.get("ok"):
-                        pre_p = _parse_denon_live_remote_responses(
-                            pre_q.get("responses") or {},
-                            default_mvmax_abs=self._mvmax_abs,
-                        )
-                        if pre_p.get("volumeMaxAbs"):
-                            self._mvmax_abs = float(pre_p["volumeMaxAbs"])
-                        cur_power = str(pre_p.get("power") or "").upper()
-                        cur_surround = str(pre_p.get("surround") or "").upper()
-                        raw_v = pre_p.get("volumeAbs")
-                        cur_vol_abs = float(raw_v) if raw_v is not None else None
+                    with self._daemon_lock:
+                        if self._daemon_connected and self._daemon_hydrated:
+                            cur_power = str(self._daemon_state.get("power") or "").upper()
+                            cur_input = str(self._daemon_state.get("input") or "").upper()
+                            cur_surround = str(self._daemon_state.get("surround") or "").upper()
+                            raw_v = self._daemon_state.get("volumeAbs")
+                            cur_vol_abs = float(raw_v) if raw_v is not None else None
+                    if not cur_power or not cur_input or (blast_guard and cur_vol_abs is None):
+                        pre_q = self._telnet_session(cfg, ["PW?", "SI?", "MV?", "MS?"], is_query=True)
+                        if pre_q.get("ok"):
+                            pre_p = _parse_denon_live_remote_responses(
+                                pre_q.get("responses") or {},
+                                default_mvmax_abs=self._mvmax_abs,
+                            )
+                            if pre_p.get("volumeMaxAbs"):
+                                self._mvmax_abs = float(pre_p["volumeMaxAbs"])
+                            cur_power = str(pre_p.get("power") or "").upper()
+                            cur_input = str(pre_p.get("input") or "").upper()
+                            cur_surround = str(pre_p.get("surround") or "").upper()
+                            raw_v = pre_p.get("volumeAbs")
+                            cur_vol_abs = float(raw_v) if raw_v is not None else None
 
             blast_guarded = False
             guarded_abs: float | None = None
+            switched_input = False
             send_cmds = _build_denon_preset_commands(spec)
+            if pid == "music_5ch" and cur_input not in CUBE_DENON_INPUTS:
+                # Multichannel / Music 5ch always returns Denon input to Fire TV Cube (MPLAY),
+                # cleanly exiting AirPlay or TV/Optical without resending SIMPLAY when already on Cube.
+                send_cmds = ["SIMPLAY", *send_cmds]
+                switched_input = True
             if (
                 pid == "music_5ch"
                 and blast_guard
@@ -1786,7 +1807,7 @@ class DenonAvrClient:
                 guarded_abs = round(min(float(blast_cap_abs), max(20.0, cur_vol_abs - float(blast_drop))) * 2.0) / 2.0
                 if guarded_abs < cur_vol_abs:
                     blast_guarded = True
-                    # Drop Master Volume BEFORE engaging +6..10 dB louder 5-channel stereo
+                    # Drop Master Volume BEFORE switching input or engaging +6..10 dB louder 5-channel stereo
                     send_cmds = [vol_abs_to_denon_mv(guarded_abs), *send_cmds]
 
             self._live_state_mono = 0.0
@@ -1843,6 +1864,7 @@ class DenonAvrClient:
                 "ok": True,
                 "preset": pid,
                 "label": label,
+                "switchedInput": switched_input,
                 "blastGuarded": blast_guarded,
                 "previousVolumeAbs": cur_vol_abs if blast_guarded else None,
                 "guardedVolumeAbs": guarded_abs if blast_guarded else None,

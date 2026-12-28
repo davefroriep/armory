@@ -906,6 +906,54 @@ class CubeYouTubeClient:
         except Exception as exc:
             return {"ok": False, "error": str(exc), "target": "cube"}
 
+    def try_transport(self, action: str) -> dict[str, Any] | None:
+        """Send transport command (`next`/`prev`/`pause`/`resume`/`restart`) via YouTube Lounge ONLY if YouTube is active.
+
+        Returns a result dict with `ok=True, via='youtube_lounge'` on success, or `None` so the caller
+        can fall back cleanly to ADB media keyevents for Netflix/Prime/Spotify/Amazon Music.
+        """
+        raw = str(action or "").strip().lower()
+        cmd_map: dict[str, tuple[str, dict[str, Any] | None]] = {
+            "next": ("next", None),
+            "prev": ("previous", None),
+            "previous": ("previous", None),
+            "pause": ("pause", None),
+            "resume": ("play", None),
+            "play": ("play", None),
+            "restart": ("seek", {"seconds": 0.0}),
+        }
+        mapped = cmd_map.get(raw)
+        if mapped is None:
+            return None
+
+        with self._lock:
+            already_conn = bool(self._connected and self._api is not None and self._api.connected())
+            has_video = bool(self._video_id)
+            play_state = int(self._play_state)
+
+        can_probe_dial = bool(self._allow_network or self._dial_req is not _default_dial_req)
+        if already_conn:
+            if can_probe_dial:
+                dial = self.probe_dial(force=False)
+                if dial.get("ok") and not dial.get("running"):
+                    self.disconnect()
+                    return None
+            # If Lounge is connected on an idle browse screen with no active video, let ADB handle other apps
+            if not has_video and play_state not in (1, 2, 3):
+                return None
+        else:
+            if not can_probe_dial:
+                return None
+            dial = self.probe_dial(force=True)
+            if not (dial.get("running") and dial.get("screenId")):
+                return None
+
+        act_name, payload = mapped
+        res = self.control(act_name, payload)
+        if isinstance(res, dict) and res.get("ok"):
+            return {**res, "via": "youtube_lounge"}
+        return None
+
     def control(self, action: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         act = str(action or "").strip().lower()
         body = payload if isinstance(payload, dict) else {}

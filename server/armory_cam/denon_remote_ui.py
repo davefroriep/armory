@@ -183,11 +183,18 @@ DENON_REMOTE_HTML = """<!doctype html>
     <div id="trimList"></div>
   </section>
 
-  <!-- HDMI Monitor Out & Power -->
+  <!-- HDMI Monitor Out, Hisense Input & Power -->
   <section class="card">
     <div class="card-hd">
-      <div class="eyebrow">HDMI Output &amp; Power</div>
+      <div class="eyebrow">HDMI Output, Hisense &amp; Power</div>
     </div>
+    <div style="font-size:11px;font-weight:800;color:var(--mut);letter-spacing:.06em;margin-bottom:6px">HISENSE MAIN TV INPUT</div>
+    <div class="grid3" style="margin-bottom:10px">
+      <button class="btn sm" data-tvin="hdmi1" type="button">OptiPlex</button>
+      <button class="btn sm" data-tvin="hdmi2" type="button">Fire TV Cube</button>
+      <button class="btn sm" data-tvin="home" type="button">Hisense Home</button>
+    </div>
+    <div style="font-size:11px;font-weight:800;color:var(--mut);letter-spacing:.06em;margin-bottom:6px">DENON HDMI OUT</div>
     <div class="grid3">
       <button class="btn sm" data-mon="monitor_auto" type="button">Auto (Dual)</button>
       <button class="btn sm" data-mon="monitor1" type="button">Monitor 1 (Hisense)</button>
@@ -743,6 +750,24 @@ wireTwoTap($('cvResetBtn'), 'Reset All 0 dB', 'Tap again: Reset 0 dB', () => {
 });
 wireTwoTap($('standbyBtn'), 'Standby', 'Tap again: Standby', () => {
   sendCmds(['PWSTANDBY'], 'Standby');
+});
+
+document.querySelectorAll('[data-tvin]').forEach(btn => {
+  onTap(btn, async () => {
+    const action = btn.dataset.tvin;
+    document.querySelectorAll('[data-tvin]').forEach(b => b.classList.toggle('active', b === btn));
+    toast(`Hisense → ${btn.textContent.trim()}…`);
+    try {
+      const r = await fetch('/api/displays/action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target: 'tv', action }),
+      }).then(x => x.json());
+      toast(r.ok ? (r.message || `Hisense: ${btn.textContent.trim()}`) : (r.error || 'Failed'));
+    } catch {
+      toast('Request failed');
+    }
+  });
 });
 
 document.querySelectorAll('[data-mon]').forEach(btn => {

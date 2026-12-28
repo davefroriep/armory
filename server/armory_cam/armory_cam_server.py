@@ -101,6 +101,7 @@ except ImportError:
 
 try:
     from .house_audio import (
+        CUBE_DENON_INPUTS,
         HouseAudioConfig,
         HouseAudioManager,
         detect_denon_active_preset,
@@ -111,6 +112,7 @@ try:
     )
 except ImportError:
     from house_audio import (
+        CUBE_DENON_INPUTS,
         HouseAudioConfig,
         HouseAudioManager,
         detect_denon_active_preset,
@@ -4190,13 +4192,13 @@ class ArmoryCamService:
             except Exception:
                 return False
 
+        self.displays_cfg = GymDisplaysConfig()
         self.yt_music = YtMusicManager(
             root_dir=self.root,
-            cube_host_fn=lambda: self.house_audio.get_config().cube_host,
+            cube_host_fn=lambda: (self.displays.get_config().cube_host if hasattr(self, "displays") else self.displays_cfg.cube_host) or self.house_audio.get_config().cube_host,
             keep_alive_fn=_denon_is_on,
             allow_network=self._allow_hub_net,
         )
-        self.displays_cfg = GymDisplaysConfig()
         self.displays = GymDisplayController(
             config=self.displays_cfg,
             adb_controller=self.adb,
@@ -7039,6 +7041,39 @@ class ArmoryCamService:
         if revert_cardio and self._voice_autostart and prev_preset in ("treadmill", "tv_movie"):
             self._revert_denon_post_workout_async(prev_preset)
 
+    def _sync_hisense_for_music_mode_sync(self) -> dict[str, Any]:
+        """Pull Hisense off native Fire TV Home back to HDMI 2 (Cube) on Music 5ch, preserving OptiPlex HDMI 1."""
+        if self.shows.is_armed() or self.shows.is_active():
+            return {"ok": True, "skipped": True, "reason": "show_active"}
+        if not self.displays._has_usable_adb():
+            return {"ok": True, "skipped": True, "reason": "no_usable_adb"}
+        try:
+            return self.displays.switch_primary_to_cube_if_not_pc()
+        except Exception as exc:
+            self.log.debug("Hisense music-mode HDMI 2 sync skipped: %s", exc)
+            return {"ok": False, "error": str(exc)}
+
+    def _sync_hisense_for_music_mode_async(self) -> None:
+        if self.shows.is_armed() or self.shows.is_active() or not self.displays._has_usable_adb():
+            return
+        threading.Thread(
+            target=self._sync_hisense_for_music_mode_sync,
+            name="armory-hisense-cube",
+            daemon=True,
+        ).start()
+
+    def _sync_hisense_for_treadmill_start_sync(self) -> dict[str, Any]:
+        """Push Hisense Main TV to Fire TV Home on Treadmill/Indoor Ruck start (never forcing Denon Optical)."""
+        if self.shows.is_armed() or self.shows.is_active():
+            return {"ok": True, "skipped": True, "reason": "show_active"}
+        if not self.displays._has_usable_adb():
+            return {"ok": True, "skipped": True, "reason": "no_usable_adb"}
+        try:
+            return self.displays.execute("tv", "home")
+        except Exception as exc:
+            self.log.debug("Hisense treadmill-start Home push failed: %s", exc)
+            return {"ok": False, "error": str(exc)}
+
     def _revert_denon_post_workout_sync(self, expected_preset: str) -> dict[str, Any]:
         """Return Denon to Music 5ch after Spin/Treadmill ends, unless standby, Night, or manually overridden."""
         exp = normalize_denon_preset_id(expected_preset)
@@ -7060,9 +7095,11 @@ class ArmoryCamService:
         if isinstance(nm, dict) and nm.get("enabled"):
             return {"ok": True, "skipped": True, "reason": "night_mode_active"}
         active_preset = str(st.get("activePreset") or detect_denon_active_preset(st)).strip().lower()
-        if active_preset == "music_5ch":
+        cur_input = str(st.get("input") or "").strip().upper()
+        non_cube_input = bool(cur_input and cur_input not in CUBE_DENON_INPUTS)
+        if active_preset == "music_5ch" and not non_cube_input:
             return {"ok": True, "skipped": True, "reason": "already_music_5ch"}
-        if active_preset != exp:
+        if active_preset != exp and not (active_preset == "music_5ch" and non_cube_input):
             return {"ok": True, "skipped": True, "reason": f"manual_override_{active_preset or 'unknown'}"}
         res = self.house_audio.denon.apply_audio_preset("music_5ch", blast_guard=True)
         if res.get("ok"):
@@ -7071,6 +7108,7 @@ class ArmoryCamService:
                 exp,
                 " [blast-guarded]" if res.get("blastGuarded") else "",
             )
+            self._sync_hisense_for_music_mode_sync()
         else:
             self.log.warning("Workout end (%s) -> Denon revert to music_5ch failed: %s", exp, res.get("error"))
         return res
@@ -7109,6 +7147,8 @@ class ArmoryCamService:
                     return {"ok": True, "skipped": True, "reason": "in_flight_for_session"}
                 self._inflight_denon_workout_key = clean_key
         try:
+            if target == "treadmill":
+                self._sync_hisense_for_treadmill_start_sync()
             try:
                 st = self.house_audio.denon.get_live_remote_state(force=True)
             except Exception as exc:
@@ -7123,13 +7163,17 @@ class ArmoryCamService:
                         self._last_denon_workout_key = clean_key
                 return {"ok": True, "skipped": True, "reason": "denon_standby"}
             active_preset = str(st.get("activePreset") or detect_denon_active_preset(st)).strip().lower()
+            cur_input = str(st.get("input") or "").strip().upper()
+            non_cube_input = bool(target == "music_5ch" and cur_input and cur_input not in CUBE_DENON_INPUTS)
             nm = st.get("nightMode")
             night_on = bool(isinstance(nm, dict) and nm.get("enabled"))
-            if active_preset == target and not night_on:
+            if active_preset == target and not night_on and not non_cube_input:
                 with self.lock:
                     if clean_key:
                         self._last_denon_workout_key = clean_key
                     self._active_denon_workout_preset = target
+                if target == "music_5ch":
+                    self._sync_hisense_for_music_mode_sync()
                 return {"ok": True, "skipped": True, "reason": f"already_{target}"}
             res = self.house_audio.denon.apply_audio_preset(target, blast_guard=True)
             if res.get("ok"):
@@ -7137,6 +7181,8 @@ class ArmoryCamService:
                     if clean_key:
                         self._last_denon_workout_key = clean_key
                     self._active_denon_workout_preset = target
+                if target == "music_5ch":
+                    self._sync_hisense_for_music_mode_sync()
                 self.log.info(
                     "Workout start (%s) -> Denon preset %s (was %s%s)%s",
                     clean_key or "?",
@@ -16414,7 +16460,11 @@ class ArmoryCamService:
             "fans": fans,
             "displays": {
                 "hdmiOut": hdmi_out,
-                "mainTv": {"label": "Main TV", "available": bool(d_cfg.primary.host)},
+                "mainTv": {
+                    "label": "Hisense",
+                    "available": bool(d_cfg.primary.enabled and d_cfg.primary.host),
+                    "input": str(getattr(self.displays, "last_primary_input", "") or ""),
+                },
                 "spinTv": {
                     "label": "Spin TV",
                     "available": bool(d_cfg.spin.host),
@@ -16443,11 +16493,14 @@ class ArmoryCamService:
         if domain == "audio":
             denon = self.house_audio.denon
             if action == "preset":
+                req_preset = str(body.get("preset") or "")
                 res = denon.apply_audio_preset(
-                    str(body.get("preset") or ""),
+                    req_preset,
                     blast_guard=bool(body.get("blastGuard", True)),
                 )
                 self.house_audio.invalidate_probe_cache()
+                if res.get("ok") and normalize_denon_preset_id(req_preset) == "music_5ch":
+                    self._sync_hisense_for_music_mode_async()
                 err = str(res.get("error") or "")
                 code = 200 if res.get("ok") else (400 if "Unknown" in err else 502)
             elif action == "volume_set":
@@ -16535,6 +16588,16 @@ class ArmoryCamService:
             elif action in ("tv_on", "tv_off"):
                 sub = "on" if action == "tv_on" else "off"
                 res = self.displays.execute("tv", sub)
+                code = 200 if res.get("ok") else 502
+            elif action in ("tv_hdmi1", "tv_hdmi2", "tv_home"):
+                sub_map = {"tv_hdmi1": "hdmi1", "tv_hdmi2": "hdmi2", "tv_home": "home"}
+                lbl_map = {
+                    "tv_hdmi1": "Hisense: OptiPlex",
+                    "tv_hdmi2": "Hisense: Fire TV Cube",
+                    "tv_home": "Hisense: Home",
+                }
+                res = self.displays.execute("tv", sub_map[action])
+                res["message"] = lbl_map[action] if res.get("ok") else res.get("error")
                 code = 200 if res.get("ok") else 502
 
         elif domain == "fans":
@@ -16973,6 +17036,8 @@ class ArmoryCamService:
                 res = self.displays.execute(parsed["target"], parsed["action"])
             if parsed["target"] == "avr" and res.get("ok"):
                 self.house_audio.invalidate_probe_cache()
+                if parsed["action"] in ("music_mode", "mch_stereo", "input_cube"):
+                    self._sync_hisense_for_music_mode_async()
             if parsed["target"] in ("open_gym", "close_gym"):
                 failed = list(res.get("failedTargets") or [])
                 if not failed and isinstance(res.get("results"), dict):
@@ -20918,6 +20983,8 @@ def create_app(service: ArmoryCamService) -> Flask:
         res = service.house_audio.denon.apply_audio_preset(preset_raw, blast_guard=blast_guard)
         if res.get("ok"):
             service.house_audio.invalidate_probe_cache()
+            if normalize_denon_preset_id(preset_raw) == "music_5ch":
+                service._sync_hisense_for_music_mode_async()
             st = res.get("state")
             if isinstance(st, dict):
                 service._enrich_denon_monitor_out(st)

@@ -8,10 +8,10 @@ Living hardware/A/V topology reference for Dave's home gym (**The Armory**) so A
 
 - **Primary Training Controller:** **Armory Fit** runs strictly as a native Android APK (`com.froriep.armoryfit`) on Dave's **Google Pixel**.
 - **Gym Wi-Fi & Static/Reserved Hosts:**
-  - `192.168.1.152` — **Dell OptiPlex** (`i7-4790` / `GTX 1650`, `S:\` `500 GB`, Windows daily driver, **never sleeps**). Runs `ArmoryCamDVR` on port `8766` (scheduled logon task, zero UAC). Connected locally to Hisense HDMI 1 + desk keyboard/mouse + **Anker PowerConf S330** USB speakerphone (`Room Voice Mic` + Windows dictation).
-  - `192.168.1.15` — **Denon AVR-3313CI** on wired Ethernet (HTTP `:80` `/goform/...`, UPnP `:8080`).
-  - `192.168.1.151` — **Fire TV Cube** (ADB `:5555` + `ArmoryAudioService` mixer APK on `:8767`).
-  - `192.168.1.230` — **Hisense 43" 43E6QF** Main TV (ADB `:5555`, MAC `bc:09:b9:e7:35:26`, `HDMI 1` OptiPlex / `HDMI 2` Denon).
+  - `192.168.1.152` — **Dell OptiPlex** (`i7-4790` / `GTX 1650`, `S:\` `500 GB`, Windows daily driver, **never sleeps**). Runs `ArmoryCamDVR` on port `8766` (scheduled logon task, zero UAC) and **Apollo `v0.4.6`** (`sunshine.conf` locked with `dd_{configuration,resolution,refresh_rate,hdr}_option = disabled` so remote sessions never blank or alter the physical Hisense 4K display). Connected locally to Hisense HDMI 1 + desk keyboard/mouse + **Anker PowerConf S330** USB speakerphone (`Room Voice Mic` + Windows dictation).
+  - `192.168.1.15` — **Denon AVR-3313CI** on wired Ethernet (single persistent Telnet `:23` daemon in `service_hub.py`, HTTP `:80` `/goform/...`, UPnP `:8080`).
+  - `192.168.1.151` — **Fire TV Cube** (ADB `:5555`, YouTube LAN DIAL `:8009` + Lounge queue/transport, and `ArmoryAudioService` mixer APK on `:8767`).
+  - `192.168.1.230` — **Hisense 43" 43E6QF** Main TV (ADB `:5555`, MAC `bc:09:b9:e7:35:26`, `HDMI 1` OptiPlex / `HDMI 2` Denon / `Home` native Fire TV apps + Optical Out).
   - `192.168.1.220` — **TCL Roku TV (`1080p`)** SmartSpin TV (Roku ECP `:8060`, MAC `44:d8:78:7c:70:99`, `InputHDMI1`).
   - `192.168.1.13` — **Armory-Rack** Wyze Cam v3 (`Thingino` open firmware, `1920×1080 H.264 High @ 6 Mbps CBR, 24 fps ISP lock + AAC 48 kHz`, `60 Hz` anti-flicker / zero `120 Hz` beat, `stream1` off, `rtsp://.../ch0`).
   - `192.168.1.14` — **Armory-Smith** Wyze Cam v3 (`Thingino` open firmware, `1920×1080 H.264 High @ 6 Mbps CBR, 24 fps ISP lock + AAC 48 kHz`, `60 Hz` anti-flicker / zero `120 Hz` beat, `stream1` off, `rtsp://.../ch0`).
@@ -38,8 +38,13 @@ Living hardware/A/V topology reference for Dave's home gym (**The Armory**) so A
 - **Main Displays (Dual HDMI Out `Auto(Dual)` on Denon):**
   - **Monitor 1:** **Hisense 43" E6 Cinema Series 4K Fire TV (`43E6QF`, 2025)** (`HDMI 1 = OptiPlex`, `HDMI 2 = Denon Out 1`, `HDMI 3 = eARC`, plus Optical Out).
   - **Monitor 2:** **TCL Roku TV (`1080p`)** mirroring `Fire TV Cube -> Denon`.
-- **Receiver Configuration Notes (`192.168.1.15`):**
-  - Driving **Bi-Amp Fronts + Center + Surrounds** in **`MULTI CH STEREO`** (Audyssey MultEQ/DynEQ/DynVol intentionally left `OFF` — no calibration mic and current sound is dialed in).
+- **Receiver & Input-Routing Notes (`192.168.1.15`):**
+  - Driving **Bi-Amp Fronts + Center + Surrounds** with 4 canonical presets (`Music 5ch`, `TV / Movie`, `Treadmill`, `Night`; Audyssey MultEQ/DynEQ/DynVol intentionally `OFF` — no calibration mic and current sound is dialed in).
+  - **80/20 Input Workflow (Never Forces Optical):**
+    - **Treadmill / Indoor Ruck start** always pushes Hisense to native **Fire TV Home** (`KEYCODE_HOME`) and sets Denon to `Treadmill` audio preset without forcing Denon Optical.
+    - **Music 5ch / Multichannel** (Room pill, `/denon`, Jarvis `"music mode"` / `"multichannel"` / `"back to Cube"`, Strength/AirBike start, or post-cardio revert) always returns Denon input to **Fire TV Cube (`SIMPLAY`)** (exiting AirPlay or Optical cleanly) and pulls Hisense from Home back to **HDMI 2 (Cube)** while leaving **HDMI 1 (OptiPlex)** untouched if you are computing.
+    - **Room Pill & `/denon` Hisense Selector:** 1-tap `OptiPlex` (`HDMI 1`) / `Fire TV Cube` (`HDMI 2`) / `Hisense` (`Home`) switching alongside Denon Monitor Out.
+  - **Cube YouTube Music & Voice Transport:** Wallboard Music sidebar defaults to **Fire TV Cube** (`Cube | PC` toggle) via LAN DIAL `:8009` + YouTube Lounge (`pyytlounge`, kept alive while Denon is ON, disconnects on Close Gym or 45 s after Denon standby). **Open Gym** auto-starts a fresh non-repeating YouTube Premium music-video mix on the Cube (skipping if Cube is already playing). Jarvis `next`/`prev`/`pause`/`resume`/`restart` use YouTube Lounge first with automatic ADB keyevent fallback for Netflix/Prime/Spotify.
   - Switching the Hisense to `HDMI 1` (OptiPlex) leaves `Fire TV Cube -> Denon -> Towers/TCL` playing uninterrupted.
 
 ---

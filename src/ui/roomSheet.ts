@@ -161,10 +161,21 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
 
     <section class="rm-sec">
       <div class="rm-sec-h"><span>DISPLAYS &amp; WALLBOARD</span><b id="rmHdmiLbl">--</b></div>
-      <div class="rm-disp-row">
-        <button class="rm-dbtn" type="button" data-disp="monitor1">Main TV</button>
-        <button class="rm-dbtn" type="button" data-disp="monitor2">Spin TV</button>
-        <button class="rm-dbtn" type="button" data-disp="monitor_auto">Both</button>
+      <div class="rm-sub-row" id="rmTvRow">
+        <span class="rm-row-lbl">Hisense</span>
+        <div class="rm-seg">
+          <button class="rm-dbtn" type="button" data-disp="tv_hdmi1">OptiPlex</button>
+          <button class="rm-dbtn" type="button" data-disp="tv_hdmi2">Fire TV Cube</button>
+          <button class="rm-dbtn" type="button" data-disp="tv_home">Hisense</button>
+        </div>
+      </div>
+      <div class="rm-sub-row">
+        <span class="rm-row-lbl">Denon Out</span>
+        <div class="rm-seg">
+          <button class="rm-dbtn" type="button" data-disp="monitor1">Main TV</button>
+          <button class="rm-dbtn" type="button" data-disp="monitor2">Spin TV</button>
+          <button class="rm-dbtn" type="button" data-disp="monitor_auto">Both</button>
+        </div>
       </div>
       <div class="rm-wb-row" id="rmWbRow">
         <button class="rm-dbtn" type="button" data-disp="wallboard_on">📺 Wallboard Wake</button>
@@ -275,15 +286,22 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
     muteBtn.textContent = muted ? '🔊 Unmute' : '🔇 Mute';
 
     const hdmi = String(st.displays?.hdmiOut || '').toUpperCase();
-    q('rmHdmiLbl').textContent = hdmi === 'AUTO' ? 'Dual' : hdmi ? `Monitor ${hdmi}` : '--';
+    const tvInput = String(st.displays?.mainTv?.input || '').toLowerCase();
+    const tvLbl = tvInput === 'hdmi1' ? 'OptiPlex' : tvInput === 'hdmi2' ? 'Cube' : tvInput === 'home' ? 'Hisense' : '';
+    const monLbl = hdmi === 'AUTO' ? 'Dual' : hdmi ? `Mon ${hdmi}` : '--';
+    q('rmHdmiLbl').textContent = tvLbl ? `${tvLbl} · ${monLbl}` : (hdmi === 'AUTO' ? 'Dual' : hdmi ? `Monitor ${hdmi}` : '--');
     host.querySelectorAll<HTMLElement>('[data-disp]').forEach((b) => {
       const act = b.dataset.disp;
       const isHdmi =
         (act === 'monitor1' && hdmi === '1')
         || (act === 'monitor2' && hdmi === '2')
-        || (act === 'monitor_auto' && hdmi === 'AUTO');
+        || (act === 'monitor_auto' && hdmi === 'AUTO')
+        || (act === 'tv_hdmi1' && tvInput === 'hdmi1')
+        || (act === 'tv_hdmi2' && tvInput === 'hdmi2')
+        || (act === 'tv_home' && tvInput === 'home');
       b.classList.toggle('on', isHdmi);
     });
+    q('rmTvRow').hidden = st.displays?.mainTv?.available === false;
     q('rmWbRow').hidden = st.displays?.wallboard?.available === false;
 
     const light = st.lights?.[0];
@@ -400,11 +418,19 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
         | 'monitor1'
         | 'monitor2'
         | 'monitor_auto'
+        | 'tv_hdmi1'
+        | 'tv_hdmi2'
+        | 'tv_home'
         | 'wallboard_on'
         | 'wallboard_off';
       if (act === 'monitor1' || act === 'monitor2' || act === 'monitor_auto') {
         if (roomStore.state?.displays) {
           roomStore.state.displays.hdmiOut = act === 'monitor1' ? '1' : act === 'monitor2' ? '2' : 'AUTO';
+        }
+        paint();
+      } else if (act === 'tv_hdmi1' || act === 'tv_hdmi2' || act === 'tv_home') {
+        if (roomStore.state?.displays?.mainTv) {
+          roomStore.state.displays.mainTv.input = act === 'tv_hdmi1' ? 'hdmi1' : act === 'tv_hdmi2' ? 'hdmi2' : 'home';
         }
         paint();
       }

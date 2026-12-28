@@ -7,6 +7,7 @@ import { wallboard } from '../wallboard/sync';
 
 export type RoomAudioPresetId = 'music_5ch' | 'tv_movie' | 'treadmill' | 'night';
 export type RoomModality = 'home' | 'airbike' | 'spin' | 'treadmill' | 'strength' | 'ruck' | 'outdoor_ruck';
+export type MainTvInput = 'hdmi1' | 'hdmi2' | 'home' | '';
 
 export interface RoomPresetMeta {
   id: RoomAudioPresetId;
@@ -54,7 +55,7 @@ export interface RoomFanState {
 
 export interface RoomDisplayState {
   hdmiOut: string;
-  mainTv: { label: string; available: boolean };
+  mainTv: { label: string; available: boolean; input?: MainTvInput };
   spinTv: { label: string; available: boolean; power?: string };
   wallboard: { label: string; available: boolean };
 }
@@ -75,7 +76,7 @@ export type RoomActionPayload =
   | { domain: 'audio'; action: 'mute'; muted: boolean }
   | { domain: 'audio'; action: 'power'; on: boolean }
   | { domain: 'lights'; action: 'on' | 'off' | 'toggle'; id?: string }
-  | { domain: 'displays'; action: 'monitor1' | 'monitor2' | 'monitor_auto' | 'wallboard_on' | 'wallboard_off' | 'spin_on' | 'spin_off' | 'tv_on' | 'tv_off' }
+  | { domain: 'displays'; action: 'monitor1' | 'monitor2' | 'monitor_auto' | 'wallboard_on' | 'wallboard_off' | 'spin_on' | 'spin_off' | 'tv_on' | 'tv_off' | 'tv_hdmi1' | 'tv_hdmi2' | 'tv_home' }
   | { domain: 'fans'; action: 'on' | 'off' | 'level'; id: string; level?: string };
 
 export interface RoomActionResult {

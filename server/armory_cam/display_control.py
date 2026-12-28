@@ -1,11 +1,11 @@
 """Unified discrete IP & voice controller for The Armory gym displays, Denon AVR, and Cube Music.
 
 Controls:
-  - TV / Main TV (Hisense 43E6QF Fire TV, ADB + discrete KEYCODE_WAKEUP/SLEEP + HDMI intents)
+  - TV / Main TV (Hisense 43E6QF Fire TV, ADB + discrete KEYCODE_WAKEUP/SLEEP + HDMI 1/2 + Fire TV Home)
   - Wallboard (32" Fire TV Edition, delegated to FireTvAdbController)
   - SmartSpin TV (TCL Roku TV, discrete ECP PowerOn/PowerOff)
-  - Denon AVR-3313CI (discrete PWON / PWSTANDBY / Multi-Ch Stereo)
-  - Fire TV Cube (discrete wake on Open Gym + media pause on Close Gym; no auto-music on Open Gym)
+  - Denon AVR-3313CI (discrete PWON / PWSTANDBY / 4 presets / SIMPLAY Cube return on Music 5ch)
+  - Fire TV Cube (discrete wake + Option B YouTube Lounge auto-mix on Open Gym, Lounge-first transport w/ ADB fallback)
 """
 
 from __future__ import annotations
@@ -1111,11 +1111,31 @@ def parse_display_voice_command(
     ):
         return None
 
-    # 2. Explicit HDMI / input switching on Main TV (Hisense)
+    # 2. Explicit Denon Cube-input return (e.g., exiting AirPlay back to Fire TV Cube MPLAY)
+    if not re.search(r"\b(?:hdmi|hisense|main\s+tv|primary\s+tv|smart\s*spin|wall\s*board)\b", cmd):
+        if re.search(
+            r"\b(?:denon|avr|receiver)\s+(?:(?:back\s+)?to\s+(?:the\s+)?)?(?:(?:fire\s*tv\s+)?cube|media\s+player|mplay)\b"
+            r"|\b(?:switch|put|set|change|go)\s+(?:the\s+)?(?:denon|avr|receiver|audio|stereo|speakers|sound|input)\s+(?:back\s+)?to\s+(?:the\s+)?(?:(?:fire\s*tv\s+)?cube|media\s+player|mplay)\b"
+            r"|\b(?:switch\s+|go\s+)?back\s+to\s+(?:the\s+)?(?:fire\s*tv\s+)?cube\b",
+            cmd,
+        ):
+            return {"target": "avr", "targets": ["avr"], "action": "input_cube", "speech": "Denon on Cube"}
+
+    # 2b. Explicit HDMI / Home input switching on Main TV (Hisense)
     if re.search(r"\b(hdmi\s*1|hdmi\s*one|optiplex|pc|computer|desktop)\b", cmd) and re.search(
         r"\b(switch\s+(?!on\b|off\b)|set|change|put|show|go|to|input|hdmi|main|primary|hisense|tv|display)\b", cmd
     ):
         return {"target": "tv", "targets": ["tv"], "action": "hdmi1", "speech": "TV on PC"}
+
+    if not re.search(r"\b(?:fire\s*tv|cube)\b", cmd) and (
+        (re.search(r"\b(?:hisense|main\s+tv|primary\s+tv|tv)\b", cmd) and re.search(r"\bhome\b", cmd))
+        or (
+            re.search(r"\bhisense\b", cmd)
+            and re.search(r"\b(?:switch\s+(?!on\b|off\b)|set|change|put|show|go|to|input)\b", cmd)
+            and not re.search(r"\b(?:hdmi|optiplex|pc|computer|desktop|denon)\b", cmd)
+        )
+    ):
+        return {"target": "tv", "targets": ["tv"], "action": "home", "speech": "TV home"}
 
     if re.search(r"\b(hdmi\s*2|hdmi\s*two|fire\s*tv|cube|denon)\b", cmd) and re.search(
         r"\b(switch\s+(?!on\b|off\b)|set|change|put|show|go|to|input|hdmi)\b", cmd
@@ -1273,6 +1293,7 @@ class GymDisplayController:
         self._spin_last_power_on: bool | None = None
         self._spin_last_sync_mono: float = 0.0
         self.last_denon_monitor_out: str = ""
+        self.last_primary_input: str = ""
         self._last_music_station_id: str = ""
         self._state_dir = Path(state_dir) if state_dir is not None else None
         self._ip_ctrl_state_path = (self._state_dir / "denon_ip_control_state.json") if self._state_dir else None
@@ -1915,6 +1936,35 @@ class GymDisplayController:
                 "message": "TV put to sleep (discrete KEYCODE_SLEEP)" if rc == 0 else (err or out).strip(),
             }
 
+        if action in ("home", "hisense"):
+            st, detail = self.adb._connect_and_status(ser)
+            if st != "device" and cfg.mac and self._wol_sender is not None:
+                self._wol_sender(cfg.mac)
+                self._sleep(0.8)
+                st, detail = self.adb._connect_and_status(ser)
+            if st != "device":
+                return {"ok": False, "target": "tv", "action": "home", "state": st, "error": f"ADB {st}: {detail}"}
+            self._ensure_no_deep_sleep(ser)
+            self.adb._run(["-s", ser, "shell", "input", "keyevent", "224"], timeout=4.0)
+            self._sleep(0.25)
+            rc, out, err = self.adb._run(
+                ["-s", ser, "shell", "input", "keyevent", "3"],
+                timeout=4.0,
+            )
+            if rc == 0:
+                with self._lock:
+                    self._primary_last_cmd_ms = int(time.time() * 1000)
+                    self._primary_idle_since_ms = None
+                    self._primary_idle_polls = 0
+                    self.last_primary_input = "home"
+            return {
+                "ok": rc == 0,
+                "target": "tv",
+                "action": "home",
+                "keycode": "3",
+                "message": "Switched TV to Hisense Home (KEYCODE_HOME)" if rc == 0 else (err or out).strip(),
+            }
+
         if action in ("hdmi1", "pc", "hdmi2", "firetv"):
             is_hdmi1 = action in ("hdmi1", "pc")
             input_id = cfg.hdmi_optiplex_input if is_hdmi1 else cfg.hdmi_denon_input
@@ -1940,6 +1990,7 @@ class GymDisplayController:
                     self._primary_last_cmd_ms = int(time.time() * 1000)
                     self._primary_idle_since_ms = None
                     self._primary_idle_polls = 0
+                    self.last_primary_input = "hdmi1" if is_hdmi1 else "hdmi2"
             denon_res = self.sync_denon_monitor_for_spin() if (rc == 0 and not is_hdmi1) else None
             return {
                 "ok": rc == 0,
@@ -2059,7 +2110,13 @@ class GymDisplayController:
             port_idx = {"243": 0, "244": 1, "245": 2, "246": 3}.get(keycode, 1)
             target_hw = hdmi_ids[port_idx] if port_idx < len(hdmi_ids) else ""
 
-            if display_power == "ON" and target_hw and active_input == target_hw:
+            act_dump = _sh("dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity|PassthroughPlayerActivity'")
+            has_act_info = bool(re.search(r"mResumedActivity|topResumedActivity", act_dump))
+            in_passthrough = (not has_act_info) or ("PassthroughPlayerActivity" in act_dump)
+
+            if display_power == "ON" and target_hw and active_input == target_hw and in_passthrough:
+                with self._lock:
+                    self.last_primary_input = "hdmi1" if is_hdmi1 else "hdmi2"
                 return {
                     "ok": True,
                     "target": "tv",
@@ -2079,13 +2136,15 @@ class GymDisplayController:
                 self._sleep(0.35)
                 switched = True
             rc, out, err = self.adb._run(["-s", ser, "shell", "input", "keyevent", keycode], timeout=4.0)
-            if rc == 0 and (not target_hw or active_input != target_hw):
+            if rc == 0 and (not target_hw or active_input != target_hw or not in_passthrough):
                 switched = True
-            if rc == 0 and switched:
+            if rc == 0:
                 with self._lock:
-                    self._primary_last_cmd_ms = int(time.time() * 1000)
-                    self._primary_idle_since_ms = None
-                    self._primary_idle_polls = 0
+                    if switched:
+                        self._primary_last_cmd_ms = int(time.time() * 1000)
+                        self._primary_idle_since_ms = None
+                        self._primary_idle_polls = 0
+                    self.last_primary_input = "hdmi1" if is_hdmi1 else "hdmi2"
             err_msg = (err or out).strip() or (f"adb keyevent {keycode} rc={rc}" if rc != 0 else "")
             res_tv: dict[str, Any] = {
                 "ok": rc == 0,
@@ -2486,6 +2545,51 @@ class GymDisplayController:
 
         return {"ok": False, "target": "cube", "action": action, "error": f"Unsupported Cube action: {action}"}
 
+    def _has_usable_adb(self) -> bool:
+        if self.adb is None:
+            return False
+        if self._allow_network:
+            return True
+        runner = getattr(self.adb, "_runner", None)
+        default_runner = getattr(self.adb, "_default_runner", None)
+        return runner is not None and runner != default_runner
+
+    def _infer_primary_input(self, p_act: dict[str, Any]) -> str:
+        cfg = self.get_config().primary
+        if not p_act.get("passthrough_active"):
+            return "home"
+        active_input = str(p_act.get("active_input") or "")
+        hdmi_inputs = list(p_act.get("hdmi_inputs") or [])
+        opti_kc = resolve_hdmi_keyevent(cfg.hdmi_optiplex_input, "243")
+        denon_kc = resolve_hdmi_keyevent(cfg.hdmi_denon_input, "244")
+        port_idx_map = {"243": 0, "244": 1, "245": 2, "246": 3}
+        opti_idx = port_idx_map.get(opti_kc, 0)
+        denon_idx = port_idx_map.get(denon_kc, 1)
+        opti_hw = hdmi_inputs[opti_idx] if opti_idx < len(hdmi_inputs) else ""
+        denon_hw = hdmi_inputs[denon_idx] if denon_idx < len(hdmi_inputs) else ""
+        if opti_hw and active_input == opti_hw:
+            return "hdmi1"
+        if denon_hw and active_input == denon_hw:
+            return "hdmi2"
+        return ""
+
+    def switch_primary_to_cube_if_not_pc(self) -> dict[str, Any]:
+        """Switch Hisense Main TV from native Home/apps to HDMI 2 (Fire TV Cube), preserving OptiPlex HDMI 1."""
+        cfg = self.get_config().primary
+        if not cfg.enabled or not cfg.host or not self._has_usable_adb():
+            return {"ok": True, "skipped": True, "reason": "unconfigured"}
+        p_act = self._probe_primary_activity()
+        if not p_act.get("ok"):
+            return {"ok": True, "skipped": True, "reason": "tv_unreachable", "state": p_act.get("state", "")}
+        if not p_act.get("awake"):
+            return {"ok": True, "skipped": True, "reason": "tv_asleep"}
+        cur = self._infer_primary_input(p_act)
+        if cur == "hdmi1":
+            return {"ok": True, "skipped": True, "reason": "on_optiplex_hdmi1", "input": "hdmi1"}
+        if cur == "hdmi2":
+            return {"ok": True, "skipped": True, "reason": "already_hdmi2", "input": "hdmi2"}
+        return self._control_primary("hdmi2")
+
     def _control_music(self, action: str) -> dict[str, Any]:
         raw_act = str(action or "").strip()
         low = raw_act.lower()
@@ -2493,7 +2597,7 @@ class GymDisplayController:
             q_over = raw_act.split(":", 1)[1].strip() if ":" in raw_act else ""
             if self.denon is not None:
                 self._control_avr("on")
-                self.denon.send_command("MSMCH STEREO")
+                self._apply_music_5ch(blast_guard=True)
                 self.sync_denon_monitor_for_spin()
             res = self._launch_cube_music(query_override=q_over or None)
             if res.get("ok"):
@@ -2505,6 +2609,33 @@ class GymDisplayController:
                     self._spin_last_cmd_ms = now_ms
                     self._spin_idle_since_ms = None
             return {**res, "target": "music", "action": raw_act}
+
+        lounge_messages = {
+            "pause": "Music paused",
+            "resume": "Resuming music",
+            "next": "Next track",
+            "prev": "Previous track",
+            "restart": "Restarting track",
+        }
+        if low in lounge_messages and self.yt_music is not None and hasattr(self.yt_music, "control_cube_transport"):
+            l_res = self.yt_music.control_cube_transport(low)
+            if isinstance(l_res, dict) and l_res.get("ok"):
+                if low in ("resume", "next", "prev", "restart"):
+                    now_ms = int(time.time() * 1000)
+                    with self._lock:
+                        self._primary_last_cmd_ms = now_ms
+                        self._primary_idle_since_ms = None
+                        self._primary_idle_polls = 0
+                        self._spin_last_cmd_ms = now_ms
+                        self._spin_idle_since_ms = None
+                return {
+                    **l_res,
+                    "target": "music",
+                    "action": low,
+                    "via": str(l_res.get("via") or "youtube_lounge"),
+                    "message": lounge_messages[low],
+                }
+
         if low == "resume":
             res = self._resume_cube_media()
             if res.get("ok"):
@@ -2515,7 +2646,7 @@ class GymDisplayController:
                     self._primary_idle_polls = 0
                     self._spin_last_cmd_ms = now_ms
                     self._spin_idle_since_ms = None
-            return {**res, "target": "music", "action": low}
+            return {**res, "target": "music", "action": low, "via": "adb"}
         key_map = {
             "pause": ("127", "Music paused"),
             "next": ("87", "Next track"),
@@ -2535,7 +2666,7 @@ class GymDisplayController:
                     self._primary_idle_polls = 0
                     self._spin_last_cmd_ms = now_ms
                     self._spin_idle_since_ms = None
-            return {**res, "target": "music", "action": low}
+            return {**res, "target": "music", "action": low, "via": "adb"}
         return {"ok": False, "target": "music", "action": raw_act, "error": f"Unsupported music action: {raw_act}"}
 
     def get_roku_info(self, host: str, port: int = 8060) -> dict[str, Any]:
@@ -2770,6 +2901,24 @@ class GymDisplayController:
                 else f"Denon AVR off failed: {r1.get('error', 'unreachable')}"
             )
             return {**r1, "target": "avr", "action": "off", "message": msg}
+        if action == "input_cube":
+            st = self.denon.get_status() if hasattr(self.denon, "get_status") else {}
+            if not (isinstance(st, dict) and st.get("ok") and str(st.get("power") or "").upper() == "ON"):
+                r_on = self.denon.send_command("PWON")
+                if not r_on.get("ok"):
+                    return {**r_on, "target": "avr", "action": "input_cube", "message": f"Denon Cube switch failed: {r_on.get('error', 'unreachable')}"}
+                self._sleep(0.25)
+            r1 = self._apply_music_5ch(blast_guard=True)
+            if not r1.get("switchedInput"):
+                cur_in = str(((r1.get("state") or {}) if isinstance(r1.get("state"), dict) else {}).get("input") or "").upper()
+                if cur_in not in ("MPLAY", "MEDIA PLAYER"):
+                    self.denon.send_command("SIMPLAY")
+            return {
+                **r1,
+                "target": "avr",
+                "action": "input_cube",
+                "message": "Denon switched to Fire TV Cube (Music 5ch)" if r1.get("ok") else f"Denon Cube switch failed: {r1.get('error', 'unreachable')}",
+            }
         if action in ("mch_stereo", "music_mode"):
             r1 = self._apply_music_5ch(blast_guard=True)
             return {
@@ -3091,6 +3240,11 @@ class GymDisplayController:
             if rc != 0:
                 return {"ok": False, "state": "error", "detail": (err or out).strip()}
             parsed = parse_adb_activity_dump(out)
+            if parsed.get("awake"):
+                inferred = self._infer_primary_input(parsed)
+                if inferred:
+                    with self._lock:
+                        self.last_primary_input = inferred
             return {"ok": True, "serial": ser, **parsed}
         finally:
             if hasattr(self.adb, "disconnect_serial"):

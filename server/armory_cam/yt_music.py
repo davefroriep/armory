@@ -532,6 +532,18 @@ class YtMusicManager:
             return {"ok": True, "skipped": True}
         return self._cube.disconnect()
 
+    def control_cube_transport(self, action: str) -> dict[str, Any] | None:
+        """Try YouTube Lounge transport on Fire TV Cube (regardless of sidebar target); return None to fall back to ADB."""
+        if self._cube is None or not hasattr(self._cube, "try_transport"):
+            return None
+        try:
+            res = self._cube.try_transport(action)
+            if isinstance(res, dict) and res.get("ok"):
+                return res
+        except Exception:
+            return None
+        return None
+
     def _load_target(self) -> None:
         if self.target_path is None or not self.target_path.is_file():
             return

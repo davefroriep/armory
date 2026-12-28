@@ -132,4 +132,45 @@ describe('Room API helpers and store', () => {
     expect(sentPayloads[0]).toEqual({ domain: 'audio', action: 'volume_step', delta: -3 });
     fetchMock.mockRestore();
   });
+
+  it('sends Hisense Main TV input selector actions (tv_hdmi1, tv_hdmi2, tv_home) and updates mainTv.input', async () => {
+    const sentPayloads: unknown[] = [];
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation((_input, init) => {
+      const body = JSON.parse(String(init?.body || '{}'));
+      sentPayloads.push(body);
+      const nextInput = body.action === 'tv_hdmi1' ? 'hdmi1' : body.action === 'tv_hdmi2' ? 'hdmi2' : 'home';
+      return Promise.resolve(new Response(JSON.stringify({
+        ok: true,
+        message: `Hisense: ${nextInput}`,
+        room: {
+          ok: true,
+          audio: { ok: true, power: 'ON', volumeAbs: 58, volumeDb: -22, volumeMaxAbs: 80, activePreset: 'music_5ch' },
+          lights: [],
+          fans: [],
+          displays: {
+            hdmiOut: '1',
+            mainTv: { label: 'Hisense', available: true, input: nextInput },
+            spinTv: { label: 'Spin TV', available: true },
+            wallboard: { label: 'Wallboard', available: true },
+          },
+        },
+      }), { status: 200 }));
+    });
+
+    for (const [action, expected] of [
+      ['tv_hdmi1', 'hdmi1'],
+      ['tv_hdmi2', 'hdmi2'],
+      ['tv_home', 'home'],
+    ] as const) {
+      const res = await roomStore.send({ domain: 'displays', action });
+      expect(res.ok).toBe(true);
+      expect(roomStore.state?.displays.mainTv.input).toBe(expected);
+    }
+    expect(sentPayloads).toEqual([
+      { domain: 'displays', action: 'tv_hdmi1' },
+      { domain: 'displays', action: 'tv_hdmi2' },
+      { domain: 'displays', action: 'tv_home' },
+    ]);
+    fetchMock.mockRestore();
+  });
 });

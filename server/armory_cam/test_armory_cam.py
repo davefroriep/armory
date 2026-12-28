@@ -22081,6 +22081,246 @@ console.log('CUBE_OK');
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_lounge_first_transport_hisense_home_treadmill_simplay_and_room_selector(self) -> None:
+        from server.armory_cam import display_control as dc
+        from server.armory_cam import house_audio as ha
+
+        # 1. Voice parser: Hisense Home + AirPlay-exit Cube return, zero collisions with Cube nav or lifting
+        for home_phrase in (
+            "Hey Jarvis, Hisense home",
+            "Hey Jarvis, TV home",
+            "Hey Jarvis, main TV home",
+            "Hey Jarvis, switch TV to Hisense",
+        ):
+            p = dc.parse_display_voice_command(home_phrase, wake_word="hey jarvis")
+            self.assertEqual((p["target"], p["action"]), ("tv", "home"), msg=home_phrase)
+        self.assertEqual(
+            dc.parse_display_voice_command("Hey Jarvis, Fire TV Cube home", wake_word="hey jarvis")["target"],
+            "cube",
+        )
+        for cube_ret in (
+            "Hey Jarvis, switch Denon to Cube",
+            "Hey Jarvis, switch Denon back to Cube",
+            "Hey Jarvis, back to Cube",
+            "Hey Jarvis, switch audio to Cube",
+            "Hey Jarvis, Denon Media Player",
+        ):
+            p = dc.parse_display_voice_command(cube_ret, wake_word="hey jarvis")
+            self.assertEqual((p["target"], p["action"]), ("avr", "input_cube"), msg=cube_ret)
+        self.assertEqual(
+            dc.parse_display_voice_command("Hey Jarvis, cube back", wake_word="hey jarvis"),
+            {"target": "cube", "targets": ["cube"], "action": "back", "speech": "Cube back"},
+        )
+        self.assertIsNone(dc.parse_display_voice_command("Hey Jarvis, back", wake_word="hey jarvis"))
+        self.assertEqual(
+            dc.parse_display_voice_command("Hey Jarvis, switch TV to Fire TV", wake_word="hey jarvis")["action"],
+            "hdmi2",
+        )
+
+        # 2. Lounge-first _control_music with automatic ADB fallback
+        lounge_state = {"active": True, "calls": []}
+
+        class _FakeYtMusic:
+            def control_cube_transport(self, action: str) -> dict[str, Any] | None:
+                if not lounge_state["active"]:
+                    return None
+                lounge_state["calls"].append(action)
+                return {"ok": True, "action": action, "via": "youtube_lounge"}
+
+        adb_cmds: list[list[str]] = []
+        hisense_state = {
+            "awake": True,
+            "passthrough": False,
+            "input": "com.mediatek.tis/.HdmiInputService/HW3",
+            "resumed": "mResumedActivity: ActivityRecord{abc u0 com.amazon.tv.launcher/.ui.HomeActivity}",
+        }
+
+        def fake_adb(cmd: list[str], _to: float) -> tuple[int, str, str]:
+            adb_cmds.append(cmd)
+            joined = " ".join(cmd)
+            if "devices" in cmd:
+                return 0, "List of devices attached\n192.168.1.230:5555\tdevice\n192.168.1.151:5555\tdevice\n", ""
+            if "echo '---PWR---'" in joined:
+                wake = "Awake" if hisense_state["awake"] else "Asleep"
+                disp = "ON" if hisense_state["awake"] else "OFF"
+                act = "PassthroughPlayerActivity" if hisense_state["passthrough"] else hisense_state["resumed"]
+                return 0, (
+                    f"---PWR---\nmWakefulness={wake}\nDisplay Power: state={disp}\n"
+                    f"---TVIN---\ncom.mediatek.tis/.HdmiInputService/HW2\ncom.mediatek.tis/.HdmiInputService/HW3\n"
+                    f"  inputId: {hisense_state['input']}\n"
+                    f"---ACT---\n{act}\n---MS---\n---AUD---\n"
+                ), ""
+            if "dumpsys power" in joined:
+                disp = "ON" if hisense_state["awake"] else "OFF"
+                return 0, f"mWakefulness={'Awake' if hisense_state['awake'] else 'Asleep'}\nDisplay Power: state={disp}\n", ""
+            if "dumpsys tv_input" in joined:
+                return 0, (
+                    "com.mediatek.tis/.HdmiInputService/HW2\ncom.mediatek.tis/.HdmiInputService/HW3\n"
+                    f"  inputId: {hisense_state['input']}\n"
+                ), ""
+            if "dumpsys activity activities" in joined:
+                return 0, ("PassthroughPlayerActivity" if hisense_state["passthrough"] else hisense_state["resumed"]), ""
+            return 0, "ok", ""
+
+        tmp = Path(tempfile.mkdtemp(prefix="armory_lounge_hisense_"))
+        try:
+            avr_state: dict[str, Any] = {
+                "power": "ON",
+                "input": "AIRPLAY",
+                "mv": "MV72",
+                "mvmax": "MVMAX 80",
+                "muted": False,
+                "surround": "MSDOLBY DIGITAL",
+                "psMode": "CINEMA",
+                "dco": "LOW",
+                "drc": "LOW",
+                "cinemaEq": "OFF",
+                "toneCtrl": "ON",
+                "bass": "PSBAS 50",
+                "treble": "PSTRE 54",
+                "cv": {"CVFL": "50", "CVFR": "50", "CVC": "535", "CVSL": "50", "CVSR": "50"},
+            }
+            sent_batches: list[list[str]] = []
+
+            def fake_telnet(host: str, cmds: list[str], is_query: bool) -> dict[str, Any]:
+                if is_query:
+                    cv_str = " | ".join(f"{k} {v}" for k, v in avr_state["cv"].items())
+                    return {
+                        "ok": True,
+                        "host": host,
+                        "responses": {
+                            "PW?": f"PW{avr_state['power']}",
+                            "SI?": f"SI{avr_state['input']}",
+                            "MV?": f"{avr_state['mv']} | {avr_state['mvmax']}",
+                            "MU?": "MUON" if avr_state["muted"] else "MUOFF",
+                            "MS?": f"{avr_state['surround']} | PSDCO {avr_state['dco']} | PSDRC {avr_state['drc']} | {avr_state['bass']} | {avr_state['treble']} | PSTONE CTRL {avr_state['toneCtrl']}",
+                            "PSMODE: ?": f"PSMODE:{avr_state['psMode']}",
+                            "PSCINEMA EQ. ?": f"PSCINEMA EQ.{avr_state['cinemaEq']}",
+                            "CV?": cv_str,
+                        },
+                    }
+                sent_batches.append(list(cmds))
+                for c in cmds:
+                    if c.startswith("SI"):
+                        avr_state["input"] = c[2:]
+                    elif c.startswith("MV") and c[2:].isdigit():
+                        avr_state["mv"] = c
+                    elif c.startswith("MS"):
+                        avr_state["surround"] = c
+                    elif c.startswith("PSDCO "):
+                        avr_state["dco"] = c.split(None, 1)[1]
+                    elif c.startswith("CV") and " " in c:
+                        ch, val = c.split(None, 1)
+                        avr_state["cv"][ch] = val
+                return {"ok": True, "host": host, "responses": {}}
+
+            svc = ac.ArmoryCamService(root_dir=tmp, voice_autostart=False)
+            svc.house_audio.denon._telnet_exec = fake_telnet
+            svc.house_audio.denon._http_get = lambda _u, _t=2.0: (200, b"<html>AUDIO VIDEO</html>")
+            svc.house_audio_cfg = svc.house_audio.update_config({"denonEnabled": True, "denonHost": "192.168.1.15"})
+            svc.displays.adb = ac.FireTvAdbController(adb_bin="adb", runner=fake_adb, settle_sec=0.0)
+            svc.displays._sleep = lambda _s: None
+            svc.displays.yt_music = _FakeYtMusic()
+
+            # Lounge active -> next/prev/pause/resume/restart hit Lounge with ZERO ADB keyevents
+            for act in ("next", "prev", "pause", "resume", "restart"):
+                r = svc.displays.execute("music", act)
+                self.assertTrue(r["ok"], msg=act)
+                self.assertEqual(r["via"], "youtube_lounge", msg=act)
+            self.assertEqual(lounge_state["calls"], ["next", "prev", "pause", "resume", "restart"])
+            self.assertFalse(any("keyevent" in " ".join(c) for c in adb_cmds))
+
+            # Lounge inactive (Netflix/Prime/Spotify) -> automatic ADB fallback
+            lounge_state["active"] = False
+            r_fb_next = svc.displays.execute("music", "next")
+            self.assertTrue(r_fb_next["ok"])
+            self.assertEqual(r_fb_next["via"], "adb")
+            self.assertTrue(any(c[-3:] == ["input", "keyevent", "87"] for c in adb_cmds))
+            r_fb_pause = svc.displays.execute("music", "pause")
+            self.assertEqual(r_fb_pause["via"], "adb")
+            self.assertTrue(any(c[-3:] == ["input", "keyevent", "127"] for c in adb_cmds))
+
+            # 3. Denon music_5ch from AIRPLAY prepends MV64 (blast-guard) then SIMPLAY then MSMCH STEREO
+            r_mch = svc.house_audio.denon.apply_audio_preset("music_5ch", blast_guard=True)
+            self.assertTrue(r_mch["ok"])
+            self.assertTrue(r_mch["switchedInput"])
+            self.assertTrue(r_mch["blastGuarded"])
+            b0 = sent_batches[-1]
+            self.assertIn("SIMPLAY", b0)
+            self.assertLess(b0.index("MV64"), b0.index("SIMPLAY"))
+            self.assertLess(b0.index("SIMPLAY"), b0.index("MSMCH STEREO"))
+            self.assertEqual(avr_state["input"], "MPLAY")
+
+            # Applying music_5ch when ALREADY on MPLAY does NOT resend SIMPLAY
+            r_mch2 = svc.house_audio.denon.apply_audio_preset("music_5ch", blast_guard=True)
+            self.assertTrue(r_mch2["ok"])
+            self.assertFalse(r_mch2["switchedInput"])
+            self.assertNotIn("SIMPLAY", sent_batches[-1])
+
+            # Treadmill preset NEVER forces Optical (zero SI* commands)
+            r_tr = svc.house_audio.denon.apply_audio_preset("treadmill")
+            self.assertTrue(r_tr["ok"])
+            self.assertFalse(any(c.startswith("SI") for c in sent_batches[-1]))
+
+            # 4. ensure_primary_hdmi_ready detects Hisense Home even when tv_input remembers HW3
+            adb_cmds.clear()
+            hisense_state["passthrough"] = False
+            hisense_state["input"] = "com.mediatek.tis/.HdmiInputService/HW3"
+            r_ready = svc.displays.ensure_primary_hdmi_ready("hdmi2")
+            self.assertTrue(r_ready["ok"])
+            self.assertFalse(r_ready["alreadyReady"])
+            self.assertTrue(any(c[-3:] == ["input", "keyevent", "244"] for c in adb_cmds))
+
+            # 5. switch_primary_to_cube_if_not_pc: Home -> HDMI 2; HDMI 1 (OptiPlex) -> PRESERVED; Asleep -> skipped
+            adb_cmds.clear()
+            hisense_state.update({"awake": True, "passthrough": False, "input": "com.mediatek.tis/.HdmiInputService/HW3"})
+            r_home_to_cube = svc.displays.switch_primary_to_cube_if_not_pc()
+            self.assertTrue(r_home_to_cube["ok"])
+            self.assertTrue(any(c[-3:] == ["input", "keyevent", "244"] for c in adb_cmds))
+
+            adb_cmds.clear()
+            hisense_state.update({"awake": True, "passthrough": True, "input": "com.mediatek.tis/.HdmiInputService/HW2"})
+            r_keep_pc = svc.displays.switch_primary_to_cube_if_not_pc()
+            self.assertTrue(r_keep_pc["skipped"])
+            self.assertEqual(r_keep_pc["reason"], "on_optiplex_hdmi1")
+            self.assertFalse(any("keyevent" in " ".join(c) for c in adb_cmds))
+
+            adb_cmds.clear()
+            hisense_state["awake"] = False
+            r_asleep = svc.displays.switch_primary_to_cube_if_not_pc()
+            self.assertTrue(r_asleep["skipped"])
+            self.assertEqual(r_asleep["reason"], "tv_asleep")
+
+            # 6. Treadmill workout start ALWAYS pushes Hisense to Fire TV Home (even if Denon is in STANDBY, never Optical)
+            adb_cmds.clear()
+            hisense_state.update({"awake": True, "passthrough": True, "input": "com.mediatek.tis/.HdmiInputService/HW3"})
+            avr_state["power"] = "STANDBY"
+            svc._clear_denon_workout_audio_key()
+            r_tread_start = svc._ensure_denon_workout_preset_sync("cardio:treadmill:Disney 10K", "treadmill")
+            self.assertEqual(r_tread_start["reason"], "denon_standby")
+            self.assertTrue(any(c[-3:] == ["input", "keyevent", "3"] for c in adb_cmds))
+            self.assertEqual(svc.displays.last_primary_input, "home")
+
+            # 7. Room API exposes displays.mainTv.input and handles tv_hdmi1 / tv_hdmi2 / tv_home
+            app = ac.create_app(svc)
+            client = app.test_client()
+            st_room = client.get("/api/room/state").get_json()
+            self.assertEqual(st_room["displays"]["mainTv"]["input"], "home")
+            for act_name, exp_in, exp_kc in (
+                ("tv_hdmi1", "hdmi1", "243"),
+                ("tv_hdmi2", "hdmi2", "244"),
+                ("tv_home", "home", "3"),
+            ):
+                adb_cmds.clear()
+                r_act = client.post("/api/room/action", json={"domain": "displays", "action": act_name})
+                self.assertEqual(r_act.status_code, 200, msg=act_name)
+                j_act = r_act.get_json()
+                self.assertTrue(j_act["ok"], msg=act_name)
+                self.assertEqual(j_act["room"]["displays"]["mainTv"]["input"], exp_in, msg=act_name)
+                self.assertTrue(any(c[-3:] == ["input", "keyevent", exp_kc] for c in adb_cmds), msg=act_name)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()
