@@ -151,6 +151,18 @@ export interface RemoteCommandResult {
   error?: string;
   needsConfirm?: boolean;
   unfinishedCount?: number;
+  sessionId?: string;
+  rpe?: number | null;
+  upload?: 'done' | 'pending';
+  activityId?: string | null;
+  uploadError?: string | null;
+  summary?: {
+    title: string;
+    sets: number;
+    volumeText: string;
+    durationSec: number;
+    prsCount: number;
+  };
 }
 
 /** A replay asked for before the workout screen/handler was ready is held this long, then run. */

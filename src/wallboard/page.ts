@@ -506,7 +506,7 @@ export const WALLBOARD_HTML = `<!doctype html>
   .mu-backdrop { position:fixed; inset:0; z-index:60; background:#070b12; }
   .mu-panel { position:fixed; inset:0; width:100vw; height:100dvh; z-index:61; background:#0b1220; display:flex; flex-direction:column; color:var(--txt); contain:layout style paint; }
   .mu-panel[hidden], .mu-backdrop[hidden] { display:none !important; }
-  body.mu-fs-open #app, body.mu-fs-open #clipLayer, body.mu-fs-open #wbNpPill { display:none !important; }
+  body.mu-fs-open #app, body.mu-fs-open #clipLayer, body.mu-fs-open #wbNpPill, body.mu-fs-open #wbFinPill { display:none !important; }
   .mu-wkt-pill { font-size:12px; font-weight:800; padding:4px 10px; border-radius:999px; border:1px solid rgba(56,189,248,.45); background:rgba(56,189,248,.14); color:#bae6fd; cursor:pointer; white-space:nowrap; max-width:300px; overflow:hidden; text-overflow:ellipsis; }
   .mu-wkt-pill:hover { border-color:#fff; color:#fff; }
   .mu-wkt-pill[hidden] { display:none !important; }
@@ -573,6 +573,51 @@ export const WALLBOARD_HTML = `<!doctype html>
   .wb-np-vol.duck { color:#fde68a; }
   .wb-np-vol.mute { color:#fca5a5; }
   .wb-np-vol[hidden] { display:none !important; }
+  .wb-fin { position:fixed; right:14px; bottom:10px; z-index:44; display:inline-flex; align-items:center; gap:7px; padding:5px 11px; border-radius:999px; border:1px solid rgba(34,197,94,.45); background:rgba(11,18,32,.88); color:#bbf7d0; font-size:12px; font-weight:700; cursor:pointer; white-space:nowrap; }
+  .wb-fin[hidden] { display:none !important; }
+  .wb-fin:hover { border-color:#4ade80; color:#fff; background:rgba(20,83,45,.88); }
+  .wb-fin b { color:#4ade80; font-weight:800; flex-shrink:0; }
+  .wb-fin.ready { border-color:rgba(74,222,128,.85); background:rgba(20,83,45,.92); color:#ecfdf5; box-shadow:0 0 0 1px rgba(34,197,94,.3); }
+  .wb-fin.ready b { color:#86efac; }
+  .fin-bg { position:fixed; inset:0; z-index:72; background:rgba(3,6,12,.84); display:flex; align-items:center; justify-content:center; padding:14px; }
+  .fin-bg[hidden] { display:none !important; }
+  .fin-box { width:min(620px,96vw); max-height:90dvh; overflow-y:auto; background:#0b1220; border:1.5px solid #2c4366; border-radius:16px; padding:16px 18px; display:flex; flex-direction:column; gap:12px; color:var(--txt); }
+  .fin-hdr { display:flex; align-items:flex-start; justify-content:space-between; gap:10px; }
+  .fin-hdr-l { display:flex; flex-direction:column; gap:3px; min-width:0; }
+  .fin-hdr-l b { font-size:19px; font-weight:900; letter-spacing:.02em; color:#fff; }
+  .fin-hdr-l span { font-size:12.5px; font-weight:700; color:var(--mut); font-variant-numeric:tabular-nums; }
+  .fin-sec-hdr { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+  .fin-sec-hdr b { font-size:11px; font-weight:800; letter-spacing:.09em; text-transform:uppercase; color:var(--blue); }
+  .fin-sec-hdr span { font-size:11px; color:var(--mut); font-weight:600; }
+  .fin-unf { background:rgba(245,158,11,.1); border:1px solid rgba(245,158,11,.42); border-radius:12px; padding:10px 12px; display:flex; flex-direction:column; gap:8px; }
+  .fin-unf[hidden] { display:none !important; }
+  .fin-unf-msg { font-size:13px; font-weight:700; color:#fde68a; line-height:1.35; }
+  .fin-unf-opts { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:7px; }
+  .fin-unf-btn { background:var(--card2); border:1.5px solid var(--line); border-radius:10px; padding:8px 9px; color:#e2e8f0; font-size:12.5px; font-weight:800; cursor:pointer; text-align:center; }
+  .fin-unf-btn:hover { border-color:var(--blue); color:#fff; }
+  .fin-unf-btn.act { border-color:#38bdf8; background:rgba(56,189,248,.22); color:#fff; }
+  .fin-unf-btn.dng.act { border-color:#f87171; background:rgba(239,68,68,.24); color:#fecaca; }
+  .fin-rpe-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:7px; }
+  .fin-rpe-btn { background:var(--card2); border:1.5px solid var(--line); border-radius:11px; padding:9px 8px; color:var(--txt); cursor:pointer; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px; text-align:center; }
+  .fin-rpe-btn b { font-size:19px; font-weight:900; line-height:1.05; font-variant-numeric:tabular-nums; }
+  .fin-rpe-btn span { font-size:11.5px; font-weight:700; color:var(--mut); line-height:1.15; }
+  .fin-rpe-btn:hover { border-color:var(--blue); background:#192840; }
+  .fin-rpe-btn.on { border-color:#38bdf8; background:rgba(56,189,248,.22); color:#fff; }
+  .fin-rpe-btn.on span { color:#e0f2fe; }
+  .fin-rpe-btn.r-lo.on { border-color:#4ade80; background:rgba(34,197,94,.22); }
+  .fin-rpe-btn.r-mid.on { border-color:#facc15; background:rgba(234,179,8,.22); }
+  .fin-rpe-btn.r-hi.on { border-color:#fb923c; background:rgba(249,115,22,.24); }
+  .fin-rpe-btn.r-max.on { border-color:#f87171; background:rgba(239,68,68,.26); }
+  .fin-status { padding:9px 12px; border-radius:10px; font-size:13px; font-weight:700; border:1px solid var(--line); background:var(--card2); color:#e2e8f0; }
+  .fin-status[hidden] { display:none !important; }
+  .fin-status.busy { border-color:rgba(56,189,248,.5); background:rgba(56,189,248,.14); color:#bae6fd; }
+  .fin-status.ok { border-color:rgba(34,197,94,.55); background:rgba(34,197,94,.16); color:#bbf7d0; }
+  .fin-status.warn { border-color:rgba(245,158,11,.55); background:rgba(245,158,11,.16); color:#fde68a; }
+  .fin-status.err { border-color:rgba(239,68,68,.55); background:rgba(239,68,68,.18); color:#fecaca; }
+  .fin-act { display:flex; gap:8px; flex-wrap:wrap; align-items:center; justify-content:flex-end; margin-top:2px; }
+  .fin-act[hidden] { display:none !important; }
+  .fin-act .mu-btn { padding:10px 15px; font-size:14px; font-weight:800; }
+  .fin-act .mu-btn.grow { flex:1; min-width:170px; }
   .mu-tabs { display:flex; gap:6px; padding:10px 16px; border-bottom:1px solid var(--line); flex-shrink:0; background:var(--card); }
   .mu-tab-btn { flex:1; padding:8px 10px; border-radius:10px; border:1px solid var(--line); background:var(--card2); color:var(--mut); font-size:13px; font-weight:800; cursor:pointer; white-space:nowrap; }
   .mu-tab-btn.active { background:rgba(56,189,248,.18); border-color:var(--blue); color:#fff; }
@@ -705,7 +750,7 @@ export const WALLBOARD_HTML = `<!doctype html>
   .calc-key.clr { background:rgba(239,68,68,.15); border-color:rgba(239,68,68,.42); color:#fecaca; }
 
   body.mu-solo { background:#070b12; }
-  body.mu-solo #app, body.mu-solo #recHalo, body.mu-solo #clipLayer, body.mu-solo #wbReplay, body.mu-solo #ptt, body.mu-solo #wbNpPill, body.mu-solo #muEdge, body.mu-solo #muTab, body.mu-solo #muBackdrop, body.mu-solo #muPinBtn, body.mu-solo #muWktPill, body.mu-solo #wbExMenu, body.mu-solo #wbExModalBg { display:none !important; }
+  body.mu-solo #app, body.mu-solo #recHalo, body.mu-solo #clipLayer, body.mu-solo #wbReplay, body.mu-solo #ptt, body.mu-solo #wbNpPill, body.mu-solo #wbFinPill, body.mu-solo #wbFinBg, body.mu-solo #muEdge, body.mu-solo #muTab, body.mu-solo #muBackdrop, body.mu-solo #muPinBtn, body.mu-solo #muWktPill, body.mu-solo #wbExMenu, body.mu-solo #wbExModalBg { display:none !important; }
   body.mu-solo .mu-panel { position:fixed; inset:0; width:100vw; max-width:1360px; margin:0 auto; border-left:1px solid var(--line); border-right:1px solid var(--line); }
   @media (min-width:960px) {
     .mu-tabs { display:none !important; }
@@ -723,7 +768,10 @@ export const WALLBOARD_HTML = `<!doctype html>
     .mu-dvol { margin-left:0; width:100%; justify-content:space-between; }
     .mu-qedit-row { grid-template-columns:40px 1fr; }
     .mu-qedit-row input:last-child { grid-column:1 / -1; }
-    .wb-np { max-width:calc(100vw - 28px); left:10px; bottom:8px; }
+    .wb-np { max-width:calc(100vw - 175px); left:10px; bottom:8px; }
+    .wb-fin { right:10px; bottom:8px; }
+    .fin-rpe-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+    .fin-unf-opts { grid-template-columns:1fr; }
     .mu-hdr { padding:10px 12px; }
     .mu-now { padding:10px 12px; }
     .mu-body { padding:10px 12px; }
@@ -759,6 +807,50 @@ export const WALLBOARD_HTML = `<!doctype html>
 </div>
 <button class="ptt" id="ptt" hidden type="button">🎤 Voice Relay</button>
 <button class="wb-np" id="wbNpPill" hidden type="button" title="Open Music Queue"><b>♫</b><span id="wbNpTxt"></span><em class="wb-np-vol" id="wbNpVol" hidden></em></button>
+<button class="wb-fin" id="wbFinPill" hidden type="button" title="Finish workout, rate effort &amp; upload to Intervals.icu"><b>✓</b><span id="wbFinPillTxt">Finish Workout</span></button>
+<div class="fin-bg" id="wbFinBg" hidden>
+  <div class="fin-box" role="dialog" aria-modal="true" aria-label="Finish Workout">
+    <div class="fin-hdr">
+      <div class="fin-hdr-l">
+        <b id="wbFinTitle">Finish Workout</b>
+        <span id="wbFinSub"></span>
+      </div>
+      <button class="mu-btn sm" id="wbFinClose" type="button" title="Close (Esc)">✕</button>
+    </div>
+    <div class="fin-unf" id="wbFinUnf" hidden>
+      <div class="fin-unf-msg" id="wbFinUnfMsg"></div>
+      <div class="fin-unf-opts">
+        <button class="fin-unf-btn" type="button" data-fin-unf="later_today">Do later today</button>
+        <button class="fin-unf-btn" type="button" data-fin-unf="tomorrow">Do tomorrow</button>
+        <button class="fin-unf-btn dng" type="button" data-fin-unf="delete">Delete unfinished</button>
+      </div>
+    </div>
+    <div class="fin-sec-hdr">
+      <b>HOW HARD WAS IT? (RPE 3–10)</b>
+      <span>Keys 3–9, 0 = 10</span>
+    </div>
+    <div class="fin-rpe-grid" id="wbFinRpe">
+      <button class="fin-rpe-btn r-lo" type="button" data-fin-rpe="3"><b>3</b><span>Very easy</span></button>
+      <button class="fin-rpe-btn r-lo" type="button" data-fin-rpe="4"><b>4</b><span>Easy</span></button>
+      <button class="fin-rpe-btn r-lo" type="button" data-fin-rpe="5"><b>5</b><span>Sort of easy</span></button>
+      <button class="fin-rpe-btn r-mid" type="button" data-fin-rpe="6"><b>6</b><span>Medium effort</span></button>
+      <button class="fin-rpe-btn r-mid" type="button" data-fin-rpe="7"><b>7</b><span>Sort of hard</span></button>
+      <button class="fin-rpe-btn r-hi" type="button" data-fin-rpe="8"><b>8</b><span>Hard</span></button>
+      <button class="fin-rpe-btn r-hi" type="button" data-fin-rpe="9"><b>9</b><span>Very hard</span></button>
+      <button class="fin-rpe-btn r-max" type="button" data-fin-rpe="10"><b>10</b><span>Extreme</span></button>
+    </div>
+    <div class="fin-status" id="wbFinStatus" hidden></div>
+    <div class="fin-act" id="wbFinPreAct">
+      <button class="mu-btn" id="wbFinCancel" type="button">Keep Lifting</button>
+      <button class="mu-btn pri grow" id="wbFinGo" type="button">⬆ Finish &amp; Upload</button>
+      <button class="mu-btn grn grow" id="wbFinGoClose" type="button">🌙 Finish, Upload &amp; Close Gym</button>
+    </div>
+    <div class="fin-act" id="wbFinDoneAct" hidden>
+      <button class="mu-btn" id="wbFinDoneClose" type="button">Done</button>
+      <button class="mu-btn grn grow" id="wbFinCloseGymBtn" type="button">🌙 Close Gym</button>
+    </div>
+  </div>
+</div>
 <div class="wb-ex-menu" id="wbExMenu" hidden></div>
 <div class="wb-modal-bg" id="wbExModalBg" hidden>
   <div class="wb-modal" role="dialog" aria-modal="true" aria-label="Pick Exercise">
@@ -1119,6 +1211,7 @@ function closeLocalReplay() {
     wbReplayEl.classList.remove('dual');
     wbReplayEl.hidden = true;
   }
+  if (typeof window.__wbOnReplayToggle === 'function') window.__wbOnReplayToggle(false);
 }
 
 function startLocalSetReplay(info) {
@@ -1147,6 +1240,7 @@ function startLocalSetReplay(info) {
   if (wbRepLblA) wbRepLblA.hidden = true;
   wbReplayEl.classList.remove('dual');
   wbReplayEl.hidden = false;
+  if (typeof window.__wbOnReplayToggle === 'function') window.__wbOnReplayToggle(true);
   try { wbRepVid.pause(); } catch {}
   wbRepVid.playbackRate = 1;
   wbRepVid.defaultPlaybackRate = 1;
@@ -2234,6 +2328,7 @@ function render(st) {
   syncClips();
   requestAnimationFrame(syncClips);
   if (typeof window.__wbRepaintKb === 'function') window.__wbRepaintKb();
+  if (typeof window.__wbOnStateRender === 'function') window.__wbOnStateRender(st);
 }
 
 window.addEventListener('message', (ev) => {
@@ -2516,6 +2611,8 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   };
 
   window.__wbCloseWorkoutOverlays = () => {
+    const finBg = document.getElementById('wbFinBg');
+    if (finBg && !finBg.hidden && typeof window.__wbCloseFinish === 'function') { window.__wbCloseFinish(); return true; }
     if (exModalBg && !exModalBg.hidden) { closeExModal(); return true; }
     if (exMenuEl && !exMenuEl.hidden) { closeExMenu(); return true; }
     if (localReplayActive && wbReplayEl && !wbReplayEl.hidden) { closeLocalReplay(); return true; }
@@ -2721,6 +2818,8 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   }
 
   document.addEventListener('keydown', (ev) => {
+    const finBg = document.getElementById('wbFinBg');
+    if (finBg && !finBg.hidden) return;
     const calcBg = document.getElementById('wbCalcBg');
     if (calcBg && !calcBg.hidden) return;
     const muP = document.getElementById('muPanel');
@@ -3045,6 +3144,368 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
         ev.preventDefault();
         pressCalcKey('C');
       }
+    }
+  });
+})();
+
+/* ---- Wallboard Finish Workout, RPE Questionnaire, Intervals.icu Upload & Close Gym ---- */
+(() => {
+  const isLocalPreview = location.protocol === 'about:' || location.protocol === 'blob:';
+  const isMusicSolo = (location.pathname === '/music' || location.pathname === '/music/' || /[?&]music=1\\b/i.test(location.search || ''));
+  if (isMusicSolo) return;
+
+  const finPill = document.getElementById('wbFinPill');
+  const finPillTxt = document.getElementById('wbFinPillTxt');
+  const finBg = document.getElementById('wbFinBg');
+  const finTitle = document.getElementById('wbFinTitle');
+  const finSub = document.getElementById('wbFinSub');
+  const finClose = document.getElementById('wbFinClose');
+  const finUnf = document.getElementById('wbFinUnf');
+  const finUnfMsg = document.getElementById('wbFinUnfMsg');
+  const finRpe = document.getElementById('wbFinRpe');
+  const finStatus = document.getElementById('wbFinStatus');
+  const finPreAct = document.getElementById('wbFinPreAct');
+  const finDoneAct = document.getElementById('wbFinDoneAct');
+  const finCancel = document.getElementById('wbFinCancel');
+  const finGo = document.getElementById('wbFinGo');
+  const finGoClose = document.getElementById('wbFinGoClose');
+  const finDoneClose = document.getElementById('wbFinDoneClose');
+  const finCloseGymBtn = document.getElementById('wbFinCloseGymBtn');
+  if (!finPill || !finBg) return;
+
+  let selRpe = null;
+  let selUnfMode = '';
+  let finBusy = false;
+  let finDoneSessionId = '';
+  let finDoneTitle = '';
+  let prevSid = '';
+  let prevSetsDone = null;
+  let autoDismissedKey = '';
+  let pendingAutoPopKey = '';
+  let autoPopTimer = 0;
+
+  const showToast = (msg, isErr) => {
+    if (typeof window.__wbShowToast === 'function') window.__wbShowToast(msg, !!isErr);
+  };
+
+  const setStatus = (txt, cls) => {
+    if (!finStatus) return;
+    if (!txt) { finStatus.hidden = true; finStatus.textContent = ''; finStatus.className = 'fin-status'; return; }
+    finStatus.textContent = txt;
+    finStatus.className = 'fin-status' + (cls ? (' ' + cls) : '');
+    finStatus.hidden = false;
+  };
+
+  const unfinishedInfo = (st) => {
+    const l = st && st.mode === 'lift' ? st.lift : null;
+    if (!l) return { count: 0, summary: '' };
+    const rem = Math.max(0, Number(l.setsTotal || 0) - Number(l.setsDone || 0));
+    if (rem <= 0) return { count: 0, summary: '' };
+    const exList = (st.remote && Array.isArray(st.remote.exercises)) ? st.remote.exercises : [];
+    const parts = [];
+    for (let i = 0; i < exList.length; i++) {
+      const ex = exList[i];
+      const left = Array.isArray(ex.sets) ? ex.sets.filter((x) => !x.done).length : 0;
+      if (left > 0) parts.push((ex.name || 'Exercise') + ' (' + left + ')');
+    }
+    return { count: rem, summary: parts.slice(0, 4).join(' · ') + (parts.length > 4 ? ' …' : '') };
+  };
+
+  const paintRpeButtons = () => {
+    if (!finRpe) return;
+    finRpe.querySelectorAll('[data-fin-rpe]').forEach((b) => {
+      b.classList.toggle('on', selRpe != null && Number(b.getAttribute('data-fin-rpe')) === selRpe);
+    });
+  };
+
+  const paintUnfButtons = () => {
+    finBg.querySelectorAll('[data-fin-unf]').forEach((b) => {
+      b.classList.toggle('act', b.getAttribute('data-fin-unf') === selUnfMode);
+    });
+  };
+
+  const updateActionEnabled = () => {
+    const unf = unfinishedInfo(lastState);
+    const hasLogged = !!(lastState && lastState.mode === 'lift' && lastState.lift && Number(lastState.lift.setsDone || 0) > 0);
+    const needUnfChoice = !finDoneSessionId && hasLogged && unf.count > 0 && !selUnfMode;
+    if (finGo) finGo.disabled = finBusy || needUnfChoice;
+    if (finGoClose) finGoClose.disabled = finBusy || needUnfChoice;
+    if (finCancel) finCancel.disabled = finBusy;
+    if (finCloseGymBtn) finCloseGymBtn.disabled = finBusy;
+    if (finDoneClose) finDoneClose.disabled = finBusy;
+  };
+
+  const paintFinPill = (st) => {
+    const replayOn = !!(wbReplayEl && !wbReplayEl.hidden);
+    const lift = st && st.mode === 'lift' ? st.lift : null;
+    if (!lift || replayOn) {
+      finPill.hidden = true;
+      return;
+    }
+    const done = Number(lift.setsDone || 0);
+    const tot = Number(lift.setsTotal || 0);
+    const allDone = tot > 0 && done >= tot;
+    finPill.classList.toggle('ready', allDone);
+    if (finPillTxt) finPillTxt.textContent = allDone ? 'All Sets Done · Finish' : 'Finish Workout';
+    finPill.hidden = false;
+  };
+
+  const openFinishModal = (fromAuto) => {
+    if (isLocalPreview) return;
+    const st = lastState;
+    const l = st && st.mode === 'lift' ? st.lift : null;
+    if (!l && !finDoneSessionId) return;
+    if (typeof window.__armoryCloseCalc === 'function') window.__armoryCloseCalc();
+    finDoneSessionId = '';
+    finDoneTitle = (l && l.title) || 'Workout';
+    selRpe = null;
+    selUnfMode = '';
+    finBusy = false;
+    setStatus('', '');
+    if (finTitle) finTitle.textContent = (fromAuto ? 'Workout Complete · ' : 'Finish ') + finDoneTitle;
+    if (finSub && l) {
+      const bits = [
+        (l.setsDone || 0) + '/' + (l.setsTotal || 0) + ' sets',
+        (l.volumeText && l.volumeText !== '0') ? l.volumeText : '',
+        l.elapsedSec ? mmss(l.elapsedSec) : '',
+      ].filter(Boolean);
+      finSub.textContent = bits.join(' · ');
+    }
+    const unf = unfinishedInfo(st);
+    const hasLogged = !!(l && Number(l.setsDone || 0) > 0);
+    if (finUnf && finUnfMsg) {
+      if (hasLogged && unf.count > 0) {
+        finUnfMsg.textContent = unf.count + ' unfinished set' + (unf.count === 1 ? '' : 's') + (unf.summary ? (': ' + unf.summary) : '') + ' — choose what to do:';
+        finUnf.hidden = false;
+      } else {
+        finUnf.hidden = true;
+      }
+    }
+    if (finPreAct) finPreAct.hidden = false;
+    if (finDoneAct) finDoneAct.hidden = true;
+    paintRpeButtons();
+    paintUnfButtons();
+    updateActionEnabled();
+    finBg.hidden = false;
+  };
+
+  const closeFinishModal = () => {
+    if (finBusy) return;
+    const st = lastState;
+    const l = st && st.mode === 'lift' ? st.lift : null;
+    const sid = (st && st.remote && st.remote.sessionId) || '';
+    if (l && Number(l.setsTotal || 0) > 0 && Number(l.setsDone || 0) >= Number(l.setsTotal || 0)) {
+      autoDismissedKey = sid + '|' + l.setsTotal;
+    }
+    pendingAutoPopKey = '';
+    if (autoPopTimer) { clearTimeout(autoPopTimer); autoPopTimer = 0; }
+    finBg.hidden = true;
+    finDoneSessionId = '';
+    setStatus('', '');
+  };
+  window.__wbCloseFinish = closeFinishModal;
+
+  const tryFlushPendingAutoPop = () => {
+    if (!pendingAutoPopKey) return;
+    const replayOn = !!(wbReplayEl && !wbReplayEl.hidden);
+    const muP = document.getElementById('muPanel');
+    const calcBg = document.getElementById('wbCalcBg');
+    const exBg = document.getElementById('wbExModalBg');
+    if (replayOn || (muP && !muP.hidden) || (calcBg && !calcBg.hidden) || (exBg && !exBg.hidden) || !finBg.hidden) return;
+    const st = lastState;
+    const l = st && st.mode === 'lift' ? st.lift : null;
+    const sid = (st && st.remote && st.remote.sessionId) || '';
+    const keyNow = l ? (sid + '|' + l.setsTotal) : '';
+    if (!l || Number(l.setsDone || 0) < Number(l.setsTotal || 0) || keyNow !== pendingAutoPopKey || keyNow === autoDismissedKey) {
+      pendingAutoPopKey = '';
+      return;
+    }
+    pendingAutoPopKey = '';
+    openFinishModal(true);
+  };
+
+  window.__wbOnReplayToggle = (open) => {
+    paintFinPill(lastState);
+    if (!open && pendingAutoPopKey) {
+      if (autoPopTimer) clearTimeout(autoPopTimer);
+      autoPopTimer = setTimeout(() => { autoPopTimer = 0; tryFlushPendingAutoPop(); }, 450);
+    }
+  };
+
+  window.__wbOnStateRender = (st) => {
+    paintFinPill(st);
+    const l = st && st.mode === 'lift' ? st.lift : null;
+    if (!l) {
+      prevSid = '';
+      prevSetsDone = null;
+      pendingAutoPopKey = '';
+      if (autoPopTimer) { clearTimeout(autoPopTimer); autoPopTimer = 0; }
+      return;
+    }
+    const sid = (st.remote && st.remote.sessionId) || l.title || 'lift';
+    const done = Number(l.setsDone || 0);
+    const tot = Number(l.setsTotal || 0);
+    const key = sid + '|' + tot;
+    if (prevSid === sid && prevSetsDone != null && prevSetsDone < tot && tot > 0 && done >= tot && key !== autoDismissedKey && finBg.hidden) {
+      pendingAutoPopKey = key;
+      if (autoPopTimer) clearTimeout(autoPopTimer);
+      autoPopTimer = setTimeout(() => { autoPopTimer = 0; tryFlushPendingAutoPop(); }, 650);
+    }
+    prevSid = sid;
+    prevSetsDone = done;
+  };
+
+  async function runCloseGym() {
+    setStatus('Closing gym (Lights, Denon, Cube & TVs)…', 'busy');
+    try {
+      const r = await fetch('/api/displays/action', {
+        method: 'POST',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target: 'close_gym', action: 'run' }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (r.ok && d && d.ok !== false) {
+        setStatus('✓ Gym closing — lights & AV powering down', 'ok');
+        showToast('Closing gym…', false);
+      } else {
+        setStatus('Close Gym warning: ' + ((d && (d.error || d.message)) || ('HTTP ' + r.status)), 'warn');
+      }
+    } catch (e) {
+      setStatus('Could not reach OptiPlex display control: ' + String(e), 'err');
+    }
+  }
+
+  async function runFinish(andCloseGym) {
+    if (finBusy) return;
+    const unf = unfinishedInfo(lastState);
+    const hasLogged = !!(lastState && lastState.mode === 'lift' && lastState.lift && Number(lastState.lift.setsDone || 0) > 0);
+    if (hasLogged && unf.count > 0 && !selUnfMode) {
+      setStatus('Pick what to do with unfinished sets first.', 'warn');
+      return;
+    }
+    finBusy = true;
+    updateActionEnabled();
+    setStatus('Finishing workout & uploading to Intervals.icu…', 'busy');
+    try {
+      const payload = {
+        unfinishedMode: (hasLogged && unf.count > 0) ? selUnfMode : 'delete',
+        deferWallboardSleepSec: andCloseGym ? 15 : 180,
+      };
+      if (selRpe != null) payload.rpe = selRpe;
+      const r = await fetch('/api/remote/cmd', {
+        method: 'POST',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'finish_workout', payload: payload }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || d.ok === false) {
+        setStatus(d.error || d.message || ('Finish failed (HTTP ' + r.status + ')'), 'err');
+        finBusy = false;
+        updateActionEnabled();
+        return;
+      }
+      finDoneSessionId = String(d.sessionId || '');
+      if (d.summary && finSub) {
+        const s = d.summary;
+        finSub.textContent = [
+          s.sets + ' sets',
+          s.volumeText || '',
+          s.durationSec ? mmss(s.durationSec) : '',
+          s.prsCount > 0 ? ('★ ' + s.prsCount + ' PR' + (s.prsCount === 1 ? '' : 's')) : '',
+        ].filter(Boolean).join(' · ');
+      }
+      if (finTitle) finTitle.textContent = '✓ Finished ' + ((d.summary && d.summary.title) || finDoneTitle);
+      if (finUnf) finUnf.hidden = true;
+      if (finPreAct) finPreAct.hidden = true;
+      if (finDoneAct) finDoneAct.hidden = false;
+      const rpeTag = selRpe != null ? (' · RPE ' + selRpe) : '';
+      if (d.upload === 'done') {
+        setStatus('✓ Uploaded to Intervals.icu' + rpeTag, 'ok');
+      } else if (d.uploadError) {
+        setStatus('Saved on phone' + rpeTag + ' · Intervals.icu queued (' + d.uploadError + ')', 'warn');
+      } else {
+        setStatus('✓ Saved & uploading to Intervals.icu' + rpeTag, 'ok');
+      }
+      setTimeout(pollOnce, 250);
+      if (andCloseGym) {
+        await runCloseGym();
+      }
+    } catch (e) {
+      setStatus('Could not reach phone remote: ' + String(e), 'err');
+    } finally {
+      finBusy = false;
+      updateActionEnabled();
+    }
+  }
+
+  async function pickRpe(val) {
+    if (finBusy) return;
+    selRpe = val;
+    paintRpeButtons();
+    if (!finDoneSessionId) return;
+    finBusy = true;
+    updateActionEnabled();
+    setStatus('Syncing RPE ' + val + ' to Intervals.icu…', 'busy');
+    try {
+      const r = await fetch('/api/remote/cmd', {
+        method: 'POST',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'set_session_rpe', payload: { sessionId: finDoneSessionId, rpe: val } }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (r.ok && d.ok !== false) {
+        setStatus(d.upload === 'done' ? ('✓ RPE ' + val + ' synced to Intervals.icu') : ('✓ RPE ' + val + ' saved on phone'), 'ok');
+      } else {
+        setStatus(d.error || ('Could not save RPE (' + r.status + ')'), 'warn');
+      }
+    } catch (e) {
+      setStatus('Could not sync RPE: ' + String(e), 'err');
+    } finally {
+      finBusy = false;
+      updateActionEnabled();
+    }
+  }
+
+  finPill.addEventListener('click', () => openFinishModal(false));
+  if (finClose) finClose.addEventListener('click', closeFinishModal);
+  if (finCancel) finCancel.addEventListener('click', closeFinishModal);
+  if (finDoneClose) finDoneClose.addEventListener('click', closeFinishModal);
+  finBg.addEventListener('click', (ev) => { if (ev.target === finBg) closeFinishModal(); });
+  finBg.querySelectorAll('[data-fin-unf]').forEach((b) => {
+    b.addEventListener('click', () => {
+      if (finBusy) return;
+      selUnfMode = b.getAttribute('data-fin-unf') || '';
+      paintUnfButtons();
+      updateActionEnabled();
+    });
+  });
+  if (finRpe) {
+    finRpe.querySelectorAll('[data-fin-rpe]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const v = Number(b.getAttribute('data-fin-rpe'));
+        if (v >= 3 && v <= 10) void pickRpe(v);
+      });
+    });
+  }
+  if (finGo) finGo.addEventListener('click', () => void runFinish(false));
+  if (finGoClose) finGoClose.addEventListener('click', () => void runFinish(true));
+  if (finCloseGymBtn) {
+    finCloseGymBtn.addEventListener('click', async () => {
+      if (finBusy) return;
+      finBusy = true;
+      updateActionEnabled();
+      try { await runCloseGym(); } finally { finBusy = false; updateActionEnabled(); }
+    });
+  }
+  document.addEventListener('keydown', (ev) => {
+    if (finBg.hidden) return;
+    if (ev.key === 'Escape') { ev.preventDefault(); closeFinishModal(); return; }
+    if (!ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      if (/^[3-9]$/.test(ev.key)) { ev.preventDefault(); void pickRpe(Number(ev.key)); }
+      else if (ev.key === '0') { ev.preventDefault(); void pickRpe(10); }
     }
   });
 })();

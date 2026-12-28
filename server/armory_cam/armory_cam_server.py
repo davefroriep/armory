@@ -21010,7 +21010,8 @@ def create_app(service: ArmoryCamService) -> Flask:
         if not action:
             return jsonify({"ok": False, "error": "Missing command action"}), 400
         payload = body.get("payload") if isinstance(body.get("payload"), dict) else {}
-        res = service.voice.enqueue_remote_cmd(action, payload, timeout_sec=3.0)
+        cmd_timeout = 15.0 if action in ("finish_workout", "set_session_rpe") else 3.0
+        res = service.voice.enqueue_remote_cmd(action, payload, timeout_sec=cmd_timeout)
         if not res.get("connected"):
             return jsonify(res), 503
         if res.get("timeout"):

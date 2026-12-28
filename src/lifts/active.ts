@@ -370,7 +370,7 @@ class ActiveWorkout {
 
   // ---------- end ----------
   /** Finish: drop unlogged sets, freeze the HR recording, save, and kick off the Intervals.icu upload. */
-  async finish(): Promise<{ session: LiftSession; meta: WorkoutMeta; sync: Promise<WorkoutMeta> } | null> {
+  async finish(opts?: { rpe?: number | null }): Promise<{ session: LiftSession; meta: WorkoutMeta; sync: Promise<WorkoutMeta> } | null> {
     if (this.finishingPromise) return this.finishingPromise;
     const s = this.session;
     if (!s || s.status === 'done') return null;
@@ -378,10 +378,15 @@ class ActiveWorkout {
       await this.discard();
       return null;
     }
+    const rawRpe = opts?.rpe;
+    const cleanRpe = typeof rawRpe === 'number' && Number.isFinite(rawRpe) && rawRpe >= 3 && rawRpe <= 10
+      ? Math.round(rawRpe)
+      : null;
     const job = (async (): Promise<{ session: LiftSession; meta: WorkoutMeta; sync: Promise<WorkoutMeta> } | null> => {
       s.endMs = Date.now();
       resumeSessionClock(s, s.endMs);
       if (!s.bwKg) s.bwKg = getSettings().weightKg;
+      if (cleanRpe != null) s.rpe = cleanRpe;
       if (gymCam.armed && !s.exs.some((e) => e.sets.some((st) => st.id === gymCam.armed?.setId && st.done))) {
         gymCam.cancelArm();
       }
@@ -415,7 +420,7 @@ class ActiveWorkout {
           meta = {
             id: s.id, equipment: 'strength', programId: 'strength', name: s.name,
             startEpochMs: s.startMs, status: 'saved', seconds: elSec,
-            kj: 0, avgW: 0, maxW: 0, avgHr: 0, maxHr: 0, rpe: null,
+            kj: 0, avgW: 0, maxW: 0, avgHr: 0, maxHr: 0, rpe: cleanRpe,
             eventId: s.eventId, upload: 'pending', patched: false, activityId: null, lastError: null,
           };
         }
@@ -424,7 +429,7 @@ class ActiveWorkout {
       meta.planSlot = s.planSlot ?? null;
       meta.status = 'saved';
       meta.upload = 'pending';
-      meta.rpe = null;
+      meta.rpe = cleanRpe;
       meta.patched = false;
       await putMeta(meta);
       lifts.saveSession(s, true);

@@ -42,6 +42,13 @@ class WallboardController {
   private lastStandbySig = '';
   private lastStandbyPushMs = 0;
   private lastSnapKey = '';
+  private nextSleepDelaySec: number | null = null;
+
+  /** Overrides the auto-sleep delay once for the upcoming workout-end transition (e.g. Wallboard finish modal). */
+  setNextSleepDelaySec(sec: number): void {
+    const n = Number(sec);
+    if (Number.isFinite(n) && n >= 0) this.nextSleepDelaySec = Math.round(n);
+  }
 
   private relayBaseUrl(): string {
     return (getSettings().gymCamUrl || 'http://192.168.1.152:8766').trim().replace(/\/+$/, '');
@@ -346,7 +353,9 @@ class WallboardController {
         this.lastStandbySig = '';
         this.stopHeartbeat();
         void setNativeWallboardRelayActive(false);
-        void this.pushRelaySleep(next, next.mode === 'standby' ? 'workout_finished' : 'workout_paused', 30);
+        const sleepDelay = this.nextSleepDelaySec ?? 30;
+        this.nextSleepDelaySec = null;
+        void this.pushRelaySleep(next, next.mode === 'standby' ? 'workout_finished' : 'workout_paused', sleepDelay);
       } else if (passiveNow) {
         const sig = this.passiveSig(next);
         if (!this.relayBusy && now >= this.relayBackoffUntil && now - this.lastStandbyPushMs >= 400

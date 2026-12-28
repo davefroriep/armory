@@ -63,6 +63,10 @@ const mockState = vi.hoisted(() => {
     set activeSess(v: LiftSession | undefined) { activeSess = v; },
     pushNowCalls: 0,
     finishCalls: 0,
+    lastFinishOpts: null as { rpe?: number | null } | null,
+    lastSleepDelaySec: null as number | null,
+    resyncCalls: [] as string[],
+    sessions: new Map<string, LiftSession>(),
     discardCalls: 0,
     restAdjusts: [] as number[],
     restCleared: 0,
@@ -87,7 +91,17 @@ vi.mock('../src/native/service', () => ({
 }));
 
 vi.mock('../src/wallboard/sync', () => ({
-  wallboard: { pushNow: () => { mockState.pushNowCalls += 1; } },
+  wallboard: {
+    pushNow: () => { mockState.pushNowCalls += 1; },
+    setNextSleepDelaySec: (sec: number) => { mockState.lastSleepDelaySec = sec; },
+  },
+}));
+
+vi.mock('../src/lifts/intervals', () => ({
+  resyncSession: vi.fn(async (sid: string) => {
+    mockState.resyncCalls.push(sid);
+    return { id: sid, upload: 'done', activityId: 'i999001', lastError: null };
+  }),
 }));
 
 vi.mock('../src/wallboard/state', () => ({
@@ -101,6 +115,7 @@ vi.mock('../src/lifts/store', async () => {
     lifts: {
       changed: new Emitter<void>(),
       get active() { return mockState.activeSess; },
+      sessions: mockState.sessions,
       routines: mockState.routines,
       videos: mockState.videos,
       sortedRoutines: () => [...mockState.routines.values()],
@@ -109,6 +124,7 @@ vi.mock('../src/lifts/store', async () => {
       row: () => undefined,
       bestE1rm: () => null,
       previous: () => null,
+      prs: () => new Map(),
       saveSession: vi.fn(),
     },
   };
@@ -147,12 +163,19 @@ vi.mock('../src/lifts/active', async () => {
       clearRest: vi.fn(() => { mockState.restCleared += 1; }),
       startRest: vi.fn(),
       resetIfNoneLogged: vi.fn(async () => false),
-      finish: vi.fn(async () => {
+      finish: vi.fn(async (opts?: { rpe?: number | null }) => {
         mockState.finishCalls += 1;
+        mockState.lastFinishOpts = opts ?? null;
         const s = mockState.activeSess!;
+        if (opts?.rpe != null) s.rpe = opts.rpe;
         s.status = 'done';
+        s.endMs = s.startMs + 2400_000;
+        mockState.sessions.set(s.id, s);
         mockState.activeSess = undefined;
-        return { session: s };
+        return {
+          session: s,
+          sync: Promise.resolve({ id: s.id, upload: 'done' as const, activityId: 'i888001', lastError: null }),
+        };
       }),
       discard: vi.fn(async () => {
         mockState.discardCalls += 1;
@@ -475,5 +498,63 @@ describe('workout remote command executor and snapshot state', () => {
     expect(swapRes.ok).toBe(true);
     expect(mockState.activeSess.exs[0].exId).toBe('incline-dumbbell-press');
     expect(mockState.activeSess.exs[0].sets).toHaveLength(2);
+  });
+
+  it('finish_workout forwards RPE, defers Wallboard sleep, returns Intervals.icu upload status, and supports post-finish set_session_rpe', async () => {
+    const { executeRemoteCommand } = await import('../src/lifts/remote');
+    mockState.finishCalls = 0;
+    mockState.lastFinishOpts = null;
+    mockState.lastSleepDelaySec = null;
+    mockState.resyncCalls = [];
+    mockState.sessions.clear();
+    mockState.activeSess = {
+      id: 'sess_wb_fin',
+      name: 'Upper 1',
+      routineId: 'r-upper-1',
+      eventId: null,
+      startMs: Date.now() - 2400_000,
+      endMs: null,
+      status: 'active',
+      started: true,
+      bwKg: 88.5,
+      rpe: null,
+      exs: [
+        {
+          uid: 'u_fin1',
+          exId: 'barbell-bench-press',
+          sets: [
+            { id: 'sf1', w: 225 * KG_PER_LB, r: 5, done: true, kind: 'n' },
+            { id: 'sf2', w: 225 * KG_PER_LB, r: 5, done: true, kind: 'n' },
+          ],
+        },
+      ],
+    };
+
+    const finRes = await executeRemoteCommand({
+      cmdId: 'rc_fin_rpe',
+      action: 'finish_workout',
+      payload: { unfinishedMode: 'delete', rpe: 8, deferWallboardSleepSec: 180 },
+    });
+    expect(finRes.ok).toBe(true);
+    expect(mockState.finishCalls).toBe(1);
+    expect(mockState.lastFinishOpts).toEqual({ rpe: 8 });
+    expect(mockState.lastSleepDelaySec).toBe(180);
+    expect(finRes.sessionId).toBe('sess_wb_fin');
+    expect(finRes.rpe).toBe(8);
+    expect(finRes.upload).toBe('done');
+    expect(finRes.activityId).toBe('i888001');
+    expect(finRes.summary?.sets).toBe(2);
+
+    // Post-finish RPE adjustment works when lifts.active is undefined and triggers resyncSession
+    const rpeRes = await executeRemoteCommand({
+      cmdId: 'rc_rpe_post',
+      action: 'set_session_rpe',
+      payload: { sessionId: 'sess_wb_fin', rpe: 9 },
+    });
+    expect(rpeRes.ok).toBe(true);
+    expect(rpeRes.rpe).toBe(9);
+    expect(rpeRes.upload).toBe('done');
+    expect(mockState.sessions.get('sess_wb_fin')?.rpe).toBe(9);
+    expect(mockState.resyncCalls).toEqual(['sess_wb_fin']);
   });
 });

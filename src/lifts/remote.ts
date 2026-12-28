@@ -6,8 +6,10 @@ import { activePlan, getSettings, updateSettings } from '../store/settings';
 import { setWallboardHoldState, setWallboardReplay } from '../wallboard/state';
 import { wallboard } from '../wallboard/sync';
 import { active } from './active';
+import { sessionStats } from './calc';
 import { advanceCursorAfterLog, resolveTargetSet } from './cursor';
 import { gymCam } from './gymCam';
+import { resyncSession } from './intervals';
 import {
   addSet, buildExercise, camsForExercise, canLog, collectUnfinishedItems, deleteSet, editReps, editWeight,
   hasLogged, isSessionStarted, swapExercise, toggleDone,
@@ -15,6 +17,7 @@ import {
 import { matchRoutineByTitle } from './seed';
 import { fromDisplay, liftSettings } from './settings';
 import { lifts } from './store';
+import { fmtVolume, sessionPRs } from './summary';
 import { shortCamLabel } from './tape';
 import type { LiftSession, Routine, RoutineItem, SessionEx } from './types';
 import { voice, type RemoteCommandFrame, type RemoteCommandResult } from './voice';
@@ -180,6 +183,43 @@ export async function executeRemoteCommand(cmd: RemoteCommandFrame): Promise<Rem
     return { ok: true, message: `Started ${sess.name}` };
   }
 
+  if (action === 'set_session_rpe') {
+    const sid = String(payload.sessionId ?? '').trim();
+    const rpeNum = Number(payload.rpe);
+    if (!sid) return { ok: false, error: 'Missing sessionId' };
+    if (!Number.isFinite(rpeNum) || rpeNum < 3 || rpeNum > 10) {
+      return { ok: false, error: 'RPE must be between 3 and 10' };
+    }
+    const cleanRpe = Math.round(rpeNum);
+    const targetSess = lifts.sessions?.get(sid);
+    if (!targetSess) return { ok: false, error: 'Workout session not found' };
+    targetSess.rpe = cleanRpe;
+    lifts.saveSession(targetSess, true);
+    let upload: 'done' | 'pending' = 'pending';
+    let activityId: string | null = null;
+    let uploadError: string | null = null;
+    if (targetSess.status === 'done') {
+      const synced = await Promise.race([
+        resyncSession(sid).catch(() => null),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 10_000)),
+      ]);
+      if (synced) {
+        upload = synced.upload === 'done' ? 'done' : 'pending';
+        activityId = synced.activityId ?? null;
+        uploadError = synced.lastError ?? null;
+      }
+    }
+    return {
+      ok: true,
+      sessionId: sid,
+      rpe: cleanRpe,
+      upload,
+      activityId,
+      uploadError,
+      message: upload === 'done' ? `RPE ${cleanRpe} synced to Intervals.icu` : `RPE ${cleanRpe} saved`,
+    };
+  }
+
   const s = lifts.active;
   if (!s) {
     return { ok: false, error: 'No active workout' };
@@ -245,13 +285,68 @@ export async function executeRemoteCommand(cmd: RemoteCommandFrame): Promise<Rem
         when: mode === 'later_today' ? 'today' : 'tomorrow',
         description: `Remaining from ${s.name}: ${summary}`,
       });
+    } else if (unfinished.length > 0 && mode === 'delete') {
+      const leftSets = unfinished.reduce((n, x) => n + x.sets, 0);
+      const summary = unfinished.map((u) => `${lifts.exOrStub(u.exId).name} (${u.sets})`).join(' · ');
+      calendar.logUnfinishedDeleted({
+        sessionId: s.id,
+        name: s.name,
+        planSlot: s.planSlot,
+        setsCount: leftSets,
+        summary,
+      });
     }
-    const res = await active.finish();
-    if (typeof location !== 'undefined' && res) {
-      location.hash = `#/strength/workout/${res.session.id}`;
+    const rawRpe = payload.rpe;
+    const rpeVal = rawRpe != null && rawRpe !== '' && Number.isFinite(Number(rawRpe)) && Number(rawRpe) >= 3 && Number(rawRpe) <= 10
+      ? Math.round(Number(rawRpe))
+      : null;
+    const deferSleep = Number(payload.deferWallboardSleepSec);
+    if (Number.isFinite(deferSleep) && deferSleep > 0 && typeof wallboard.setNextSleepDelaySec === 'function') {
+      wallboard.setNextSleepDelaySec(Math.min(300, deferSleep));
+    }
+    const res = await active.finish(rpeVal != null ? { rpe: rpeVal } : undefined);
+    if (!res) {
+      return { ok: false, error: 'Could not finish workout' };
+    }
+    if (typeof location !== 'undefined') {
+      location.hash = `#/strength/summary/${res.session.id}`;
     }
     wallboard.pushNow();
-    return res ? { ok: true, message: `Finished ${res.session.name}` } : { ok: false, error: 'Could not finish workout' };
+    let upload: 'done' | 'pending' = 'pending';
+    let activityId: string | null = null;
+    let uploadError: string | null = null;
+    if (res.sync && typeof res.sync.then === 'function') {
+      const synced = await Promise.race([
+        res.sync.catch(() => null),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 10_000)),
+      ]);
+      if (synced) {
+        upload = synced.upload === 'done' ? 'done' : 'pending';
+        activityId = synced.activityId ?? null;
+        uploadError = synced.lastError ?? null;
+      }
+    }
+    const u = liftSettings().unit;
+    const st = sessionStats(res.session, lifts.exOrStub);
+    const prsCount = typeof lifts.prs === 'function' ? sessionPRs(res.session, lifts.prs()).count : 0;
+    return {
+      ok: true,
+      sessionId: res.session.id,
+      rpe: res.session.rpe ?? rpeVal,
+      upload,
+      activityId,
+      uploadError,
+      summary: {
+        title: res.session.name,
+        sets: st.sets,
+        volumeText: fmtVolume(st.volumeKg, u),
+        durationSec: st.durationSec,
+        prsCount,
+      },
+      message: upload === 'done'
+        ? `Finished ${res.session.name} · Logged to Intervals.icu`
+        : `Finished ${res.session.name}`,
+    };
   }
 
   if (action === 'edit_set') {

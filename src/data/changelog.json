@@ -1,5 +1,15 @@
 [
   {
+    "tag": "v0.270",
+    "date": "2026-12-28",
+    "title": "Wallboard Finish Workout, RPE Questionnaire, Intervals.icu Upload & Close Gym",
+    "changes": [
+      "Added a bottom-right Finish Workout pill on the Wallboard matching the Now Playing pill's height and typography, plus automatic Finish dialog pop-up as soon as your final set is completed.",
+      "Added the full 8-step RPE 3–10 difficulty questionnaire (clickable or keyboard keys 3–9 and 0 for 10), unfinished-set handling (Do later today / Do tomorrow / Delete), live Intervals.icu upload confirmation, post-finish RPE updates, and 1-click Finish, Upload & Close Gym right from the Wallboard.",
+      "Improved Wallboard lift keyboard editing (inset cyan load-field border without left clipping, Enter commits typed edits only, Space toggles set checkboxes, 10-second idle timeout clears uncommitted typing) and removed the redundant Search/Playlists bar on split-screen music."
+    ]
+  },
+  {
     "tag": "v0.269",
     "date": "2026-12-28",
     "title": "Cleaner Official Music Search, View Count & Year Display, and Upgraded Queue Controls",
