@@ -240,8 +240,8 @@ export const WALLBOARD_HTML = `<!doctype html>
   .sb-next span { font-size:clamp(14px,1.45vw,19px); font-weight:700; color:var(--mut); white-space:nowrap; flex-shrink:0; }
   .sb-item b { font-size:clamp(21px,2.4vw,32px); display:block; margin-bottom:4px; }
   .sb-item span { font-size:clamp(15px,1.65vw,22px); color:var(--mut); }
-  .rec-halo { position:fixed; inset:0; z-index:40; pointer-events:none; opacity:0; transition:opacity .18s ease; box-shadow:inset 0 0 0 14px rgba(255,34,34,.98), inset 0 0 72px 18px rgba(239,68,68,.78), inset 0 0 185px 38px rgba(185,28,28,.54); }
-  body.cam-rec .rec-halo { opacity:1; animation:recHaloPulse 1.35s ease-in-out infinite; }
+  .rec-halo { position:fixed; inset:0; z-index:40; pointer-events:none; opacity:0; visibility:hidden; transition:opacity .18s ease; box-shadow:inset 0 0 0 14px rgba(255,34,34,.98), inset 0 0 72px 18px rgba(239,68,68,.78), inset 0 0 185px 38px rgba(185,28,28,.54); }
+  body.cam-rec .rec-halo { opacity:1; visibility:visible; animation:recHaloPulse 1.35s ease-in-out infinite; }
   @keyframes recHaloPulse { 0%,100% { opacity:1; } 50% { opacity:.52; } }
   .rec-pill { display:inline-flex; align-items:center; gap:8px; padding:6px 13px; border-radius:999px; border:2px solid #ff4d4d; background:rgba(220,38,38,.72); color:#fff; font-size:clamp(13px,1.3vw,17px); font-weight:800; letter-spacing:.08em; text-transform:uppercase; box-shadow:0 0 26px rgba(239,68,68,.75); white-space:nowrap; }
   .rec-pill .dot { background:#ef4444; box-shadow:0 0 10px #ef4444; animation:recDotBlink 1.4s ease-in-out infinite; }
@@ -503,10 +503,10 @@ export const WALLBOARD_HTML = `<!doctype html>
   .mu-edge { position:fixed; top:0; right:0; width:12px; height:100dvh; z-index:45; background:transparent; }
   .mu-tab { position:fixed; top:50%; right:0; transform:translateY(-50%); z-index:46; width:30px; height:64px; border-radius:12px 0 0 12px; border:1px solid rgba(56,189,248,.4); border-right:none; background:rgba(15,23,36,.78); color:#7dd3fc; font-size:20px; cursor:pointer; display:flex; align-items:center; justify-content:center; opacity:.45; transition:opacity .18s, width .18s, background .18s; padding:0; }
   .mu-tab:hover, .mu-edge:hover + .mu-tab { opacity:.98; width:38px; background:rgba(20,31,49,.95); color:#fff; }
-  .mu-backdrop { position:fixed; inset:0; z-index:60; background:rgba(3,6,12,.62); backdrop-filter:blur(4px); }
-  .mu-panel { position:fixed; top:0; right:0; height:100dvh; width:min(860px,94vw); z-index:61; background:#0b1220; border-left:1px solid var(--line); box-shadow:-18px 0 48px rgba(0,0,0,.6); display:flex; flex-direction:column; color:var(--txt); transform:translateX(0); transition:transform .2s ease; }
+  .mu-backdrop { position:fixed; inset:0; z-index:60; background:rgba(3,6,12,.78); }
+  .mu-panel { position:fixed; top:0; right:0; height:100dvh; width:min(860px,94vw); z-index:61; background:#0b1220; border-left:2px solid #243550; display:flex; flex-direction:column; color:var(--txt); contain:layout style paint; }
   .mu-panel[hidden], .mu-backdrop[hidden] { display:none !important; }
-  .mu-hdr { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:12px 16px; border-bottom:1px solid var(--line); background:var(--card); flex-shrink:0; flex-wrap:wrap; }
+  .mu-hdr { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:12px 16px; border-bottom:1px solid var(--line); background:var(--card); flex-shrink:0; flex-wrap:wrap; contain:layout paint; }
   .mu-hdr-l { display:flex; align-items:center; gap:8px; min-width:0; flex-wrap:wrap; }
   .mu-hdr-l b { font-size:16px; letter-spacing:.1em; white-space:nowrap; }
   .mu-hdr-r { display:flex; align-items:center; gap:8px; flex-shrink:0; }
@@ -550,14 +550,14 @@ export const WALLBOARD_HTML = `<!doctype html>
   .mu-tabs { display:flex; gap:6px; padding:10px 16px; border-bottom:1px solid var(--line); flex-shrink:0; background:var(--card); }
   .mu-tab-btn { flex:1; padding:8px 10px; border-radius:10px; border:1px solid var(--line); background:var(--card2); color:var(--mut); font-size:13px; font-weight:800; cursor:pointer; white-space:nowrap; }
   .mu-tab-btn.active { background:rgba(56,189,248,.18); border-color:var(--blue); color:#fff; }
-  .mu-body { flex:1; min-height:0; overflow-y:auto; padding:14px 16px; display:flex; flex-direction:column; gap:12px; }
+  .mu-body { flex:1; min-height:0; overflow-y:auto; -webkit-overflow-scrolling:touch; overscroll-behavior:contain; will-change:scroll-position; contain:layout paint; padding:14px 16px; display:flex; flex-direction:column; gap:12px; }
   .mu-box { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:12px; display:flex; flex-direction:column; gap:10px; }
   .mu-box-lbl { font-size:11px; font-weight:800; letter-spacing:.08em; text-transform:uppercase; color:var(--blue); }
   .mu-row-in { display:flex; gap:8px; }
   .mu-in { flex:1; min-width:0; background:#080e1a; color:#fff; border:1px solid var(--line); border-radius:10px; padding:9px 12px; font-size:14px; outline:none; }
   .mu-in:focus { border-color:var(--blue); }
   .mu-list { display:flex; flex-direction:column; gap:7px; }
-  .mu-item { display:flex; align-items:center; gap:10px; padding:8px 10px; border-radius:11px; background:var(--card2); border:1px solid transparent; min-width:0; }
+  .mu-item { display:flex; align-items:center; gap:10px; padding:8px 10px; border-radius:11px; background:var(--card2); border:1px solid transparent; min-width:0; contain:content; }
   .mu-item.sel { border-color:rgba(56,189,248,.65); background:rgba(56,189,248,.14); }
   .mu-ithumb { width:40px; height:40px; border-radius:7px; background:#0a101d; object-fit:cover; flex-shrink:0; display:flex; align-items:center; justify-content:center; color:var(--mut); font-size:14px; overflow:hidden; }
   .mu-ithumb img { width:100%; height:100%; object-fit:cover; display:block; }
@@ -662,7 +662,7 @@ export const WALLBOARD_HTML = `<!doctype html>
       <div class="mu-box">
         <div class="mu-box-lbl">Search YouTube</div>
         <div class="mu-row-in">
-          <input class="mu-in" id="muSearchIn" type="text" placeholder="Song, artist, or Big Bootie Mix...">
+          <input class="mu-in" id="muSearchIn" type="text" inputmode="none" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" placeholder="Song, artist, or Big Bootie Mix...">
           <button class="mu-btn pri" id="muSearchBtn" type="button">Search</button>
           <button class="mu-btn" id="muSearchClear" type="button" hidden>Clear</button>
         </div>
@@ -683,7 +683,7 @@ export const WALLBOARD_HTML = `<!doctype html>
       <div class="mu-box">
         <div class="mu-box-lbl">✨ AI Playlist Builder</div>
         <div class="mu-row-in">
-          <input class="mu-in" id="muAiIn" type="text" placeholder="80s rock workout, 90s hip hop...">
+          <input class="mu-in" id="muAiIn" type="text" inputmode="none" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="go" placeholder="80s rock workout, 90s hip hop...">
           <button class="mu-btn grn" id="muAiBtn" type="button">Build &amp; Play</button>
         </div>
         <div class="mu-msg" id="muAiMsg" hidden></div>
@@ -691,7 +691,7 @@ export const WALLBOARD_HTML = `<!doctype html>
       <div class="mu-box" style="margin-top:10px">
         <div class="mu-box-lbl">Create Playlist</div>
         <div class="mu-row-in">
-          <input class="mu-in" id="muNewPlIn" type="text" placeholder="New playlist name...">
+          <input class="mu-in" id="muNewPlIn" type="text" inputmode="none" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="done" placeholder="New playlist name...">
           <button class="mu-btn pri" id="muNewPlBtn" type="button">+ Create</button>
         </div>
         <div class="mu-msg" id="muPlMsg" hidden></div>
@@ -1925,7 +1925,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
 (() => {
   const AUTO_HIDE_SEC = 90;
   const EDGE_DWELL_MS = 220;
-  const POLL_MS = 2500;
+  const POLL_MS = 4000;
   const isLocalPreview = location.protocol === 'about:' || location.protocol === 'blob:';
   const apiUrl = (p) => '/api/music' + p;
 
@@ -1994,6 +1994,12 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   let muActiveTab = 'search';
   let muVolDrag = false;
   let muVolDebounce = null;
+  let muTypingUntil = 0;
+  let muLastArtSrc = null;
+  let muLastQuickSig = null;
+  let muLastRecentSig = null;
+  let muLastPlSig = null;
+  let muLastQueueSig = null;
 
   const setErr = (msg) => {
     if (!muErr) return;
@@ -2012,10 +2018,20 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     return mmss(muRemain);
   };
 
+  let muLastTimerTxt = '';
+  let muLastTimerPin = null;
+
   const updateTimerUi = () => {
     if (!muTimerEl) return;
-    muTimerEl.textContent = fmtTimer();
-    muTimerEl.classList.toggle('pin', muPinned);
+    const txt = fmtTimer();
+    if (txt !== muLastTimerTxt) {
+      muLastTimerTxt = txt;
+      muTimerEl.textContent = txt;
+    }
+    if (muPinned !== muLastTimerPin) {
+      muLastTimerPin = muPinned;
+      muTimerEl.classList.toggle('pin', muPinned);
+    }
   };
 
   const resetAutoHide = () => {
@@ -2109,15 +2125,23 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     });
   };
 
-  const renderPlaylists = (pls, building) => {
+  const renderPlaylists = (pls, building, force) => {
     if (!muPlList) return;
+    const list = Array.isArray(pls) ? pls : [];
+    const bList = Array.isArray(building) ? building : [];
+    const sig = JSON.stringify({
+      p: list.map((pl) => [pl.id, pl.name, pl.updatedAtMs || 0, (pl.tracks || []).length, !!muExpandedPl[pl.id]]),
+      b: bList.map((b) => [b.id, b.done, b.total]),
+    });
+    if (!force && sig === muLastPlSig) return;
+    muLastPlSig = sig;
     const bMap = {};
-    (Array.isArray(building) ? building : []).forEach((b) => { if (b && b.id) bMap[b.id] = b; });
-    if (!Array.isArray(pls) || !pls.length) {
+    bList.forEach((b) => { if (b && b.id) bMap[b.id] = b; });
+    if (!list.length) {
       muPlList.innerHTML = '<div class="mu-empty">No playlists yet — create one above or use AI Playlist Builder.</div>';
       return;
     }
-    muPlList.innerHTML = pls.map((pl) => {
+    muPlList.innerHTML = list.map((pl) => {
       const tracks = Array.isArray(pl.tracks) ? pl.tracks : [];
       const open = !!muExpandedPl[pl.id];
       const b = bMap[pl.id];
@@ -2143,7 +2167,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
         const id = el.getAttribute('data-pl-toggle');
         muExpandedPl[id] = !muExpandedPl[id];
         resetAutoHide();
-        if (muState) renderPlaylists(muState.playlists, muState.building);
+        if (muState) renderPlaylists(muState.playlists, muState.building, true);
       });
     });
     muPlList.querySelectorAll('[data-pl-play]').forEach((el) => {
@@ -2192,7 +2216,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     });
   };
 
-  const renderQuickMixes = (mixes) => {
+  const renderQuickMixes = (mixes, force) => {
     if (!muQuickGrid) return;
     const list = Array.isArray(mixes) && mixes.length ? mixes : [
       { id: 'surprise', icon: '🔥', label: 'Surprise Gym Mix', desc: 'Fresh 12-video AI mix' },
@@ -2202,6 +2226,9 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       { id: 'edm_mashups', icon: '⚡', label: 'EDM & Mashups', desc: '12 high-tempo videos' },
       { id: 'classic_rock', icon: '🏟️', label: 'Stadium Rock', desc: '12 classic & live cuts' },
     ];
+    const sig = (muQuickBusy ? '1|' : '0|') + list.map((m) => m.id + ':' + m.label).join(',');
+    if (!force && sig === muLastQuickSig) return;
+    muLastQuickSig = sig;
     muQuickGrid.innerHTML = list.map((m) =>
       '<button class="mu-qcard" type="button" data-qmix="' + esc(m.id) + '"' + (muQuickBusy ? ' disabled' : '') + '>'
       + '<span class="mu-qico">' + esc(m.icon || '♫') + '</span>'
@@ -2215,7 +2242,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
         const lbl = (btn.querySelector('b') && btn.querySelector('b').textContent) || 'Mix';
         resetAutoHide();
         muQuickBusy = true;
-        renderQuickMixes(list);
+        renderQuickMixes(list, true);
         setMsg(muQuickMsg, 'Loading ' + lbl + ' on Fire TV Cube...');
         try {
           const r = await apiReq('POST', '/quick-mix', { id: id });
@@ -2233,7 +2260,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
           setErr(String(e && e.message || e));
         } finally {
           muQuickBusy = false;
-          renderQuickMixes(list);
+          renderQuickMixes(list, true);
         }
       });
     });
@@ -2242,12 +2269,15 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   const renderRecent = (items) => {
     if (!muRecentList) return;
     muRecentItems = Array.isArray(items) ? items : [];
+    const sig = muRecentItems.map((it) => [it.videoId, it.title || '', it.thumb || ''].join(':')).join('|');
+    if (sig === muLastRecentSig) return;
+    muLastRecentSig = sig;
     if (!muRecentItems.length) {
-      muRecentList.innerHTML = '<div class="mu-empty">Nothing played yet — tap any Quick Mix above</div>';
+      muRecentList.innerHTML = '<div class="mu-empty">Nothing played yet — search above or tap a Quick Mix</div>';
       return;
     }
     muRecentList.innerHTML = muRecentItems.map((it, idx) => {
-      const thumbHtml = it.thumb ? ('<img src="' + esc(it.thumb) + '" alt="">') : '♪';
+      const thumbHtml = it.thumb ? ('<img src="' + esc(it.thumb) + '" alt="" loading="lazy" decoding="async" width="40" height="40">') : '♪';
       const meta = [it.artist, it.duration].filter(Boolean).join(' · ');
       return '<div class="mu-item">'
         + '<div class="mu-ithumb">' + thumbHtml + '</div>'
@@ -2290,17 +2320,22 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   };
 
   const renderQueue = (queue) => {
+    const qArr = Array.isArray(queue) ? queue : [];
     if (muTabQueueBtn) {
-      const qlen = Array.isArray(queue) ? queue.length : 0;
-      muTabQueueBtn.textContent = qlen > 0 ? ('Queue (' + qlen + ')') : 'Queue';
+      const qlen = qArr.length;
+      const lbl = qlen > 0 ? ('Queue (' + qlen + ')') : 'Queue';
+      if (muTabQueueBtn.textContent !== lbl) muTabQueueBtn.textContent = lbl;
     }
     if (!muQueueList) return;
-    if (!Array.isArray(queue) || !queue.length) {
+    const sig = qArr.map((it) => [it.index, it.videoId, it.selected ? 1 : 0, it.title || ''].join(':')).join('|');
+    if (sig === muLastQueueSig) return;
+    muLastQueueSig = sig;
+    if (!qArr.length) {
       muQueueList.innerHTML = '<div class="mu-empty">Queue is empty</div>';
       return;
     }
-    muQueueList.innerHTML = queue.map((it) => {
-      const thumbHtml = it.thumb ? ('<img src="' + esc(it.thumb) + '" alt="">') : '♪';
+    muQueueList.innerHTML = qArr.map((it) => {
+      const thumbHtml = it.thumb ? ('<img src="' + esc(it.thumb) + '" alt="" loading="lazy" decoding="async" width="40" height="40">') : '♪';
       return '<div class="mu-item' + (it.selected ? ' sel' : '') + '">'
         + '<div class="mu-ithumb">' + thumbHtml + '</div>'
         + '<div class="mu-itxt" data-q-jump="' + it.index + '"><b>' + (it.selected ? '▶ ' : '') + esc(it.title) + '</b><span>' + esc([it.artist, it.duration].filter(Boolean).join(' · ')) + '</span></div>'
@@ -2340,7 +2375,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       return;
     }
     muSearchRes.innerHTML = muSearchItems.map((it, idx) => {
-      const thumbHtml = it.thumb ? ('<img src="' + esc(it.thumb) + '" alt="">') : '♪';
+      const thumbHtml = it.thumb ? ('<img src="' + esc(it.thumb) + '" alt="" loading="lazy" decoding="async" width="40" height="40">') : '♪';
       const meta = [it.kind, it.artist, it.duration || it.plays].filter(Boolean).join(' · ');
       return '<div class="mu-item">'
         + '<div class="mu-ithumb">' + thumbHtml + '</div>'
@@ -2418,7 +2453,13 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     if (song && song.title) {
       if (muTitle) muTitle.textContent = song.title;
       if (muArtist) muArtist.textContent = song.artist || (isCube ? 'Fire TV YouTube' : 'YouTube Music');
-      if (muArt) muArt.innerHTML = song.imageSrc ? ('<img src="' + esc(song.imageSrc) + '" alt="">') : '♫';
+      if (muArt) {
+        const nextArt = song.imageSrc || '';
+        if (nextArt !== muLastArtSrc) {
+          muLastArtSrc = nextArt;
+          muArt.innerHTML = nextArt ? ('<img src="' + esc(nextArt) + '" alt="" decoding="async" width="68" height="68">') : '♫';
+        }
+      }
       const dur = Math.max(0, Number(song.songDuration || 0));
       const elp = Math.max(0, Number(song.elapsedSeconds || 0));
       if (muElapsed) muElapsed.textContent = mmss(elp);
@@ -2436,7 +2477,10 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
           ? 'Tap ▶ Play or any Quick Mix below to roll'
           : (isCube ? 'Tap ▶ Play, a Quick Mix, or Search to auto-launch' : 'Click Launch YT Music above to start it');
       }
-      if (muArt) muArt.innerHTML = '♫';
+      if (muArt && muLastArtSrc !== '') {
+        muLastArtSrc = '';
+        muArt.innerHTML = '♫';
+      }
       if (muElapsed) muElapsed.textContent = '0:00';
       if (muDur) muDur.textContent = '0:00';
       if (muSeekFill) muSeekFill.style.width = '0%';
@@ -2462,8 +2506,9 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     renderQueue(st ? st.queue : []);
   };
 
-  async function fetchState() {
+  async function fetchState(fromPoll) {
     if (!muOpen || isLocalPreview) return;
+    if (fromPoll && Date.now() < muTypingUntil) return;
     try {
       const r = await apiReq('GET', '/state');
       if (r.ok) {
@@ -2573,7 +2618,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     }
     muPollTimer = setInterval(() => {
       if (wbReplay && !wbReplay.hidden) { closeMusic(); return; }
-      fetchState();
+      fetchState(true);
     }, POLL_MS);
     muTickTimer = setInterval(() => {
       if (!muOpen) return;
@@ -2727,16 +2772,32 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       muLaunchBtn.disabled = false;
     }
   });
+  const isSubmitKey = (ev) => {
+    const k = ev && ev.key;
+    const kc = ev && (ev.keyCode || ev.which || 0);
+    return k === 'Enter' || k === 'NumpadEnter' || k === 'Go' || k === 'Search' || k === 'Next' || kc === 13 || kc === 66 || kc === 160;
+  };
+  const markTyping = () => { muTypingUntil = Date.now() + 1500; };
   muSearchBtn.addEventListener('click', doSearch);
   if (muSearchClear) muSearchClear.addEventListener('click', clearSearch);
-  muSearchIn.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') doSearch(); });
+  muSearchIn.addEventListener('keydown', (ev) => {
+    markTyping();
+    if (isSubmitKey(ev)) { ev.preventDefault(); muTypingUntil = 0; doSearch(); }
+  });
   muSearchIn.addEventListener('input', () => {
+    markTyping();
     if (muSearchClear) muSearchClear.hidden = !(muSearchIn.value || '').trim() && !muSearchItems.length;
   });
   muAiBtn.addEventListener('click', doAiBuild);
-  muAiIn.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') doAiBuild(); });
+  muAiIn.addEventListener('keydown', (ev) => {
+    markTyping();
+    if (isSubmitKey(ev)) { ev.preventDefault(); muTypingUntil = 0; doAiBuild(); }
+  });
   muNewPlBtn.addEventListener('click', doCreatePl);
-  muNewPlIn.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') doCreatePl(); });
+  muNewPlIn.addEventListener('keydown', (ev) => {
+    markTyping();
+    if (isSubmitKey(ev)) { ev.preventDefault(); muTypingUntil = 0; doCreatePl(); }
+  });
   muClearQ.addEventListener('click', () => sendCtrl('clear'));
 })();
 </script>

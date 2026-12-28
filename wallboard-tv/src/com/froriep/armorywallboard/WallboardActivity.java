@@ -1,6 +1,7 @@
 package com.froriep.armorywallboard;
 
 import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
@@ -12,6 +13,7 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -53,7 +55,8 @@ public class WallboardActivity extends Activity {
                 WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
                         | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
                         | WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
-                        | WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD);
+                        | WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD
+                        | WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
 
         applyImmersiveMode();
@@ -90,7 +93,8 @@ public class WallboardActivity extends Activity {
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setMediaPlaybackRequiresUserGesture(false);
-        s.setCacheMode(WebSettings.LOAD_NO_CACHE);
+        // Server sends Cache-Control: no-store on /wallboard & /api/*; LOAD_DEFAULT lets thumbnails cache locally
+        s.setCacheMode(WebSettings.LOAD_DEFAULT);
         s.setUseWideViewPort(true);
         s.setLoadWithOverviewMode(true);
         s.setTextZoom(100);
@@ -193,6 +197,16 @@ public class WallboardActivity extends Activity {
         }
     }
 
+    private void hideSoftKeyboard() {
+        try {
+            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null && webView != null) {
+                imm.hideSoftInputFromWindow(webView.getWindowToken(), 0);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
@@ -200,6 +214,7 @@ public class WallboardActivity extends Activity {
         if (webView != null) {
             webView.onResume();
             webView.requestFocus();
+            hideSoftKeyboard();
         }
     }
 
@@ -233,10 +248,12 @@ public class WallboardActivity extends Activity {
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         if (keyCode == KeyEvent.KEYCODE_MENU && webView != null) {
             cancelRetry();
+            webView.clearCache(false);
             webView.loadUrl(currentUrl);
             return true;
         }
         if ((keyCode == KeyEvent.KEYCODE_ESCAPE || keyCode == KeyEvent.KEYCODE_BACK) && webView != null) {
+            hideSoftKeyboard();
             webView.evaluateJavascript("window.__armoryCloseOverlays && window.__armoryCloseOverlays();", null);
             return true;
         }
