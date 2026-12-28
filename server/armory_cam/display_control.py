@@ -1377,6 +1377,7 @@ class GymDisplayController:
         self._spin_idle_state: dict[str, Any] = {}
         self._spin_last_power_on: bool | None = None
         self._spin_last_sync_mono: float = 0.0
+        self._close_gym_until_mono: float = 0.0
         self.last_denon_monitor_out: str = ""
         self.last_primary_input: str = ""
         self._last_music_station_id: str = ""
@@ -1819,12 +1820,15 @@ class GymDisplayController:
         cfg = self.get_config().spin
         if not cfg.enabled or not cfg.host or not cfg.auto_denon_dual or self.denon is None:
             return {"ok": True, "skipped": True, "reason": "disabled"}
+        now_m = time.monotonic()
+        with self._lock:
+            if now_m < self._close_gym_until_mono:
+                return {"ok": True, "skipped": True, "reason": "close_gym_cooldown"}
         info = self.get_roku_info(cfg.host, cfg.ecp_port)
         if not info.get("ok"):
             return {"ok": False, "skipped": True, "reason": "roku_unreachable"}
         spin_on = info.get("powerMode") == "PowerOn"
         target = "AUTO" if spin_on else (cfg.primary_denon_monitor if cfg.primary_denon_monitor in ("1", "2") else "1")
-        now_m = time.monotonic()
         with self._lock:
             prev = self._spin_last_power_on
             last_sync = self._spin_last_sync_mono
@@ -2569,6 +2573,8 @@ class GymDisplayController:
             self.adb._run(["-s", ser, "shell", "input", "keyevent", "127"], timeout=4.0)
             self._sleep(0.15)
             yt_cleanup = self._clear_stale_adb_youtube_task(ser, only_if_not_playing=False)
+            # Stop YouTube cleanly (preserves login) so HDMI-CEC wakes can never auto-resume music.
+            self.adb._run(["-s", ser, "shell", "am", "force-stop", YOUTUBE_TV_PACKAGE], timeout=4.0)
             rc, out, err = self.adb._run(["-s", ser, "shell", "input", "keyevent", "223"], timeout=4.0)
             return {
                 "ok": rc == 0,
@@ -2957,8 +2963,8 @@ class GymDisplayController:
                     self._spin_last_cmd_ms = int(time.time() * 1000)
                     self._spin_idle_since_ms = None
                     self._spin_last_sig = None
+                    self._spin_last_power_on = True
                     if sync_denon:
-                        self._spin_last_power_on = True
                         self._spin_last_sync_mono = time.monotonic()
                 denon_res = (
                     self.sync_denon_monitor_for_spin(spin_expected_on=True)
@@ -2983,9 +2989,8 @@ class GymDisplayController:
                 with self._lock:
                     self._spin_idle_since_ms = None
                     self._spin_last_sig = None
-                    if sync_denon:
-                        self._spin_last_power_on = False
-                        self._spin_last_sync_mono = time.monotonic()
+                    self._spin_last_power_on = False
+                    self._spin_last_sync_mono = time.monotonic()
                 denon_res = (
                     self.sync_denon_monitor_for_spin(spin_expected_on=False)
                     if sync_denon
@@ -3264,6 +3269,8 @@ class GymDisplayController:
         if tgt == "all_tvs":
             return self.execute_many(["tv", "wallboard", "spin"], act, skip_unconfigured_spin=True)
         if tgt == "open_gym":
+            with self._lock:
+                self._close_gym_until_mono = 0.0
             cfg = self.get_config()
             results: dict[str, Any] = {}
 
@@ -3411,6 +3418,15 @@ class GymDisplayController:
                 out_res["failedTargets"] = failed_targets
             return out_res
         if tgt == "close_gym":
+            # Immediately suppress SmartSpin->Denon monitor-sync polling for 30s and mark
+            # SmartSpin OFF so the 4s background watcher cannot fire s_video.asp/VSMONI1
+            # right after PWSTANDBY and HDMI-CEC wake the Denon + Fire TV Cube back up.
+            now_m = time.monotonic()
+            with self._lock:
+                self._close_gym_until_mono = now_m + 30.0
+                self._spin_last_power_on = False
+                self._spin_last_sync_mono = now_m
+                self.last_denon_monitor_out = ""
             results = {}
             if self.yt_music is not None and hasattr(self.yt_music, "disconnect_cube"):
                 try:

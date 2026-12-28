@@ -4,13 +4,19 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
+import android.hardware.usb.UsbDevice;
+import android.hardware.usb.UsbManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Log;
+import android.view.InputDevice;
 import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.PointerIcon;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
@@ -30,13 +36,18 @@ import android.widget.FrameLayout;
  * and reloads cleanly on incoming VIEW intents without leaking tabs.
  */
 public class WallboardActivity extends Activity {
+    private static final String TAG = "ArmoryWallboard";
     private static final String DEFAULT_URL = "http://192.168.1.152:8766/wallboard";
     private static final long RETRY_DELAY_MS = 3000L;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private WebView webView;
+    private float mouseHotspotDx = 0f;
+    private float mouseHotspotDy = 0f;
+    private UsbHidKeyboardReader usbKeyboard;
     private String currentUrl = DEFAULT_URL;
     private boolean retryScheduled = false;
+    private boolean pageLoadedOk = false;
 
     private final Runnable retryTask = new Runnable() {
         @Override
@@ -65,7 +76,49 @@ public class WallboardActivity extends Activity {
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.parseColor("#070b12"));
 
-        webView = new WebView(this);
+        initFireTvMouseHotspotOffset();
+
+        webView = new WebView(this) {
+            @Override
+            public PointerIcon onResolvePointerIcon(MotionEvent event, int pointerIndex) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && (mouseHotspotDx != 0f || mouseHotspotDy != 0f)) {
+                    // Keep Fire OS locked to the single circle cursor so button hover never
+                    // jumps to TYPE_HAND's different hotspot.
+                    return PointerIcon.getSystemIcon(getContext(), PointerIcon.TYPE_ARROW);
+                }
+                return super.onResolvePointerIcon(event, pointerIndex);
+            }
+
+            @Override
+            public boolean dispatchGenericMotionEvent(MotionEvent ev) {
+                if (shouldCenterFireTvMouse(ev)) {
+                    float sx = clampMouseShift(ev.getX(), mouseHotspotDx, getWidth());
+                    float sy = clampMouseShift(ev.getY(), mouseHotspotDy, getHeight());
+                    ev.offsetLocation(sx, sy);
+                    try {
+                        return super.dispatchGenericMotionEvent(ev);
+                    } finally {
+                        ev.offsetLocation(-sx, -sy);
+                    }
+                }
+                return super.dispatchGenericMotionEvent(ev);
+            }
+
+            @Override
+            public boolean dispatchTouchEvent(MotionEvent ev) {
+                if (shouldCenterFireTvMouse(ev)) {
+                    float sx = clampMouseShift(ev.getX(), mouseHotspotDx, getWidth());
+                    float sy = clampMouseShift(ev.getY(), mouseHotspotDy, getHeight());
+                    ev.offsetLocation(sx, sy);
+                    try {
+                        return super.dispatchTouchEvent(ev);
+                    } finally {
+                        ev.offsetLocation(-sx, -sy);
+                    }
+                }
+                return super.dispatchTouchEvent(ev);
+            }
+        };
         configureWebView(webView);
         root.addView(webView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -75,6 +128,42 @@ public class WallboardActivity extends Activity {
 
         currentUrl = extractUrlFromIntent(getIntent(), DEFAULT_URL);
         webView.loadUrl(currentUrl);
+
+        usbKeyboard = new UsbHidKeyboardReader(this, this::handleUsbKeyEvent);
+        usbKeyboard.start();
+    }
+
+    private void initFireTvMouseHotspotOffset() {
+        // Fire OS 6 (AFT* TVs) replaces AOSP's arrow bitmap with a 68x68 px circle whose
+        // bright ring center is (32.5, 32.5) px @ 320 dpi (2.0x), while leaving AOSP's
+        // pointer_arrow_icon.xml hotSpot at (5dp, 5dp) = (10, 10) px (top-left of circle).
+        // Shifting mouse MotionEvents by +11.25 dp (+22.5 px @ 2.0x) centers hover, click,
+        // drag, and scroll cleanly on the exact center of the Fire TV circle cursor.
+        String model = Build.MODEL != null ? Build.MODEL : "";
+        String mfg = Build.MANUFACTURER != null ? Build.MANUFACTURER : "";
+        boolean isFireTv = model.startsWith("AFT") || "Amazon".equalsIgnoreCase(mfg);
+        if (isFireTv) {
+            float density = getResources().getDisplayMetrics().density;
+            mouseHotspotDx = 11.25f * density;
+            mouseHotspotDy = 11.25f * density;
+            Log.i(TAG, "Fire TV circle-cursor center offset enabled: dx=" + mouseHotspotDx
+                    + "px dy=" + mouseHotspotDy + "px (density=" + density + " model=" + model + ")");
+        }
+    }
+
+    private boolean shouldCenterFireTvMouse(MotionEvent ev) {
+        if (ev == null || (mouseHotspotDx == 0f && mouseHotspotDy == 0f)) return false;
+        if (ev.getPointerCount() <= 0) return false;
+        int tool = ev.getToolType(0);
+        if (tool == MotionEvent.TOOL_TYPE_MOUSE) return true;
+        int src = ev.getSource();
+        return (src & InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE;
+    }
+
+    private static float clampMouseShift(float pos, float delta, int bound) {
+        if (bound <= 1) return delta;
+        float maxShift = Math.max(0f, (bound - 1f) - pos);
+        return Math.min(delta, maxShift);
     }
 
     private void configureWebView(WebView wv) {
@@ -108,6 +197,7 @@ public class WallboardActivity extends Activity {
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
                 if (url != null && (url.startsWith("http://") || url.startsWith("https://"))) {
+                    pageLoadedOk = true;
                     cancelRetry();
                 }
             }
@@ -145,6 +235,7 @@ public class WallboardActivity extends Activity {
 
     private void showReconnectingAndRetry() {
         if (webView == null || isFinishing()) return;
+        pageLoadedOk = false;
         String html = "<!doctype html><html><body style=\"margin:0;height:100vh;display:flex;"
                 + "align-items:center;justify-content:center;background:#070b12;color:#8fa2bf;"
                 + "font-family:sans-serif;font-size:28px;font-weight:700;\">"
@@ -189,11 +280,26 @@ public class WallboardActivity extends Activity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (intent != null && UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(intent.getAction())) {
+            UsbDevice dev = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+            if (usbKeyboard != null) {
+                usbKeyboard.onDeviceAttachedIntent(dev);
+            }
+            return;
+        }
         setIntent(intent);
-        currentUrl = extractUrlFromIntent(intent, currentUrl);
+        String nextUrl = extractUrlFromIntent(intent, currentUrl);
+        boolean sameLoadedPage = pageLoadedOk && nextUrl.equals(currentUrl) && webView != null;
+        currentUrl = nextUrl;
         applyImmersiveMode();
+        if (sameLoadedPage) {
+            // Avoid black-flash WebView reloads when OptiPlex sends a redundant wake intent
+            // for the exact URL already open on screen.
+            return;
+        }
         cancelRetry();
         if (webView != null) {
+            pageLoadedOk = false;
             webView.loadUrl(currentUrl);
         }
     }
@@ -217,10 +323,16 @@ public class WallboardActivity extends Activity {
             webView.requestFocus();
             hideSoftKeyboard();
         }
+        if (usbKeyboard != null) {
+            usbKeyboard.setActivityActive(true);
+        }
     }
 
     @Override
     protected void onPause() {
+        if (usbKeyboard != null) {
+            usbKeyboard.setActivityActive(false);
+        }
         if (webView != null) {
             webView.onPause();
         }
@@ -311,21 +423,54 @@ public class WallboardActivity extends Activity {
         }
     }
 
+    private boolean handleWallboardSpecialKey(KeyEvent event) {
+        if (event == null || webView == null) return false;
+        int kc = event.getKeyCode();
+        String mediaAct = mapMediaKeyAction(kc);
+        if (mediaAct != null) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                boolean allowRepeat = "vol_up".equals(mediaAct) || "vol_down".equals(mediaAct);
+                if (event.getRepeatCount() == 0 || allowRepeat) {
+                    hideSoftKeyboard();
+                    webView.evaluateJavascript("window.__armoryMediaKey && window.__armoryMediaKey('" + mediaAct + "');", null);
+                }
+            }
+            return true;
+        }
+        if (kc == KeyEvent.KEYCODE_ESCAPE || kc == KeyEvent.KEYCODE_BACK) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                hideSoftKeyboard();
+                webView.evaluateJavascript("window.__armoryCloseOverlays && window.__armoryCloseOverlays();", null);
+            }
+            return true;
+        }
+        if (kc == KeyEvent.KEYCODE_MENU) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                cancelRetry();
+                webView.clearCache(false);
+                webView.loadUrl(currentUrl);
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private void handleUsbKeyEvent(KeyEvent event) {
+        if (event == null || webView == null) return;
+        if (handleWallboardSpecialKey(event)) return;
+        if (!webView.hasFocus()) {
+            webView.requestFocus();
+        }
+        webView.dispatchKeyEvent(event);
+    }
+
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         if (event != null && webView != null) {
-            int kc = event.getKeyCode();
-            String mediaAct = mapMediaKeyAction(kc);
-            if (mediaAct != null) {
-                if (event.getAction() == KeyEvent.ACTION_DOWN) {
-                    boolean allowRepeat = "vol_up".equals(mediaAct) || "vol_down".equals(mediaAct);
-                    if (event.getRepeatCount() == 0 || allowRepeat) {
-                        hideSoftKeyboard();
-                        webView.evaluateJavascript("window.__armoryMediaKey && window.__armoryMediaKey('" + mediaAct + "');", null);
-                    }
-                }
+            if (handleWallboardSpecialKey(event)) {
                 return true;
             }
+            int kc = event.getKeyCode();
             int remapped = remapNumpadKeyCode(kc);
             if (remapped != KeyEvent.KEYCODE_UNKNOWN) {
                 if (event.getAction() == KeyEvent.ACTION_DOWN || event.getAction() == KeyEvent.ACTION_UP) {
@@ -374,6 +519,10 @@ public class WallboardActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (usbKeyboard != null) {
+            usbKeyboard.stop();
+            usbKeyboard = null;
+        }
         cancelRetry();
         if (webView != null) {
             webView.stopLoading();

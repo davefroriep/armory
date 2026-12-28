@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Logitech Nano Receiver (046d:c534) and any standard USB HID Boot Keyboard -->
+    <usb-device vendor-id="1133" product-id="50484" />
+    <usb-device class="3" subclass="1" protocol="1" />
+</resources>

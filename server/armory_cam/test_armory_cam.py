@@ -3317,6 +3317,18 @@ class ArmoryCamTests(unittest.TestCase):
             ctrl.denon.send_command = orig_send  # type: ignore[method-assign]
             ctrl._http_get = orig_get
 
+        # 7. close_gym suppresses SmartSpin->Denon monitor sync immediately so shutdown
+        # cannot race PWSTANDBY and HDMI-CEC wake Denon + Fire TV Cube back up
+        sim["denon_power"] = "ON"
+        sim["roku_power"] = "Ready"
+        posts_before = list(sim["posts"])
+        ctrl.execute("close_gym", "run")
+        r7 = ctrl.poll_spin_power_sync(force_recheck_sec=0.0)
+        self.assertTrue(r7["ok"])
+        self.assertTrue(r7.get("skipped"))
+        self.assertEqual(r7.get("reason"), "close_gym_cooldown")
+        self.assertEqual(sim["posts"], posts_before)
+
     def test_display_idle_autosleep_main_tv_and_smartspin(self) -> None:
         # 1. Config defaults, clamping, and zero-disable
         self.assertEqual(dc.GymDisplaysConfig().idle_sleep_sec, 3600)

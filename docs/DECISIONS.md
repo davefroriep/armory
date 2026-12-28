@@ -318,6 +318,9 @@
 - ✅ **D172** (2026-12-28) **Prevent Denon VSMONI* blind fallback HDMI blackouts on Spin TV** — Never blindly fire VSMONIAUTO/VSMONI1 over Telnet when Denon d_video.asp HTTP read transiently fails during startup or steady-state SmartSpin polling (only allow blind fallback on an actual observed Spin TV OFF<->ON transition); raise steady-state recheck interval from 60s to 300s and return read_failed_skipped cleanly.
   - Evidence: hub.log proved 11 consecutive 'SmartSpin TV power ON -> synced Denon Monitor Out to AUTO' events every 60-150s whenever BridgeCo HTTP d_video.asp collided with status polls, triggering Denon AVR-3313CI HDMI re-handshakes (Spin TV blackouts + audio clips). Regression test added in test_spin_remote_power_watcher_syncs_denon_monitor_out (3/3 pass).
   - Files: server/armory_cam/display_control.py, server/armory_cam/armory_cam_server.py, server/armory_cam/test_armory_cam.py
+- ✅ **D174** (2026-12-28) **Close Gym 30s SmartSpin watcher cooldown & YouTube force-stop** — At start of close_gym, set a 30s poll_spin_power_sync cooldown and mark _spin_last_power_on=False (and always update _spin_last_power_on in _control_spin regardless of sync_denon), plus force-stop com.amazon.firetv.youtube before KEYCODE_SLEEP in _control_cube('off').
+  - Evidence: hub.log + Cube logcat proved close_gym slept Cube at 14:49:00.749, then 1.5s later poll_spin_power_sync saw SmartSpin turn OFF (because sync_denon=False skipped updating _spin_last_power_on), fired s_video.asp/VSMONI1 at 14:49:02.236 waking Denon, which HDMI-CEC woke Cube (reason=android.server.hdmi:WAKE at 14:49:04.251) and resumed YouTube music. Regression test passes.
+  - Files: server/armory_cam/display_control.py, server/armory_cam/test_armory_cam.py
 
 ## hardware
 
@@ -570,12 +573,16 @@
 
 ## wallboard
 
-- ✅ **D170** (2026-12-28) **Toshiba Fire TV numpad channel hijack & Accessibility lockout** — Remap non-hijacked numpad keys (Enter, Dot, Add, Multiply, Divide) in WallboardActivity.dispatchKeyEvent; do not attempt app-layer or AccessibilityService interception of NUMPAD_0..9/NUMPAD_SUBTRACT on Toshiba Fire OS 6 (.204).
+- ♻️ **D170** (2026-12-28) **Toshiba Fire TV numpad channel hijack & Accessibility lockout** — Remap non-hijacked numpad keys (Enter, Dot, Add, Multiply, Divide) in WallboardActivity.dispatchKeyEvent; do not attempt app-layer or AccessibilityService interception of NUMPAD_0..9/NUMPAD_SUBTRACT on Toshiba Fire OS 6 (.204).
   - Evidence: Live dumpsys window policy + logcat on .204 (AFTBAMR311) proved PhoneWindowManager.mKeyMapping routes KEYCODE_NUMPAD_0..9 and KEYCODE_NUMPAD_SUBTRACT directly to com.amazon.tv.quicksettings/.GlobalKeyHandler before Activity dispatch, and Fire OS 6 SettingsProvider silently drops ADB enabled_accessibility_services writes.
   - Files: wallboard-tv/src/com/froriep/armorywallboard/WallboardActivity.java, docs/context/strength_ui.md
 - ✅ **D171** (2026-12-28) **Music Play Now fresh radio & mainstream K-pop hygiene** — Playing a new track (mode=now) always seeds a fresh 50-track YouTube Music Watch Radio auto-playlist (replacing prior unrelated genre queues), while +Next keeps the active queue and Up Next Play jumps in place. Non-Latin script filter only penalizes/skips low-view unofficial fan rips (<1M views, non-Top-Result, non-official Song) plus explicit subtitle/rip markers and stylized Unicode spam, preserving mainstream K-pop/international hits.
   - Evidence: Live ytmusicapi search verified #1-#3 official hits for Bruno Mars APT (2.8B/4.5B), KPop Demon Hunters Golden/How It's Done/Soda Pop (3.3B/1B/1.5B), BLACKPINK 뚜두뚜두 (3.7B/427M/57M), PSY 강남스타일 (6.1B/9B/86M), Kanye West Stronger (567M/776M) with zero fan rips; 24/24 test_yt_music.py pass.
   - Files: server/armory_cam/yt_music.py, server/armory_cam/cube_youtube.py, server/armory_cam/test_yt_music.py
+- ✅ **D173** (2026-12-28) **Toshiba Fire TV numpad via USB HID Interface 0 + centered circle cursor + no-blackout wake** — Claim USB HID Interface 0 (keyboard only) in WallboardActivity via UsbHidKeyboardReader keeping native Report Protocol (SET_PROTOCOL=1; never send Boot Protocol 0 to Logitech 046d:c534 or mouse Interface 1 scrambles) so Numpad 0..9 and - bypass Toshiba PhoneWindowManager cleanly; offset Fire TV mouse MotionEvents by +11.25 dp (+22.5 px @ 2x) to center Amazon's 68x68 circle cursor (ring center 32.5 vs XML hotSpot 10); ignore redundant onNewIntent wakes for identical loaded URLs.
+  - Evidence: Live-verified by Dave on Toshiba 32-inch Fire TV (.204, AFTBAMR311): right-hand numpad works, mouse smooth & centered, zero wake blackout flashes.
+  - Files: wallboard-tv/src/com/froriep/armorywallboard/UsbHidKeyboardReader.java, wallboard-tv/src/com/froriep/armorywallboard/WallboardActivity.java, wallboard-tv/AndroidManifest.xml, wallboard-tv/res/xml/usb_device_filter.xml, docs/context/strength_ui.md
+  - Supersedes: D170
 
 ## wallboard_music
 
