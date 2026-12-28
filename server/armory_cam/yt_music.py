@@ -656,7 +656,7 @@ class YtMusicManager:
     def _default_settings() -> dict[str, Any]:
         return {
             "openGymMix": "surprise",
-            "autoHideSec": 90,
+            "autoHideSec": 10,
             "showTargetToggle": True,
             "showWallboardNowPlaying": True,
             "quickMixes": [dict(m) for m in QUICK_MIX_PRESETS],

@@ -648,8 +648,6 @@ export const WALLBOARD_HTML = `<!doctype html>
     </div>
     <div class="mu-hdr-r">
       <button class="mu-btn sm" id="muGearBtn" type="button" title="Music Settings">⚙</button>
-      <button class="mu-btn sm" id="muTimer" type="button" title="Click to pin open">1:30</button>
-      <button class="mu-btn sm" id="muClose" type="button">Hide ✕</button>
     </div>
   </div>
   <div class="mu-err" id="muErr" hidden></div>
@@ -762,10 +760,10 @@ export const WALLBOARD_HTML = `<!doctype html>
         <div class="mu-set-row">
           <label for="muSetAutoHide">Sidebar Auto-Hide</label>
           <select class="mu-sel" id="muSetAutoHide">
+            <option value="10">10 seconds</option>
             <option value="30">30 seconds</option>
             <option value="90">90 seconds</option>
-            <option value="180">3 minutes</option>
-            <option value="0">Stay Open (Pinned)</option>
+            <option value="0">Stay Open</option>
           </select>
         </div>
         <div class="mu-set-row">
@@ -2011,7 +2009,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
 
 /* ---- Armory Music edge-triggered slide-over ---- */
 (() => {
-  const AUTO_HIDE_SEC = 90;
+  const AUTO_HIDE_SEC = 10;
   const EDGE_DWELL_MS = 220;
   const POLL_MS = 4000;
   const isLocalPreview = location.protocol === 'about:' || location.protocol === 'blob:';
@@ -2458,28 +2456,30 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
 
   const renderQueue = (queue) => {
     const qArr = Array.isArray(queue) ? queue : [];
+    const selIdx = qArr.findIndex((it) => it && it.selected);
+    const activeQ = selIdx > 0 ? qArr.slice(selIdx) : qArr;
     if (muTabQueueBtn) {
-      const qlen = qArr.length;
+      const qlen = activeQ.length;
       const lbl = qlen > 0 ? ('Queue (' + qlen + ')') : 'Queue';
       if (muTabQueueBtn.textContent !== lbl) muTabQueueBtn.textContent = lbl;
     }
     if (!muQueueList) return;
-    const sig = qArr.map((it) => [it.index, it.videoId, it.selected ? 1 : 0, it.title || ''].join(':')).join('|');
+    const sig = activeQ.map((it) => [it.index, it.videoId, it.selected ? 1 : 0, it.title || ''].join(':')).join('|');
     if (sig === muLastQueueSig) return;
     muLastQueueSig = sig;
-    if (!qArr.length) {
+    if (!activeQ.length) {
       muQueueList.innerHTML = '<div class="mu-empty">Queue is empty</div>';
       return;
     }
-    muQueueList.innerHTML = qArr.map((it) => {
+    muQueueList.innerHTML = activeQ.map((it, visIdx) => {
       const thumbHtml = it.thumb ? ('<img src="' + esc(it.thumb) + '" alt="" loading="lazy" decoding="async" width="40" height="40">') : '♪';
       return '<div class="mu-item' + (it.selected ? ' sel' : '') + '">'
         + '<div class="mu-ithumb">' + thumbHtml + '</div>'
         + '<div class="mu-itxt" data-q-jump="' + it.index + '"><b>' + (it.selected ? '▶ ' : '') + esc(it.title) + '</b><span>' + esc([it.artist, it.duration].filter(Boolean).join(' · ')) + '</span></div>'
         + '<div class="mu-iact">'
-        + (it.index > 0 ? '<button class="mu-btn sm" type="button" data-q-up="' + it.index + '" title="Move up">▲</button>' : '')
-        + (it.index < queue.length - 1 ? '<button class="mu-btn sm" type="button" data-q-dn="' + it.index + '" title="Move down">▼</button>' : '')
-        + '<button class="mu-btn sm dng" type="button" data-q-rm="' + it.index + '" title="Remove">✕</button>'
+        + (visIdx > 1 ? '<button class="mu-btn sm" type="button" data-q-up="' + it.index + '" title="Move up">▲</button>' : '')
+        + (!it.selected && it.index < qArr.length - 1 ? '<button class="mu-btn sm" type="button" data-q-dn="' + it.index + '" title="Move down">▼</button>' : '')
+        + (!it.selected ? '<button class="mu-btn sm dng" type="button" data-q-rm="' + it.index + '" title="Remove">✕</button>' : '')
         + '</div></div>';
     }).join('');
     muQueueList.querySelectorAll('[data-q-jump]').forEach((el) => {
@@ -2712,8 +2712,8 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       muSetOpenGym.value = cfg.openGymMix || 'surprise';
     }
     if (muSetAutoHide) {
-      const ah = (cfg.autoHideSec != null) ? Number(cfg.autoHideSec) : 90;
-      muSetAutoHide.value = String([0, 30, 90, 180].includes(ah) ? ah : 90);
+      const ah = (cfg.autoHideSec != null) ? Number(cfg.autoHideSec) : AUTO_HIDE_SEC;
+      muSetAutoHide.value = String([0, 10, 30, 90].includes(ah) ? ah : AUTO_HIDE_SEC);
     }
     if (muSetShowTarget) muSetShowTarget.checked = cfg.showTargetToggle !== false;
     if (muSetShowNp) muSetShowNp.checked = cfg.showWallboardNowPlaying !== false;
@@ -3059,13 +3059,15 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   });
 
   // Close controls & activity reset
-  muClose.addEventListener('click', closeMusic);
+  if (muClose) muClose.addEventListener('click', closeMusic);
   muBackdrop.addEventListener('click', closeMusic);
-  muTimerEl.addEventListener('click', () => {
-    muPinned = !muPinned;
-    if (!muPinned) muRemain = AUTO_HIDE_SEC;
-    updateTimerUi();
-  });
+  if (muTimerEl) {
+    muTimerEl.addEventListener('click', () => {
+      muPinned = !muPinned;
+      if (!muPinned) muRemain = muAutoHideSec > 0 ? muAutoHideSec : AUTO_HIDE_SEC;
+      updateTimerUi();
+    });
+  }
   ['mousemove', 'pointerdown', 'wheel', 'keydown', 'input'].forEach((evt) => {
     muPanel.addEventListener(evt, resetAutoHide, { passive: true });
   });
@@ -3282,7 +3284,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   const isSubmitKey = (ev) => {
     const k = ev && ev.key;
     const kc = ev && (ev.keyCode || ev.which || 0);
-    return k === 'Enter' || k === 'NumpadEnter' || k === 'Go' || k === 'Search' || k === 'Next' || kc === 13 || kc === 66 || kc === 160;
+    return k === 'Enter' || k === 'NumpadEnter' || k === 'Go' || k === 'Search' || k === 'Next' || kc === 13;
   };
   const markTyping = () => { muTypingUntil = Date.now() + 1500; };
   muSearchBtn.addEventListener('click', doSearch);

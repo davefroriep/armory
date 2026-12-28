@@ -310,8 +310,8 @@ class TestYtMusicManager(unittest.TestCase):
         html = ac.extract_wallboard_html_from_ts(Path("src/wallboard/page.ts"))
         self.assertIsNotNone(html)
         for marker in (
-            "muEdge", "muTab", "muPanel", "muTargetSeg", "muSkipAd", "muTimer",
-            "muSearchIn", "muAiIn", "muPlList", "muQueueList",
+            "muEdge", "muTab", "muPanel", "muTargetSeg", "muSkipAd", "muGearBtn",
+            "muDenonVol", "wbNpPill", "muSearchIn", "muAiIn", "muPlList", "muQueueList",
             "muQuickGrid", "muRecentList", "muTabQueueBtn", "__armoryCloseOverlays",
         ):
             self.assertIn(marker, html)
@@ -1009,7 +1009,7 @@ class TestTrackAMusicEngineAndVoice(unittest.TestCase):
         # Defaults
         s0 = self.mgr.get_settings()
         self.assertEqual(s0["openGymMix"], "surprise")
-        self.assertEqual(s0["autoHideSec"], 90)
+        self.assertEqual(s0["autoHideSec"], 10)
         self.assertTrue(s0["showTargetToggle"])
         self.assertTrue(s0["showWallboardNowPlaying"])
         self.assertEqual(len(s0["quickMixes"]), 6)
@@ -1298,7 +1298,7 @@ class TestTrackAMusicEngineAndVoice(unittest.TestCase):
         # GET/POST /api/music/settings
         r_sg = client.get("/api/music/settings")
         self.assertEqual(r_sg.status_code, 200)
-        self.assertEqual(r_sg.get_json()["settings"]["autoHideSec"], 90)
+        self.assertEqual(r_sg.get_json()["settings"]["autoHideSec"], 10)
 
         r_sp = client.post("/api/music/settings", json={"autoHideSec": 45, "openGymMix": "rock_metal"})
         self.assertEqual(r_sp.status_code, 200)
