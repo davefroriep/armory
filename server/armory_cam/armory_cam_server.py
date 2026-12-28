@@ -21345,6 +21345,13 @@ def create_app(service: ArmoryCamService) -> Flask:
             return _music_json({"ok": False, "error": "Invalid payload"}, 400)
         return _music_json(service.yt_music.update_settings(body))
 
+    @app.get("/music")
+    @app.get("/music/")
+    def music_console_page() -> Response:
+        resp = Response(service.wallboard.get_html(), mimetype="text/html; charset=utf-8")
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
     @app.get("/music/taste")
     def music_taste_page() -> Response:
         resp = Response(_load_web_html("music_taste.html"), mimetype="text/html; charset=utf-8")

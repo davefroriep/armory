@@ -1253,6 +1253,12 @@ class TestTrackAMusicEngineAndVoice(unittest.TestCase):
         app = ac.create_app(svc)
         client = app.test_client()
 
+        # GET /music serves standalone Armory Music console
+        r_con = client.get("/music")
+        self.assertEqual(r_con.status_code, 200)
+        self.assertEqual(r_con.headers.get("Cache-Control"), "no-store")
+        self.assertIn("mu-solo", r_con.get_data(as_text=True))
+
         # GET /music/taste serves standalone mobile-first HTML with Cache-Control: no-store
         r_page = client.get("/music/taste")
         self.assertEqual(r_page.status_code, 200)

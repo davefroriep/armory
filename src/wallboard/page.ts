@@ -592,6 +592,9 @@ export const WALLBOARD_HTML = `<!doctype html>
   .mu-msg { font-size:12px; font-weight:600; color:#86efac; }
   .mu-empty { font-size:13px; color:var(--mut); padding:10px 4px; text-align:center; }
   .mu-picker { display:flex; flex-wrap:wrap; gap:6px; padding:8px 10px; background:#080e1a; border:1px solid var(--line); border-radius:10px; align-items:center; }
+  body.mu-solo { background:#070b12; }
+  body.mu-solo #app, body.mu-solo #recHalo, body.mu-solo #clipLayer, body.mu-solo #wbReplay, body.mu-solo #ptt, body.mu-solo #wbNpPill, body.mu-solo #muEdge, body.mu-solo #muTab, body.mu-solo #muBackdrop { display:none !important; }
+  body.mu-solo .mu-panel { position:fixed; inset:0; width:100vw; max-width:980px; margin:0 auto; border-left:1px solid var(--line); border-right:1px solid var(--line); }
   @media (max-width:640px) {
     .mu-panel { width:100vw; max-width:100vw; border-left:none; }
     .mu-vol { margin-left:0; width:100%; }
@@ -2013,6 +2016,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   const EDGE_DWELL_MS = 220;
   const POLL_MS = 4000;
   const isLocalPreview = location.protocol === 'about:' || location.protocol === 'blob:';
+  const isMusicSolo = (location.pathname === '/music' || location.pathname === '/music/' || /[?&]music=1\b/i.test(location.search || ''));
   const apiUrl = (p) => '/api/music' + p;
 
   const muEdge = document.getElementById('muEdge');
@@ -3000,9 +3004,9 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     clearDwell();
     muOpen = true;
     muQueuedCount = 0;
-    muPinned = muAutoHideSec <= 0;
+    muPinned = isMusicSolo || muAutoHideSec <= 0;
     muRemain = muAutoHideSec > 0 ? muAutoHideSec : AUTO_HIDE_SEC;
-    muBackdrop.hidden = false;
+    muBackdrop.hidden = isMusicSolo;
     muPanel.hidden = false;
     muTab.hidden = true;
     if (wbNpPill) wbNpPill.hidden = true;
@@ -3013,12 +3017,12 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       setTimeout(() => { try { muSearchIn.focus(); } catch {} }, 40);
     }
     muPollTimer = setInterval(() => {
-      if (wbReplay && !wbReplay.hidden) { closeMusic(); return; }
+      if (!isMusicSolo && wbReplay && !wbReplay.hidden) { closeMusic(); return; }
       fetchState(true);
       if (muState && muState.target === 'cube') fetchDenonVol(false);
     }, POLL_MS);
     muTickTimer = setInterval(() => {
-      if (!muOpen) return;
+      if (!muOpen || isMusicSolo) return;
       if (wbReplay && !wbReplay.hidden) { closeMusic(); return; }
       if (!muPinned) {
         muRemain = Math.max(0, muRemain - 1);
@@ -3029,6 +3033,11 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   };
 
   const closeMusic = () => {
+    if (isMusicSolo) {
+      if (muActiveTab === 'settings') switchTab('search');
+      else if (muSearchItems.length || (muSearchIn && muSearchIn.value)) clearSearch();
+      return;
+    }
     clearDwell();
     muSuppressHoverUntil = Date.now() + 900;
     if (!muOpen) return;
@@ -3337,8 +3346,13 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   });
   muClearQ.addEventListener('click', () => sendCtrl('clear'));
 
-  // Lightweight background check for the subtle main-Wallboard Now-Playing pill (when sidebar is closed)
-  if (!isLocalPreview && wbNpPill) {
+  // Standalone desktop/taskbar app mode (?music=1 or /music)
+  if (isMusicSolo) {
+    document.body.classList.add('mu-solo');
+    document.title = 'Armory Music';
+    openMusic('search');
+  } else if (!isLocalPreview && wbNpPill) {
+    // Lightweight background check for the subtle main-Wallboard Now-Playing pill (when sidebar is closed)
     const bgNpPoll = async () => {
       if (muOpen || !muShowNpSetting || document.hidden) return;
       if (wbReplay && !wbReplay.hidden) { wbNpPill.hidden = true; return; }
