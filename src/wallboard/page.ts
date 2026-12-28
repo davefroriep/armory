@@ -507,28 +507,45 @@ export const WALLBOARD_HTML = `<!doctype html>
   .mu-panel { position:fixed; inset:0; width:100vw; height:100dvh; z-index:61; background:#0b1220; display:flex; flex-direction:column; color:var(--txt); contain:layout style paint; }
   .mu-panel[hidden], .mu-backdrop[hidden] { display:none !important; }
   body.mu-fs-open #app, body.mu-fs-open #clipLayer, body.mu-fs-open #wbNpPill, body.mu-fs-open #wbFinPill { display:none !important; }
-  .mu-wkt-pill { font-size:12px; font-weight:800; padding:4px 10px; border-radius:999px; border:1px solid rgba(56,189,248,.45); background:rgba(56,189,248,.14); color:#bae6fd; cursor:pointer; white-space:nowrap; max-width:300px; overflow:hidden; text-overflow:ellipsis; }
-  .mu-wkt-pill:hover { border-color:#fff; color:#fff; }
-  .mu-wkt-pill[hidden] { display:none !important; }
-  .mu-hdr { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:12px 16px; border-bottom:1px solid var(--line); background:var(--card); flex-shrink:0; flex-wrap:wrap; contain:layout paint; }
-  .mu-hdr-l { display:flex; align-items:center; gap:8px; min-width:0; flex-wrap:wrap; }
-  .mu-hdr-l b { font-size:16px; letter-spacing:.1em; white-space:nowrap; }
-  .mu-hdr-r { display:flex; align-items:center; gap:8px; flex-shrink:0; }
-  .mu-st { font-size:12px; font-weight:800; letter-spacing:.06em; padding:4px 10px; border-radius:999px; text-transform:uppercase; border:1px solid var(--line); color:var(--mut); background:var(--card2); white-space:nowrap; }
+  .mu-hdr { display:flex; align-items:center; gap:10px; padding:10px 16px; border-bottom:1px solid var(--line); background:var(--card); flex-shrink:0; flex-wrap:nowrap; position:relative; z-index:40; }
+  .mu-hdr-l { display:flex; align-items:center; gap:8px; flex-shrink:0; }
+  .mu-hdr-l b { font-size:15px; letter-spacing:.09em; white-space:nowrap; }
+  .mu-nav { display:flex; align-items:center; gap:5px; flex-shrink:0; overflow-x:auto; scrollbar-width:none; }
+  .mu-nav::-webkit-scrollbar { display:none; }
+  .mu-nav-btn { background:transparent; border:1px solid transparent; color:var(--mut); border-radius:999px; padding:5px 11px; font-size:12.5px; font-weight:700; cursor:pointer; white-space:nowrap; flex-shrink:0; }
+  .mu-nav-btn:hover { color:#fff; background:rgba(56,189,248,.1); border-color:rgba(56,189,248,.28); }
+  .mu-nav-btn.act { background:rgba(56,189,248,.2); border-color:rgba(56,189,248,.6); color:#e0f2fe; }
+  .mu-hdr-search { position:relative; flex:1; min-width:170px; max-width:410px; display:flex; align-items:center; gap:6px; margin-left:auto; }
+  .mu-hdr-in-wrap { position:relative; flex:1; min-width:0; display:flex; align-items:center; }
+  .mu-hdr-in { width:100%; background:#080e1a; color:#fff; border:1px solid var(--line); border-radius:9px; padding:6px 28px 6px 11px; font-size:13px; outline:none; min-width:0; }
+  .mu-hdr-in:focus { border-color:var(--blue); background:#060c17; }
+  .mu-hdr-clr { position:absolute; right:5px; top:50%; transform:translateY(-50%); background:transparent; border:0; color:var(--mut); font-size:13px; font-weight:800; cursor:pointer; padding:2px 5px; border-radius:6px; line-height:1; }
+  .mu-hdr-clr:hover { color:#fff; background:rgba(148,163,184,.18); }
+  .mu-hdr-clr[hidden] { display:none !important; }
+  .mu-hdr-sug { position:absolute; top:calc(100% + 6px); left:0; right:0; z-index:95; box-shadow:0 14px 36px rgba(0,0,0,.65); margin-top:0 !important; }
+  .mu-hdr-r { display:flex; align-items:center; gap:6px; flex-shrink:0; }
+  .mu-btn.mix { border-color:rgba(245,158,11,.55); background:rgba(245,158,11,.14); color:#fde68a; }
+  .mu-btn.mix:hover { border-color:#fbbf24; background:rgba(245,158,11,.24); color:#fff; }
+  .mu-st { font-size:11px; font-weight:800; letter-spacing:.06em; padding:3px 9px; border-radius:999px; text-transform:uppercase; border:1px solid var(--line); color:var(--mut); background:var(--card2); white-space:nowrap; }
   .mu-st.on { color:#86efac; border-color:rgba(34,197,94,.45); background:rgba(34,197,94,.12); }
   .mu-st.idle { color:#fde68a; border-color:rgba(245,158,11,.5); background:rgba(245,158,11,.14); }
   .mu-st.off { color:#fca5a5; border-color:rgba(239,68,68,.5); background:rgba(127,29,29,.28); }
-  .mu-seg { display:inline-flex; border:1px solid var(--line); border-radius:8px; overflow:hidden; background:var(--card2); }
-  .mu-seg button { background:transparent; border:0; color:var(--mut); padding:4px 9px; font-size:12px; font-weight:700; cursor:pointer; white-space:nowrap; }
-  .mu-seg button.act { background:rgba(56,189,248,.22); color:#e0f2fe; }
-  .mu-qgrid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:7px; }
-  .mu-qcard { background:var(--card2); border:1px solid var(--line); border-radius:10px; padding:8px 9px; text-align:left; cursor:pointer; display:flex; align-items:center; gap:8px; color:var(--txt); min-width:0; }
-  .mu-qcard:hover { border-color:var(--blue); background:#192840; }
-  .mu-qcard:disabled { opacity:.55; cursor:default; }
-  .mu-qico { font-size:20px; line-height:1; flex-shrink:0; }
-  .mu-qtxt { min-width:0; display:flex; flex-direction:column; gap:2px; }
-  .mu-qtxt b { font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  .mu-qtxt span { font-size:11px; color:var(--mut); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .mu-sec-hdr { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+  .mu-sec-lnk { background:transparent; border:0; color:#7dd3fc; font-size:12px; font-weight:700; cursor:pointer; padding:2px 4px; border-radius:6px; }
+  .mu-sec-lnk:hover { color:#fff; text-decoration:underline; }
+  .mu-chips { display:flex; flex-wrap:wrap; gap:6px; }
+  .mu-chip { background:var(--card2); border:1px solid var(--line); border-left:3px solid var(--chip-c, var(--blue)); border-radius:999px; padding:5px 12px; color:#e2e8f0; font-size:12.5px; font-weight:700; cursor:pointer; white-space:nowrap; display:inline-flex; align-items:center; gap:5px; }
+  .mu-chip:hover { border-color:var(--blue); background:#192840; color:#fff; }
+  .mu-chip.act { background:rgba(56,189,248,.22); border-color:var(--blue); color:#fff; }
+  .mu-cgrid { display:grid; grid-template-columns:repeat(auto-fill,minmax(144px,1fr)); gap:9px; }
+  .mu-ccard { position:relative; background:var(--card2); border:1px solid var(--line); border-radius:11px; padding:7px; text-align:left; cursor:pointer; display:flex; flex-direction:column; gap:6px; color:var(--txt); min-width:0; }
+  .mu-ccard:hover { border-color:var(--blue); background:#192840; }
+  .mu-ccard-img { position:relative; width:100%; aspect-ratio:1/1; border-radius:8px; background:#080e1a; overflow:hidden; display:flex; align-items:center; justify-content:center; color:var(--mut); font-size:24px; }
+  .mu-ccard-img img { width:100%; height:100%; object-fit:cover; display:block; }
+  .mu-ccard-play { position:absolute; right:6px; bottom:6px; width:30px; height:30px; border-radius:999px; border:1px solid rgba(56,189,248,.75); background:rgba(11,18,32,.9); color:#e0f2fe; font-size:12px; font-weight:900; display:flex; align-items:center; justify-content:center; cursor:pointer; box-shadow:0 4px 12px rgba(0,0,0,.55); }
+  .mu-ccard-play:hover { background:#38bdf8; color:#04101d; border-color:#fff; transform:scale(1.06); }
+  .mu-ccard b { font-size:12.5px; font-weight:700; line-height:1.2; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .mu-ccard span { font-size:11px; color:var(--mut); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .mu-btn { background:var(--card2); color:var(--txt); border:1px solid var(--line); border-radius:10px; padding:7px 12px; font-size:13px; font-weight:700; cursor:pointer; white-space:nowrap; display:inline-flex; align-items:center; justify-content:center; gap:5px; }
   .mu-btn:hover { border-color:var(--blue); background:#192840; }
   .mu-btn:disabled { opacity:.45; cursor:default; }
@@ -539,16 +556,16 @@ export const WALLBOARD_HTML = `<!doctype html>
   .mu-btn.pin { border-color:rgba(245,158,11,.6); background:rgba(245,158,11,.16); color:#fde68a; }
   .mu-btn.sm { padding:5px 9px; font-size:12px; border-radius:8px; }
   .mu-err { padding:8px 16px; background:rgba(239,68,68,.16); border-bottom:1px solid rgba(239,68,68,.4); color:#fecaca; font-size:13px; font-weight:600; flex-shrink:0; }
-  .mu-now { display:flex; align-items:center; gap:14px; padding:14px 16px; border-bottom:1px solid var(--line); background:linear-gradient(180deg, rgba(20,31,49,.85), rgba(11,18,32,.95)); flex-shrink:0; flex-wrap:wrap; }
-  .mu-art { width:68px; height:68px; border-radius:12px; background:var(--card2); border:1px solid var(--line); object-fit:cover; flex-shrink:0; display:flex; align-items:center; justify-content:center; color:var(--mut); font-size:26px; overflow:hidden; }
+  .mu-now { display:flex; align-items:center; gap:14px; padding:10px 16px; border-bottom:1px solid var(--line); background:linear-gradient(180deg, rgba(20,31,49,.85), rgba(11,18,32,.95)); flex-shrink:0; flex-wrap:wrap; }
+  .mu-art { width:58px; height:58px; border-radius:11px; background:var(--card2); border:1px solid var(--line); object-fit:cover; flex-shrink:0; display:flex; align-items:center; justify-content:center; color:var(--mut); font-size:24px; overflow:hidden; }
   .mu-art img { width:100%; height:100%; object-fit:cover; display:block; }
-  .mu-meta { flex:1; min-width:160px; display:flex; flex-direction:column; gap:5px; }
-  .mu-title { font-size:17px; font-weight:800; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  .mu-artist { font-size:13px; color:var(--mut); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  .mu-seek-row { display:flex; align-items:center; gap:8px; font-size:12px; color:var(--mut); font-variant-numeric:tabular-nums; }
-  .mu-seek { flex:1; height:8px; border-radius:999px; background:#1c2940; cursor:pointer; position:relative; overflow:hidden; }
+  .mu-meta { flex:1; min-width:200px; display:flex; flex-direction:column; gap:4px; }
+  .mu-title { font-size:16px; font-weight:800; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .mu-artist { font-size:12.5px; color:var(--mut); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .mu-seek-row { display:flex; align-items:center; gap:8px; font-size:11.5px; color:var(--mut); font-variant-numeric:tabular-nums; }
+  .mu-seek { flex:1; height:7px; border-radius:999px; background:#1c2940; cursor:pointer; position:relative; overflow:hidden; }
   .mu-seek-fill { position:absolute; left:0; top:0; bottom:0; width:0%; background:var(--blue); border-radius:999px; pointer-events:none; }
-  .mu-ctrl { display:flex; align-items:center; gap:6px; flex-wrap:wrap; width:100%; }
+  .mu-ctrl { display:flex; align-items:center; gap:5px; flex-wrap:wrap; width:100%; }
   .mu-vol { display:flex; align-items:center; gap:6px; margin-left:auto; font-size:12px; color:var(--mut); font-variant-numeric:tabular-nums; }
   .mu-vol input[type="range"] { width:100px; accent-color:var(--blue); cursor:pointer; }
   .mu-dvol { display:inline-flex; align-items:center; gap:4px; margin-left:auto; background:var(--card2); border:1px solid var(--line); border-radius:9px; padding:3px 5px; font-variant-numeric:tabular-nums; }
@@ -750,8 +767,13 @@ export const WALLBOARD_HTML = `<!doctype html>
   .calc-key.clr { background:rgba(239,68,68,.15); border-color:rgba(239,68,68,.42); color:#fecaca; }
 
   body.mu-solo { background:#070b12; }
-  body.mu-solo #app, body.mu-solo #recHalo, body.mu-solo #clipLayer, body.mu-solo #wbReplay, body.mu-solo #ptt, body.mu-solo #wbNpPill, body.mu-solo #wbFinPill, body.mu-solo #wbFinBg, body.mu-solo #muEdge, body.mu-solo #muTab, body.mu-solo #muBackdrop, body.mu-solo #muPinBtn, body.mu-solo #muWktPill, body.mu-solo #wbExMenu, body.mu-solo #wbExModalBg { display:none !important; }
+  body.mu-solo #app, body.mu-solo #recHalo, body.mu-solo #clipLayer, body.mu-solo #wbReplay, body.mu-solo #ptt, body.mu-solo #wbNpPill, body.mu-solo #wbFinPill, body.mu-solo #wbFinBg, body.mu-solo #muEdge, body.mu-solo #muTab, body.mu-solo #muBackdrop, body.mu-solo #muPinBtn, body.mu-solo #wbExMenu, body.mu-solo #wbExModalBg { display:none !important; }
   body.mu-solo .mu-panel { position:fixed; inset:0; width:100vw; max-width:1360px; margin:0 auto; border-left:1px solid var(--line); border-right:1px solid var(--line); }
+  @media (min-width:1080px) {
+    .mu-now { flex-wrap:nowrap; }
+    .mu-ctrl { width:auto; flex-shrink:0; flex-wrap:nowrap; }
+    .mu-dvol { margin-left:4px; }
+  }
   @media (min-width:960px) {
     .mu-tabs { display:none !important; }
     #muTabQueueBtn { display:none !important; }
@@ -760,6 +782,12 @@ export const WALLBOARD_HTML = `<!doctype html>
     #muTabQueue { display:flex !important; flex-direction:column; overflow-y:auto; min-height:0; }
     #muTabQueue[hidden] { display:flex !important; }
     #muTabQueue > .mu-box { flex:1; }
+  }
+  @media (max-width:1020px) {
+    .mu-hdr { flex-wrap:wrap; row-gap:8px; }
+    .mu-hdr-r { margin-left:auto; }
+    .mu-nav { order:3; width:100%; }
+    .mu-hdr-search { order:4; width:100%; max-width:none; margin-left:0; }
   }
   @media (max-width:640px) {
     .mu-panel { width:100vw; max-width:100vw; border-left:none; }
@@ -772,10 +800,10 @@ export const WALLBOARD_HTML = `<!doctype html>
     .wb-fin { right:10px; bottom:8px; }
     .fin-rpe-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
     .fin-unf-opts { grid-template-columns:1fr; }
-    .mu-hdr { padding:10px 12px; }
-    .mu-now { padding:10px 12px; }
-    .mu-body { padding:10px 12px; }
-    .mu-qgrid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+    .mu-hdr { padding:9px 11px; }
+    .mu-now { padding:9px 11px; }
+    .mu-body { padding:10px 11px; }
+    .mu-cgrid { grid-template-columns:repeat(2,minmax(0,1fr)); }
     .mu-tab { width:24px; height:52px; font-size:16px; }
   }
 </style>
@@ -938,13 +966,27 @@ export const WALLBOARD_HTML = `<!doctype html>
 <aside class="mu-panel" id="muPanel" hidden aria-label="Armory Music">
   <div class="mu-hdr">
     <div class="mu-hdr-l">
-      <b>♫ ARMORY MUSIC</b>
-      <span class="mu-seg" id="muTargetSeg" hidden><button type="button" data-mu-tgt="cube" class="act">Cube</button><button type="button" data-mu-tgt="pc">PC</button></span>
+      <b>♫ ARMORY</b>
       <span class="mu-st off" id="muStatus">Offline</span>
-      <button class="mu-wkt-pill" id="muWktPill" type="button" hidden title="Return to Workout Wallboard"></button>
       <button class="mu-btn sm pri" id="muLaunchBtn" type="button" hidden>Launch YouTube</button>
     </div>
+    <nav class="mu-nav" id="muNavBar" aria-label="Browse Music">
+      <button class="mu-nav-btn act" type="button" data-mu-nav="discover">Discover</button>
+      <button class="mu-nav-btn" type="button" data-mu-nav="moods">Moods &amp; Genres</button>
+      <button class="mu-nav-btn" type="button" data-mu-nav="charts">US Charts</button>
+      <button class="mu-nav-btn" type="button" data-mu-nav="foryou">For You</button>
+      <button class="mu-nav-btn" type="button" data-mu-nav="recent">Recent</button>
+    </nav>
+    <div class="mu-hdr-search">
+      <div class="mu-hdr-in-wrap">
+        <input class="mu-hdr-in" id="muSearchIn" type="text" inputmode="none" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" placeholder="Search songs, artists, albums, mixes...">
+        <button class="mu-hdr-clr" id="muSearchClear" type="button" hidden title="Clear search">✕</button>
+        <div class="mu-sug-box mu-hdr-sug" id="muSuggestBox" hidden></div>
+      </div>
+      <button class="mu-btn sm pri" id="muSearchBtn" type="button">Search</button>
+    </div>
     <div class="mu-hdr-r">
+      <button class="mu-btn sm mix" id="muHdrMixBtn" type="button" title="Start Surprise Gym Mix">🔥 Mix</button>
       <button class="mu-btn sm" id="muPinBtn" type="button" title="Pin music open (disable 10s auto-hide)" aria-pressed="false">📌</button>
       <button class="mu-btn sm" id="muGearBtn" type="button" title="Music Settings">⚙</button>
     </div>
@@ -985,54 +1027,125 @@ export const WALLBOARD_HTML = `<!doctype html>
   </div>
   <div class="mu-picker" id="muPicker" hidden></div>
   <div class="mu-tabs">
-    <button class="mu-tab-btn active" data-mu-tab="search" type="button">Search</button>
+    <button class="mu-tab-btn active" data-mu-tab="search" type="button">Browse</button>
     <button class="mu-tab-btn" data-mu-tab="queue" id="muTabQueueBtn" type="button">Queue</button>
   </div>
   <div class="mu-body" id="muBody">
     <div class="mu-col-left" id="muColLeft">
     <div id="muBrowseView" hidden></div>
     <div id="muTabSearch">
-      <div class="mu-box">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-          <div class="mu-box-lbl">Search YouTube</div>
-          <span class="mu-kb-hint" id="muKbHint" hidden>↑↓ select · Enter play · Shift+Enter queue next</span>
+      <div class="mu-msg" id="muQuickMsg" hidden style="padding:0 2px"></div>
+      <div id="muSearchPane" hidden>
+        <div class="mu-box">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+            <div style="display:flex;align-items:center;gap:8px">
+              <button class="mu-btn sm" id="muSearchBackBtn" type="button">← Browse</button>
+              <div class="mu-box-lbl">Search Results</div>
+            </div>
+            <span class="mu-kb-hint" id="muKbHint" hidden>↑↓ select · Enter play · Shift+Enter queue next</span>
+          </div>
+          <div class="mu-filters" id="muFilterRow">
+            <button class="mu-fpill act" type="button" data-muf="all">All</button>
+            <button class="mu-fpill" type="button" data-muf="videos">Videos</button>
+            <button class="mu-fpill" type="button" data-muf="songs">Songs</button>
+            <button class="mu-fpill" type="button" data-muf="artists">Artists</button>
+            <button class="mu-fpill" type="button" data-muf="albums">Albums</button>
+            <button class="mu-fpill" type="button" data-muf="playlists">Playlists</button>
+          </div>
+          <div class="mu-msg" id="muSearchMsg" hidden></div>
+          <div class="mu-list" id="muSearchRes" hidden></div>
         </div>
-        <div class="mu-row-in">
-          <input class="mu-in" id="muSearchIn" type="text" inputmode="none" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" placeholder="Song, artist, album, or Big Bootie Mix...">
-          <button class="mu-btn pri" id="muSearchBtn" type="button">Search</button>
-          <button class="mu-btn" id="muSearchClear" type="button" hidden>Clear</button>
-        </div>
-        <div class="mu-sug-box" id="muSuggestBox" hidden></div>
-        <div class="mu-filters" id="muFilterRow">
-          <button class="mu-fpill act" type="button" data-muf="all">All</button>
-          <button class="mu-fpill" type="button" data-muf="videos">Videos</button>
-          <button class="mu-fpill" type="button" data-muf="songs">Songs</button>
-          <button class="mu-fpill" type="button" data-muf="artists">Artists</button>
-          <button class="mu-fpill" type="button" data-muf="albums">Albums</button>
-          <button class="mu-fpill" type="button" data-muf="playlists">Playlists</button>
-        </div>
-        <div class="mu-msg" id="muSearchMsg" hidden></div>
-        <div class="mu-list" id="muSearchRes" hidden></div>
       </div>
-      <div class="mu-box" style="margin-top:10px">
-        <div class="mu-box-lbl">1-Tap Gym Mixes</div>
-        <div class="mu-msg" id="muQuickMsg" hidden></div>
-        <div class="mu-qgrid" id="muQuickGrid"></div>
-      </div>
-      <div class="mu-box" style="margin-top:10px">
-        <div class="mu-box-lbl">Recently Played</div>
-        <div class="mu-list" id="muRecentList"><div class="mu-empty">Nothing played yet — search above or tap a Quick Mix</div></div>
+      <div id="muDiscoverPane">
+        <div id="muNavDiscover">
+          <div class="mu-box">
+            <div class="mu-sec-hdr">
+              <div class="mu-box-lbl">Moods &amp; Genres (Live YouTube Music)</div>
+              <button class="mu-sec-lnk" id="muAllMoodsBtn" type="button">All Categories ▸</button>
+            </div>
+            <div class="mu-chips" id="muDiscMoodChips"><span class="mu-empty" style="padding:4px 0">Loading live moods &amp; genres...</span></div>
+          </div>
+          <div class="mu-box" style="margin-top:10px">
+            <div class="mu-sec-hdr">
+              <div class="mu-box-lbl">Workout &amp; Gym Curated Shelves</div>
+              <span style="font-size:11px;color:var(--mut)">Click card to browse · ▶ instant shuffle</span>
+            </div>
+            <div class="mu-cgrid" id="muDiscWorkoutGrid"><div class="mu-empty" style="grid-column:1/-1">Loading live YouTube Music playlists...</div></div>
+          </div>
+          <div class="mu-box" style="margin-top:10px">
+            <div class="mu-sec-hdr">
+              <div class="mu-box-lbl">US Trending Music Videos</div>
+              <button class="mu-sec-lnk" id="muAllChartsBtn" type="button">All US Charts ▸</button>
+            </div>
+            <div class="mu-cgrid" id="muDiscChartsGrid"></div>
+          </div>
+          <div class="mu-box" style="margin-top:10px">
+            <div class="mu-sec-hdr">
+              <div class="mu-box-lbl">For You (From Your 👍 Likes &amp; Recent)</div>
+              <a class="mu-btn sm pri" href="/music/taste" target="_blank" rel="noopener">⚡ Taste Speed Round ↗</a>
+            </div>
+            <div class="mu-chips" id="muDiscForYouChips"></div>
+          </div>
+        </div>
+        <div id="muNavMoods" hidden>
+          <div class="mu-box">
+            <div class="mu-box-lbl">Moods &amp; Moments</div>
+            <div class="mu-chips" id="muAllMoodChips"></div>
+            <div class="mu-box-lbl" style="margin-top:6px">Genres</div>
+            <div class="mu-chips" id="muAllGenreChips"></div>
+          </div>
+          <div class="mu-box" style="margin-top:10px">
+            <div class="mu-sec-hdr">
+              <div class="mu-box-lbl" id="muCatTitleLbl">Curated Playlists</div>
+              <span style="font-size:11px;color:var(--mut)" id="muCatCountLbl">Click card to browse · ▶ shuffle</span>
+            </div>
+            <div class="mu-cgrid" id="muCatGrid"><div class="mu-empty" style="grid-column:1/-1">Select any Mood or Genre above</div></div>
+          </div>
+        </div>
+        <div id="muNavCharts" hidden>
+          <div class="mu-box">
+            <div class="mu-box-lbl">US Music Video Charts</div>
+            <div class="mu-cgrid" id="muChartsVideoGrid"></div>
+          </div>
+          <div class="mu-box" style="margin-top:10px">
+            <div class="mu-box-lbl">Top 50 Music Videos by Genre (US)</div>
+            <div class="mu-cgrid" id="muChartsGenreGrid"></div>
+          </div>
+          <div class="mu-box" id="muChartsAlbumBox" style="margin-top:10px" hidden>
+            <div class="mu-box-lbl">Top US Albums</div>
+            <div class="mu-cgrid" id="muChartsAlbumGrid"></div>
+          </div>
+        </div>
+        <div id="muNavForYou" hidden>
+          <div class="mu-box">
+            <div class="mu-sec-hdr">
+              <div class="mu-box-lbl">Your Artists (From Likes &amp; Recent)</div>
+              <a class="mu-btn sm pri" href="/music/taste" target="_blank" rel="noopener">⚡ 60s Taste Speed Round ↗</a>
+            </div>
+            <div class="mu-chips" id="muForYouArtistChips"></div>
+          </div>
+          <div class="mu-box" style="margin-top:10px">
+            <div class="mu-box-lbl">✨ Instant AI Vibe Mix</div>
+            <div class="mu-row-in">
+              <input class="mu-in" id="muAiIn" type="text" inputmode="none" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="go" placeholder="90s grunge gym mix, EDM mashups, stadium rock...">
+              <button class="mu-btn grn" id="muAiBtn" type="button">Build &amp; Play</button>
+            </div>
+            <div class="mu-msg" id="muAiMsg" hidden></div>
+          </div>
+          <div class="mu-box" style="margin-top:10px">
+            <div class="mu-box-lbl" id="muLikedHdrLbl">👍 Your Liked Tracks (Gym Bangers)</div>
+            <div class="mu-list" id="muLikedList"><div class="mu-empty">Thumbs-up any playing track to build your Gym Bangers</div></div>
+          </div>
+        </div>
+        <div id="muNavRecent" hidden>
+          <div class="mu-box">
+            <div class="mu-box-lbl">Recently Played</div>
+            <div class="mu-list" id="muRecentList"><div class="mu-empty">Nothing played yet — search above or pick a curated shelf</div></div>
+          </div>
+        </div>
       </div>
     </div>
     <div id="muTabPlaylists" hidden>
-      <div class="mu-box">
-        <div class="mu-box-lbl">✨ AI Playlist Builder</div>
-        <div class="mu-row-in">
-          <input class="mu-in" id="muAiIn" type="text" inputmode="none" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="go" placeholder="80s rock workout, 90s hip hop...">
-          <button class="mu-btn grn" id="muAiBtn" type="button">Build &amp; Play</button>
-        </div>
-        <div class="mu-msg" id="muAiMsg" hidden></div>
-      </div>
       <div class="mu-box" style="margin-top:10px">
         <div class="mu-box-lbl">Import YouTube Playlist URL</div>
         <div class="mu-row-in">
@@ -1054,6 +1167,13 @@ export const WALLBOARD_HTML = `<!doctype html>
     <div id="muTabSettings" hidden>
       <div class="mu-box">
         <div class="mu-box-lbl">General &amp; Open Gym</div>
+        <div class="mu-set-row" id="muSetTargetRow" hidden>
+          <label for="muSetTarget">Playback Output</label>
+          <select class="mu-sel" id="muSetTarget">
+            <option value="cube">Fire TV Cube (Room TVs)</option>
+            <option value="pc">This PC (Local YT Music)</option>
+          </select>
+        </div>
         <div class="mu-set-row">
           <label for="muSetOpenGym">Open Gym Auto-Music</label>
           <select class="mu-sel" id="muSetOpenGym"></select>
@@ -1066,9 +1186,6 @@ export const WALLBOARD_HTML = `<!doctype html>
             <option value="90">90 seconds</option>
             <option value="0">Stay Open</option>
           </select>
-        </div>
-        <div class="mu-set-row">
-          <label><input type="checkbox" id="muSetShowTarget"> Show Cube | PC toggle in header</label>
         </div>
         <div class="mu-set-row">
           <label><input type="checkbox" id="muSetShowNp"> Show Now-Playing pill on main Wallboard</label>
@@ -2025,33 +2142,6 @@ function formatVoiceBannerText(raw, wakeWord) {
 
 let deferredWallboardRender = false;
 
-function updateMusicWorkoutPill(st) {
-  const pill = document.getElementById('muWktPill');
-  if (!pill) return;
-  if (!st || st.mode === 'standby' || document.body.classList.contains('mu-solo')) {
-    pill.hidden = true;
-    return;
-  }
-  const bits = [];
-  if (st.mode === 'lift' && st.lift) {
-    if (st.lift.hold && st.lift.hold.active) {
-      bits.push('HOLD ' + st.lift.hold.remainingSec + 's');
-    } else if (st.lift.rest && st.lift.rest.active) {
-      bits.push((st.lift.rest.over ? 'GO +' : 'REST ') + mmss(Math.abs(st.lift.rest.remainingSec)));
-    }
-    const cur = st.lift.current;
-    if (cur && cur.exName) bits.push(cur.exName + ' · S' + cur.setNumber);
-    else if (st.lift.title) bits.push(st.lift.title);
-  } else if (st.mode === 'cardio' && st.cardio) {
-    bits.push(st.cardio.phase || st.cardio.title || 'Cardio');
-    if (st.cardio.countdownText) bits.push(st.cardio.countdownText);
-  }
-  if (st.hr && st.hr.fresh && st.hr.bpm) bits.push('♥ ' + st.hr.bpm);
-  if (!bits.length) { pill.hidden = true; return; }
-  pill.textContent = bits.join(' · ');
-  pill.hidden = false;
-}
-
 function render(st) {
   if (!st) return;
   if (st.htmlVersion && window.__WB_HTML_VER && st.htmlVersion !== window.__WB_HTML_VER) {
@@ -2060,7 +2150,6 @@ function render(st) {
   }
   lastState = st;
   markFresh();
-  updateMusicWorkoutPill(st);
   const hr0 = st.hr || {};
   const hrColor0 = ZCOL[hr0.zone || 0] || '#fff';
   syncReplay(st, hr0, hrColor0);
@@ -3523,7 +3612,8 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   const muTab = document.getElementById('muTab');
   const muBackdrop = document.getElementById('muBackdrop');
   const muPanel = document.getElementById('muPanel');
-  const muTargetSeg = document.getElementById('muTargetSeg');
+  const muNavBar = document.getElementById('muNavBar');
+  const muHdrMixBtn = document.getElementById('muHdrMixBtn');
   const muStatus = document.getElementById('muStatus');
   const muLaunchBtn = document.getElementById('muLaunchBtn');
   const muTimerEl = document.getElementById('muTimer');
@@ -3551,7 +3641,6 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   const muDenonVolVal = document.getElementById('muDenonVolVal');
   const muDenonDuck = document.getElementById('muDenonDuck');
   const muDenonMute = document.getElementById('muDenonMute');
-  const muWktPill = document.getElementById('muWktPill');
   const muLoadMoreQ = document.getElementById('muLoadMoreQ');
   const muVolWrap = document.getElementById('muVolWrap');
   const muVol = document.getElementById('muVol');
@@ -3561,16 +3650,37 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   const muSearchIn = document.getElementById('muSearchIn');
   const muSearchBtn = document.getElementById('muSearchBtn');
   const muSearchClear = document.getElementById('muSearchClear');
+  const muSearchBackBtn = document.getElementById('muSearchBackBtn');
+  const muSearchPane = document.getElementById('muSearchPane');
+  const muDiscoverPane = document.getElementById('muDiscoverPane');
+  const muColLeft = document.getElementById('muColLeft');
   const muSuggestBox = document.getElementById('muSuggestBox');
   const muFilterRow = document.getElementById('muFilterRow');
   const muSearchMsg = document.getElementById('muSearchMsg');
   const muSearchRes = document.getElementById('muSearchRes');
   const muBrowseView = document.getElementById('muBrowseView');
   const muQueueHdrLbl = document.getElementById('muQueueHdrLbl');
-  const muQuickGrid = document.getElementById('muQuickGrid');
   const muQuickMsg = document.getElementById('muQuickMsg');
   const muRecentList = document.getElementById('muRecentList');
   const muTabQueueBtn = document.getElementById('muTabQueueBtn');
+  const muAllMoodsBtn = document.getElementById('muAllMoodsBtn');
+  const muAllChartsBtn = document.getElementById('muAllChartsBtn');
+  const muDiscMoodChips = document.getElementById('muDiscMoodChips');
+  const muDiscWorkoutGrid = document.getElementById('muDiscWorkoutGrid');
+  const muDiscChartsGrid = document.getElementById('muDiscChartsGrid');
+  const muDiscForYouChips = document.getElementById('muDiscForYouChips');
+  const muAllMoodChips = document.getElementById('muAllMoodChips');
+  const muAllGenreChips = document.getElementById('muAllGenreChips');
+  const muCatTitleLbl = document.getElementById('muCatTitleLbl');
+  const muCatCountLbl = document.getElementById('muCatCountLbl');
+  const muCatGrid = document.getElementById('muCatGrid');
+  const muChartsVideoGrid = document.getElementById('muChartsVideoGrid');
+  const muChartsGenreGrid = document.getElementById('muChartsGenreGrid');
+  const muChartsAlbumBox = document.getElementById('muChartsAlbumBox');
+  const muChartsAlbumGrid = document.getElementById('muChartsAlbumGrid');
+  const muForYouArtistChips = document.getElementById('muForYouArtistChips');
+  const muLikedHdrLbl = document.getElementById('muLikedHdrLbl');
+  const muLikedList = document.getElementById('muLikedList');
   const muAiIn = document.getElementById('muAiIn');
   const muAiBtn = document.getElementById('muAiBtn');
   const muAiMsg = document.getElementById('muAiMsg');
@@ -3583,9 +3693,10 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   const muPlList = document.getElementById('muPlList');
   const muQueueList = document.getElementById('muQueueList');
   const muClearQ = document.getElementById('muClearQ');
+  const muSetTargetRow = document.getElementById('muSetTargetRow');
+  const muSetTarget = document.getElementById('muSetTarget');
   const muSetOpenGym = document.getElementById('muSetOpenGym');
   const muSetAutoHide = document.getElementById('muSetAutoHide');
-  const muSetShowTarget = document.getElementById('muSetShowTarget');
   const muSetShowNp = document.getElementById('muSetShowNp');
   const muSetMsg = document.getElementById('muSetMsg');
   const muTasteSummary = document.getElementById('muTasteSummary');
@@ -3641,6 +3752,307 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   let muSugSeq = 0;
   let muBrowseStack = [];
   let muDragFromIdx = null;
+  let muNav = 'discover';
+  let muSearchActive = false;
+  let muBrowseHomeData = null;
+  let muBrowseHomeLoadedAt = 0;
+  let muBrowseHomeLoading = false;
+  let muActiveCatParams = '';
+  let muActiveCatTitle = '';
+  let muCatCache = {};
+  let muCatSeq = 0;
+  let muChartsRendered = false;
+
+  const CHIP_COLORS = ['#fb923c','#facc15','#38bdf8','#f43f5e','#a855f7','#22d3ee','#4ade80','#f97316','#e879f9','#60a5fa','#34d399','#94a3b8'];
+
+  const setNavView = (nav, opts) => {
+    const o = opts || {};
+    muNav = nav || 'discover';
+    if (!o.keepSearch) {
+      muSearchActive = false;
+      if (muSearchPane) muSearchPane.hidden = true;
+      if (muDiscoverPane) muDiscoverPane.hidden = false;
+    }
+    if (muActiveTab === 'settings' || (!isDesktopSplit() && muActiveTab === 'queue')) {
+      switchTab('search');
+    } else if (muBrowseStack.length) {
+      exitBrowse();
+    }
+    if (muNavBar) {
+      muNavBar.querySelectorAll('[data-mu-nav]').forEach((b) => {
+        b.classList.toggle('act', !muSearchActive && muActiveTab !== 'settings' && b.getAttribute('data-mu-nav') === muNav);
+      });
+    }
+    const panes = {
+      discover: document.getElementById('muNavDiscover'),
+      moods: document.getElementById('muNavMoods'),
+      charts: document.getElementById('muNavCharts'),
+      foryou: document.getElementById('muNavForYou'),
+      recent: document.getElementById('muNavRecent'),
+    };
+    Object.keys(panes).forEach((k) => { if (panes[k]) panes[k].hidden = (k !== muNav); });
+    if (muColLeft && !o.keepScroll) muColLeft.scrollTop = 0;
+    if ((muNav === 'discover' || muNav === 'moods' || muNav === 'charts' || muNav === 'foryou') && (!muBrowseHomeData || (Date.now() - muBrowseHomeLoadedAt) > 600000)) {
+      void fetchBrowseHome();
+    }
+    if (muNav === 'moods' && !muActiveCatParams && muBrowseHomeData && muBrowseHomeData.workoutParams) {
+      void loadCategoryPlaylists(muBrowseHomeData.workoutParams, 'Workout');
+    }
+    if (muNav === 'charts' && muBrowseHomeData && !muChartsRendered) {
+      renderChartsShelves(muBrowseHomeData);
+    }
+    resetAutoHide();
+  };
+
+  const renderCardShelf = (el, items, opts) => {
+    if (!el) return;
+    const o = opts || {};
+    const list = Array.isArray(items) ? items : [];
+    if (!list.length) {
+      el.innerHTML = '<div class="mu-empty" style="grid-column:1/-1">' + esc(o.empty || 'Nothing to show yet') + '</div>';
+      return;
+    }
+    el.innerHTML = list.map((it, idx) => {
+      const isAlbum = o.kind === 'album';
+      const isArtist = o.kind === 'artist';
+      const icon = isAlbum ? '💿' : isArtist ? '🎤' : '♫';
+      const thumbHtml = it.thumb ? ('<img src="' + esc(it.thumb) + '" alt="" referrerpolicy="no-referrer"' + (idx < 4 ? '' : ' loading="lazy"') + ' decoding="async" onerror="this.remove()">') : icon;
+      const pid = it.playlistId || '';
+      const playOverlay = (!isAlbum && !isArtist && pid)
+        ? '<button class="mu-ccard-play" type="button" data-card-shuf="' + esc(pid) + '" data-card-lbl="' + esc(it.title || '') + '" title="Shuffle play immediately">▶</button>'
+        : '';
+      const sub = it.subtitle || it.subscribers || '';
+      return '<div class="mu-ccard" role="button" tabindex="0" data-card-i="' + idx + '">'
+        + '<div class="mu-ccard-img">' + thumbHtml + playOverlay + '</div>'
+        + '<b>' + esc(it.title || it.name || '') + '</b>'
+        + (sub ? '<span>' + esc(sub) + '</span>' : '')
+        + '</div>';
+    }).join('');
+    el.querySelectorAll('[data-card-shuf]').forEach((btn) => {
+      btn.addEventListener('click', async (ev) => {
+        ev.stopPropagation();
+        const pid = btn.getAttribute('data-card-shuf') || '';
+        const lbl = btn.getAttribute('data-card-lbl') || 'Playlist';
+        if (!pid) return;
+        resetAutoHide();
+        btn.textContent = '…';
+        setMsg(muQuickMsg, 'Shuffling "' + lbl + '" on Fire TV Cube...');
+        try {
+          const r = await apiReq('POST', '/browse-playlist/' + encodeURIComponent(pid) + '/play', { shuffle: true });
+          if (r.ok) {
+            setErr('');
+            setMsg(muQuickMsg, 'Playing "' + (r.data.title || lbl) + '" (' + (r.data.count || 0) + ' tracks)');
+            setTimeout(() => fetchState(false), 700);
+            setTimeout(() => fetchState(false), 2200);
+          } else {
+            setMsg(muQuickMsg, '');
+            setErr(r.data.error || 'Could not start playlist');
+          }
+        } catch (e) {
+          setMsg(muQuickMsg, '');
+          setErr(String(e && e.message || e));
+        } finally {
+          btn.textContent = '▶';
+        }
+      });
+    });
+    el.querySelectorAll('[data-card-i]').forEach((card) => {
+      const openCard = () => {
+        const it = list[Number(card.getAttribute('data-card-i'))];
+        if (!it) return;
+        if (o.kind === 'album') openBrowse('album', it.browseId, it.title);
+        else if (o.kind === 'artist') openBrowse('artist', it.browseId || it.name, it.name);
+        else if (it.playlistId) openBrowse('playlist', it.playlistId, it.title);
+      };
+      card.addEventListener('click', openCard);
+      card.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); openCard(); }
+      });
+    });
+  };
+
+  const renderMoodChips = (el, items, opts) => {
+    if (!el) return;
+    const o = opts || {};
+    const list = Array.isArray(items) ? items : [];
+    if (!list.length) {
+      el.innerHTML = '<span style="font-size:12px;color:var(--mut)">No categories loaded</span>';
+      return;
+    }
+    el.innerHTML = list.map((m, i) => {
+      const c = CHIP_COLORS[i % CHIP_COLORS.length];
+      const act = o.highlightActive && muActiveCatParams && m.params === muActiveCatParams;
+      const ico = (m.title || '').toLowerCase() === 'workout' ? '🔥 ' : '';
+      return '<button class="mu-chip' + (act ? ' act' : '') + '" type="button" style="--chip-c:' + c + '" data-cat-p="' + esc(m.params) + '" data-cat-t="' + esc(m.title) + '">' + ico + esc(m.title) + '</button>';
+    }).join('');
+    el.querySelectorAll('[data-cat-p]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const params = btn.getAttribute('data-cat-p') || '';
+        const title = btn.getAttribute('data-cat-t') || '';
+        if (!params) return;
+        if (muNav !== 'moods') setNavView('moods');
+        void loadCategoryPlaylists(params, title);
+      });
+    });
+  };
+
+  const renderForYou = (fy) => {
+    const data = fy || {};
+    const artists = Array.isArray(data.artists) ? data.artists : [];
+    const liked = Array.isArray(data.likedTracks) ? data.likedTracks : [];
+    const buildArtistHtml = (list) => {
+      if (!list.length) return '<span style="font-size:12px;color:var(--mut)">Thumbs-up songs or play tracks to personalize your artist seeds.</span>';
+      return list.map((a, i) =>
+        '<button class="mu-chip" type="button" style="--chip-c:' + CHIP_COLORS[(i + 2) % CHIP_COLORS.length] + '" data-fy-art="' + esc(a) + '">' + esc(a) + '</button>'
+      ).join('');
+    };
+    const wireArt = (root) => {
+      if (!root) return;
+      root.querySelectorAll('[data-fy-art]').forEach((b) => {
+        b.addEventListener('click', () => {
+          const a = b.getAttribute('data-fy-art') || '';
+          if (a) openBrowse('artist', a, a);
+        });
+      });
+    };
+    if (muDiscForYouChips) { muDiscForYouChips.innerHTML = buildArtistHtml(artists.slice(0, 10)); wireArt(muDiscForYouChips); }
+    if (muForYouArtistChips) { muForYouArtistChips.innerHTML = buildArtistHtml(artists); wireArt(muForYouArtistChips); }
+    if (muLikedHdrLbl) {
+      muLikedHdrLbl.textContent = liked.length ? ('👍 Your Liked Tracks (' + liked.length + ')') : '👍 Your Liked Tracks (Gym Bangers)';
+    }
+    if (muLikedList) {
+      if (!liked.length) {
+        muLikedList.innerHTML = '<div class="mu-empty">Thumbs-up any playing track to build your Gym Bangers</div>';
+      } else {
+        muLikedList.innerHTML = liked.map((it, idx) => {
+          const thumbHtml = it.thumb ? ('<img src="' + esc(it.thumb) + '" alt="" loading="lazy" decoding="async" width="40" height="40">') : '♪';
+          const artHtml = it.artist ? '<a class="mu-artist-lnk" data-lk-art="' + esc(it.artist) + '">' + esc(it.artist) + '</a>' : '';
+          return '<div class="mu-item">'
+            + '<div class="mu-ithumb">' + thumbHtml + '</div>'
+            + '<div class="mu-itxt" data-lk-play="' + idx + '"><b>' + esc(it.title || it.videoId) + '</b><span>' + artHtml + '</span></div>'
+            + '<div class="mu-iact">'
+            + '<button class="mu-btn sm pri" type="button" data-lk-play="' + idx + '">▶ Now</button>'
+            + '<button class="mu-btn sm" type="button" data-lk-next="' + idx + '">+ Next</button>'
+            + '</div></div>';
+        }).join('');
+        muLikedList.querySelectorAll('[data-lk-art]').forEach((el) => {
+          el.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            openBrowse('artist', el.getAttribute('data-lk-art'), el.getAttribute('data-lk-art'));
+          });
+        });
+        muLikedList.querySelectorAll('[data-lk-play]').forEach((el) => {
+          el.addEventListener('click', async () => {
+            const it = liked[Number(el.getAttribute('data-lk-play'))];
+            if (!it) return;
+            resetAutoHide();
+            const r = await apiReq('POST', '/play', { videoId: it.videoId, mode: 'now' }).catch((e) => ({ ok: false, data: { error: String(e) } }));
+            if (!r.ok) setErr(r.data.error || 'Play failed');
+            else { setErr(''); setTimeout(() => fetchState(false), 600); }
+          });
+        });
+        muLikedList.querySelectorAll('[data-lk-next]').forEach((el) => {
+          el.addEventListener('click', async () => {
+            const it = liked[Number(el.getAttribute('data-lk-next'))];
+            if (!it) return;
+            resetAutoHide();
+            const r = await apiReq('POST', '/play', { videoId: it.videoId, mode: 'next' }).catch((e) => ({ ok: false, data: { error: String(e) } }));
+            if (!r.ok) setErr(r.data.error || 'Queue failed');
+            else {
+              muQueuedCount++;
+              setErr('');
+              el.textContent = '✓ Queued #' + muQueuedCount;
+              el.classList.add('grn');
+              setTimeout(() => fetchState(false), 500);
+            }
+          });
+        });
+      }
+    }
+  };
+
+  const renderChartsShelves = (d) => {
+    if (!d) return;
+    muChartsRendered = true;
+    renderCardShelf(muChartsVideoGrid, d.trendingVideos || [], { empty: 'US video charts unavailable' });
+    renderCardShelf(muChartsGenreGrid, d.genreCharts || [], { empty: 'Genre video charts unavailable' });
+    const albums = Array.isArray(d.topAlbums) ? d.topAlbums : [];
+    if (muChartsAlbumBox) muChartsAlbumBox.hidden = !albums.length;
+    if (albums.length) renderCardShelf(muChartsAlbumGrid, albums, { kind: 'album', empty: 'No albums' });
+  };
+
+  const renderBrowseHome = (d) => {
+    if (!d) return;
+    muChartsRendered = false;
+    renderMoodChips(muDiscMoodChips, (d.featuredMoods || []).slice(0, 12), { highlightActive: false });
+    renderCardShelf(muDiscWorkoutGrid, (d.workoutPlaylists || []).slice(0, 8), { empty: 'No workout playlists available' });
+    renderCardShelf(muDiscChartsGrid, (d.trendingVideos || []).slice(0, 4), { empty: 'US charts unavailable' });
+    renderMoodChips(muAllMoodChips, d.moods || [], { highlightActive: true });
+    renderMoodChips(muAllGenreChips, d.genres || [], { highlightActive: true });
+    if (muNav === 'charts') renderChartsShelves(d);
+    renderForYou(d.forYou || {});
+    if (muNav === 'moods' && !muActiveCatParams && d.workoutParams) {
+      void loadCategoryPlaylists(d.workoutParams, 'Workout');
+    }
+  };
+
+  async function loadCategoryPlaylists(params, title) {
+    if (!params || isLocalPreview) return;
+    muActiveCatParams = params;
+    muActiveCatTitle = title || 'Category';
+    if (muBrowseHomeData) {
+      renderMoodChips(muAllMoodChips, muBrowseHomeData.moods || [], { highlightActive: true });
+      renderMoodChips(muAllGenreChips, muBrowseHomeData.genres || [], { highlightActive: true });
+    }
+    if (muCatTitleLbl) muCatTitleLbl.textContent = muActiveCatTitle + ' Playlists';
+    if (muCatCache[params]) {
+      const cached = muCatCache[params];
+      if (muCatCountLbl) muCatCountLbl.textContent = cached.length + ' curated playlists · Click to browse · ▶ shuffle';
+      renderCardShelf(muCatGrid, cached, { empty: 'No playlists in this category' });
+      return;
+    }
+    const seq = ++muCatSeq;
+    if (muCatCountLbl) muCatCountLbl.textContent = 'Loading...';
+    if (muCatGrid) muCatGrid.innerHTML = '<div class="mu-empty" style="grid-column:1/-1">Loading ' + esc(muActiveCatTitle) + ' playlists...</div>';
+    try {
+      const r = await apiReq('GET', '/browse/category?params=' + encodeURIComponent(params) + '&title=' + encodeURIComponent(muActiveCatTitle));
+      if (seq !== muCatSeq) return;
+      if (r.ok) {
+        const pls = Array.isArray(r.data.playlists) ? r.data.playlists : [];
+        muCatCache[params] = pls;
+        if (muCatCountLbl) muCatCountLbl.textContent = pls.length + ' curated playlists · Click to browse · ▶ shuffle';
+        renderCardShelf(muCatGrid, pls, { empty: 'No playlists in this category' });
+      } else {
+        if (muCatCountLbl) muCatCountLbl.textContent = 'Could not load';
+        if (muCatGrid) muCatGrid.innerHTML = '<div class="mu-empty" style="grid-column:1/-1">' + esc(r.data.error || 'Failed to load category') + '</div>';
+      }
+    } catch (e) {
+      if (seq !== muCatSeq) return;
+      if (muCatGrid) muCatGrid.innerHTML = '<div class="mu-empty" style="grid-column:1/-1">' + esc(String(e && e.message || e)) + '</div>';
+    }
+  }
+
+  async function fetchBrowseHome(force) {
+    if (isLocalPreview || muBrowseHomeLoading) return;
+    if (!force && muBrowseHomeData && (Date.now() - muBrowseHomeLoadedAt) < 600000) return;
+    muBrowseHomeLoading = true;
+    try {
+      const r = await apiReq('GET', '/browse/home?country=US');
+      if (r.ok) {
+        muBrowseHomeData = r.data;
+        muBrowseHomeLoadedAt = Date.now();
+        renderBrowseHome(muBrowseHomeData);
+      } else if (r.data && r.data.forYou) {
+        renderForYou(r.data.forYou);
+        if (muDiscWorkoutGrid && !muBrowseHomeData) {
+          muDiscWorkoutGrid.innerHTML = '<div class="mu-empty" style="grid-column:1/-1">' + esc(r.data.error || 'Browse temporarily unavailable') + '</div>';
+        }
+      }
+    } catch {}
+    finally {
+      muBrowseHomeLoading = false;
+    }
+  }
 
   const setErr = (msg) => {
     if (!muErr) return;
@@ -3785,6 +4197,11 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       b.classList.toggle('active', b.getAttribute('data-mu-tab') === tab);
     });
     if (muGearBtn) muGearBtn.classList.toggle('pri', tab === 'settings');
+    if (muNavBar) {
+      muNavBar.querySelectorAll('[data-mu-nav]').forEach((b) => {
+        b.classList.toggle('act', tab !== 'settings' && !muSearchActive && b.getAttribute('data-mu-nav') === muNav);
+      });
+    }
     const ts = document.getElementById('muTabSearch');
     const tp = document.getElementById('muTabPlaylists');
     const tq = document.getElementById('muTabQueue');
@@ -3793,9 +4210,6 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     if (tp) tp.hidden = tab !== 'playlists';
     if (tq) tq.hidden = isDesktopSplit() ? false : (tab !== 'queue');
     if (tset) tset.hidden = tab !== 'settings';
-    if (tab === 'search' && muSearchIn) {
-      setTimeout(() => { try { muSearchIn.focus(); } catch {} }, 40);
-    }
     if (tab === 'settings' && muState) {
       renderSettings(muState, true);
     }
@@ -3839,7 +4253,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     muBrowseView.hidden = false;
 
     const top = muBrowseStack[muBrowseStack.length - 1];
-    const backLbl = muBrowseStack.length > 1 ? ('← ' + (muBrowseStack[muBrowseStack.length - 2].title || 'Back')) : '← Search';
+    const backLbl = muBrowseStack.length > 1 ? ('← ' + (muBrowseStack[muBrowseStack.length - 2].title || 'Back')) : (muSearchActive ? '← Search' : '← Back');
     const hdr = '<div class="mu-browse-hdr">'
       + '<div style="display:flex;align-items:center;gap:8px;min-width:0">'
       + '<button class="mu-btn sm" type="button" id="muBrBack">' + esc(backLbl) + '</button>'
@@ -4140,54 +4554,30 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     });
   };
 
-  const renderQuickMixes = (mixes, force) => {
-    if (!muQuickGrid) return;
-    const list = Array.isArray(mixes) && mixes.length ? mixes : [
-      { id: 'surprise', icon: '🔥', label: 'Surprise Gym Mix', desc: 'Fresh 12-video AI mix' },
-      { id: 'big_bootie', icon: '🎉', label: 'Big Bootie Mix', desc: 'Official Two Friends drop' },
-      { id: 'rock_metal', icon: '🎸', label: 'Rock & Metal', desc: '12 lifting rock videos' },
-      { id: 'hiphop_90s', icon: '🎤', label: '90s / 00s Hip-Hop', desc: '12 classic rap videos' },
-      { id: 'edm_mashups', icon: '⚡', label: 'EDM & Mashups', desc: '12 high-tempo videos' },
-      { id: 'classic_rock', icon: '🏟️', label: 'Stadium Rock', desc: '12 classic & live cuts' },
-    ];
-    const sig = (muQuickBusy ? '1|' : '0|') + list.map((m) => m.id + ':' + m.label).join(',');
-    if (!force && sig === muLastQuickSig) return;
-    muLastQuickSig = sig;
-    muQuickGrid.innerHTML = list.map((m) =>
-      '<button class="mu-qcard" type="button" data-qmix="' + esc(m.id) + '"' + (muQuickBusy ? ' disabled' : '') + '>'
-      + '<span class="mu-qico">' + esc(m.icon || '♫') + '</span>'
-      + '<span class="mu-qtxt"><b>' + esc(m.label) + '</b><span>' + esc(m.desc || '') + '</span></span>'
-      + '</button>'
-    ).join('');
-    muQuickGrid.querySelectorAll('[data-qmix]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        if (muQuickBusy) return;
-        const id = btn.getAttribute('data-qmix');
-        const lbl = (btn.querySelector('b') && btn.querySelector('b').textContent) || 'Mix';
-        resetAutoHide();
-        muQuickBusy = true;
-        renderQuickMixes(list, true);
-        setMsg(muQuickMsg, 'Loading ' + lbl + ' on Fire TV Cube...');
-        try {
-          const r = await apiReq('POST', '/quick-mix', { id: id });
-          if (r.ok) {
-            setErr('');
-            setMsg(muQuickMsg, r.data.message || ('Playing ' + lbl));
-            setTimeout(fetchState, 800);
-            setTimeout(fetchState, 2400);
-          } else {
-            setMsg(muQuickMsg, '');
-            setErr(r.data.error || 'Could not start mix');
-          }
-        } catch (e) {
-          setMsg(muQuickMsg, '');
-          setErr(String(e && e.message || e));
-        } finally {
-          muQuickBusy = false;
-          renderQuickMixes(list, true);
-        }
-      });
-    });
+  const triggerHeaderMix = async () => {
+    if (muQuickBusy) return;
+    resetAutoHide();
+    muQuickBusy = true;
+    if (muHdrMixBtn) { muHdrMixBtn.disabled = true; muHdrMixBtn.textContent = '🔥 …'; }
+    setMsg(muQuickMsg, 'Starting Surprise Gym Mix on Fire TV Cube...');
+    try {
+      const r = await apiReq('POST', '/quick-mix', { id: 'surprise' });
+      if (r.ok) {
+        setErr('');
+        setMsg(muQuickMsg, r.data.message || 'Playing Surprise Gym Mix');
+        setTimeout(() => fetchState(false), 800);
+        setTimeout(() => fetchState(false), 2400);
+      } else {
+        setMsg(muQuickMsg, '');
+        setErr(r.data.error || 'Could not start mix');
+      }
+    } catch (e) {
+      setMsg(muQuickMsg, '');
+      setErr(String(e && e.message || e));
+    } finally {
+      muQuickBusy = false;
+      if (muHdrMixBtn) { muHdrMixBtn.disabled = false; muHdrMixBtn.textContent = '🔥 Mix'; }
+    }
   };
 
   const renderRecent = (items) => {
@@ -4744,11 +5134,13 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       muSetOpenGym.innerHTML = opts.map((o) => '<option value="' + esc(o.val) + '">' + esc(o.lbl) + '</option>').join('');
       muSetOpenGym.value = cfg.openGymMix || 'surprise';
     }
+    const avail = Array.isArray(st && st.availableTargets) ? st.availableTargets : ['cube'];
+    if (muSetTargetRow) muSetTargetRow.hidden = avail.length <= 1;
+    if (muSetTarget) muSetTarget.value = (st && st.target) || 'cube';
     if (muSetAutoHide) {
       const ah = (cfg.autoHideSec != null) ? Number(cfg.autoHideSec) : AUTO_HIDE_SEC;
       muSetAutoHide.value = String([0, 10, 30, 90].includes(ah) ? ah : AUTO_HIDE_SEC);
     }
-    if (muSetShowTarget) muSetShowTarget.checked = cfg.showTargetToggle !== false;
     if (muSetShowNp) muSetShowNp.checked = cfg.showWallboardNowPlaying !== false;
     if (muTasteSummary) {
       const lc = Number(taste.likedCount || 0);
@@ -4811,13 +5203,6 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
         updateTimerUi();
       }
     }
-    if (muTargetSeg) {
-      const hideToggle = cfg.showTargetToggle === false;
-      muTargetSeg.hidden = avail.length <= 1 || hideToggle;
-      muTargetSeg.querySelectorAll('[data-mu-tgt]').forEach((b) => {
-        b.classList.toggle('act', b.getAttribute('data-mu-tgt') === target);
-      });
-    }
     if (muStatus) {
       if (isCube) {
         if (online) { muStatus.textContent = 'Cube Live'; muStatus.className = 'mu-st on'; }
@@ -4873,8 +5258,8 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       }
       if (muArtist) {
         muArtist.textContent = online
-          ? 'Tap ▶ Play or any Quick Mix below to roll'
-          : (isCube ? 'Tap ▶ Play, a Quick Mix, or Search to auto-launch' : 'Click Launch YT Music above to start it');
+          ? 'Tap ▶ Play, 🔥 Mix, or any curated shelf below to roll'
+          : (isCube ? 'Tap ▶ Play, Search, or any shelf to auto-launch' : 'Click Launch YT Music above to start it');
       }
       if (muArt && muLastArtSrc !== '') {
         muLastArtSrc = '';
@@ -4903,7 +5288,6 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       muVol.value = String(st.volume);
       muVolVal.textContent = String(st.volume);
     }
-    renderQuickMixes(st ? st.quickMixes : null);
     renderRecent(st ? st.recent : []);
     renderPlaylists(st ? st.playlists : [], st ? st.building : []);
     renderQueue(st ? st.queue : []);
@@ -4942,15 +5326,22 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   const clearSearch = () => {
     hideSuggest();
     exitBrowse();
+    muSearchActive = false;
     muSearchItems = [];
     muLastSearchQ = '';
     muKbIdx = 0;
     if (muSearchIn) muSearchIn.value = '';
     if (muSearchRes) { muSearchRes.innerHTML = ''; muSearchRes.hidden = true; }
+    if (muSearchPane) muSearchPane.hidden = true;
+    if (muDiscoverPane) muDiscoverPane.hidden = false;
     if (muSearchClear) muSearchClear.hidden = true;
     if (muKbHint) muKbHint.hidden = true;
     setMsg(muSearchMsg, '');
-    if (muSearchIn) { try { muSearchIn.focus(); } catch {} }
+    if (muNavBar) {
+      muNavBar.querySelectorAll('[data-mu-nav]').forEach((b) => {
+        b.classList.toggle('act', muActiveTab !== 'settings' && b.getAttribute('data-mu-nav') === muNav);
+      });
+    }
     resetAutoHide();
   };
 
@@ -4959,6 +5350,12 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     exitBrowse();
     const q = (muSearchIn && muSearchIn.value || '').trim();
     if (!q) { clearSearch(); return; }
+    if (muActiveTab !== 'search') switchTab('search');
+    muSearchActive = true;
+    if (muDiscoverPane) muDiscoverPane.hidden = true;
+    if (muSearchPane) muSearchPane.hidden = false;
+    if (muNavBar) muNavBar.querySelectorAll('[data-mu-nav]').forEach((b) => b.classList.remove('act'));
+    if (muColLeft) muColLeft.scrollTop = 0;
     resetAutoHide();
     muLastSearchQ = q + '|' + muSearchFilter;
     if (muSearchBtn) muSearchBtn.disabled = true;
@@ -5055,15 +5452,12 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     muPanel.hidden = false;
     muTab.hidden = true;
     if (wbNpPill) wbNpPill.hidden = true;
-    if (lastState) updateMusicWorkoutPill(lastState);
     const tq = document.getElementById('muTabQueue');
     if (tq) tq.hidden = isDesktopSplit() ? false : (muActiveTab !== 'queue');
     updateTimerUi();
     fetchState(false);
     fetchDenonVol(true);
-    if (muActiveTab === 'search' && muSearchIn) {
-      setTimeout(() => { try { muSearchIn.focus(); } catch {} }, 40);
-    }
+    void fetchBrowseHome(false);
     muPollTimer = setInterval(() => {
       if (!isMusicSolo && wbReplay && !wbReplay.hidden) { closeMusic(); return; }
       fetchState(true);
@@ -5222,6 +5616,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     if (ev.key === 'Escape' && muOpen) {
       if (muSuggestItems.length) { hideSuggest(); return; }
       if (muBrowseStack.length) { muBrowseStack.pop(); renderBrowseView(); return; }
+      if (muSearchActive) { clearSearch(); return; }
       closeMusic();
       return;
     }
@@ -5251,10 +5646,6 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     } else if (ev.key === 'Enter' && muActiveTab === 'search' && muSearchItems.length) {
       ev.preventDefault();
       playOrQueueSearchItem(muKbIdx, ev.shiftKey ? 'next' : 'now');
-    } else if (ev.key >= '1' && ev.key <= '6' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
-      const qBtns = muQuickGrid ? muQuickGrid.querySelectorAll('[data-qmix]') : [];
-      const qb = qBtns[Number(ev.key) - 1];
-      if (qb) qb.click();
     }
   });
 
@@ -5269,34 +5660,37 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   document.querySelectorAll('.mu-tab-btn').forEach((b) => {
     b.addEventListener('click', () => switchTab(b.getAttribute('data-mu-tab')));
   });
-  if (muTargetSeg) {
-    muTargetSeg.querySelectorAll('[data-mu-tgt]').forEach((b) => {
-      b.addEventListener('click', async () => {
-        const tgt = b.getAttribute('data-mu-tgt');
-        resetAutoHide();
-        muTargetSeg.querySelectorAll('[data-mu-tgt]').forEach((btn) => {
-          btn.classList.toggle('act', btn.getAttribute('data-mu-tgt') === tgt);
-        });
-        if (muStatus) { muStatus.textContent = 'Switching'; muStatus.className = 'mu-st idle'; }
-        const r = await apiReq('POST', '/target', { target: tgt }).catch((e) => ({ ok: false, data: { error: String(e) } }));
-        if (!r.ok) {
-          setErr(r.data.error || 'Could not switch target');
-          fetchState();
-        } else {
-          setErr('');
-          setMsg(muSearchMsg, '');
-          const isCube = tgt === 'cube';
-          if (muLike) muLike.hidden = false;
-          if (muDislike) muDislike.hidden = false;
-          if (muShuffle) muShuffle.hidden = isCube;
-          if (muDenonVol) muDenonVol.hidden = !isCube;
-          if (muVolWrap) muVolWrap.hidden = isCube;
-          if (muSkipAd) muSkipAd.hidden = true;
-          if (muLaunchBtn) muLaunchBtn.textContent = isCube ? 'Launch YouTube' : 'Launch YT Music';
-          fetchState(false);
-          if (isCube) fetchDenonVol(true);
-        }
-      });
+  // Top-bar Browse Nav & Settings target switcher
+  if (muNavBar) {
+    muNavBar.querySelectorAll('[data-mu-nav]').forEach((b) => {
+      b.addEventListener('click', () => setNavView(b.getAttribute('data-mu-nav') || 'discover'));
+    });
+  }
+  if (muAllMoodsBtn) muAllMoodsBtn.addEventListener('click', () => setNavView('moods'));
+  if (muAllChartsBtn) muAllChartsBtn.addEventListener('click', () => setNavView('charts'));
+  if (muSearchBackBtn) muSearchBackBtn.addEventListener('click', clearSearch);
+  if (muHdrMixBtn) muHdrMixBtn.addEventListener('click', triggerHeaderMix);
+  if (muSetTarget) {
+    muSetTarget.addEventListener('change', async () => {
+      const tgt = muSetTarget.value || 'cube';
+      resetAutoHide();
+      if (muStatus) { muStatus.textContent = 'Switching'; muStatus.className = 'mu-st idle'; }
+      const r = await apiReq('POST', '/target', { target: tgt }).catch((e) => ({ ok: false, data: { error: String(e) } }));
+      if (!r.ok) {
+        setErr(r.data.error || 'Could not switch target');
+        fetchState(false);
+      } else {
+        setErr('');
+        setMsg(muSetMsg, 'Output switched to ' + (tgt === 'cube' ? 'Fire TV Cube' : 'This PC') + '.');
+        const isCube = tgt === 'cube';
+        if (muShuffle) muShuffle.hidden = isCube;
+        if (muDenonVol) muDenonVol.hidden = !isCube;
+        if (muVolWrap) muVolWrap.hidden = isCube;
+        if (muSkipAd) muSkipAd.hidden = true;
+        if (muLaunchBtn) muLaunchBtn.textContent = isCube ? 'Launch YouTube' : 'Launch YT Music';
+        fetchState(false);
+        if (isCube) fetchDenonVol(true);
+      }
     });
   }
   if (muGearBtn) {
@@ -5326,7 +5720,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       setErr('');
       muLike.classList.toggle('grn', !!r.data.liked);
       setMsg(muQuickMsg, r.data.liked ? '👍 Saved to Gym Bangers' : 'Removed from liked tracks');
-      setTimeout(() => fetchState(false), 300);
+      setTimeout(() => { fetchState(false); void fetchBrowseHome(true); }, 300);
     }
   });
   if (muDislike) {
@@ -5363,7 +5757,6 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   }
   if (muDenonDuck) muDenonDuck.addEventListener('click', () => softDuckDenon(true));
   if (muDenonMute) muDenonMute.addEventListener('click', toggleDenonMute);
-  if (muWktPill) muWktPill.addEventListener('click', closeMusic);
   if (muLoadMoreQ) {
     muLoadMoreQ.addEventListener('click', async () => {
       resetAutoHide();
@@ -5392,9 +5785,6 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   }
   if (muSetAutoHide) {
     muSetAutoHide.addEventListener('change', () => saveSettingsPatch({ autoHideSec: Number(muSetAutoHide.value) }, 'Auto-hide timer saved.'));
-  }
-  if (muSetShowTarget) {
-    muSetShowTarget.addEventListener('change', () => saveSettingsPatch({ showTargetToggle: !!muSetShowTarget.checked }, 'Header toggle updated.'));
   }
   if (muSetShowNp) {
     muSetShowNp.addEventListener('change', () => saveSettingsPatch({ showWallboardNowPlaying: !!muSetShowNp.checked }, 'Now-Playing pill updated.'));

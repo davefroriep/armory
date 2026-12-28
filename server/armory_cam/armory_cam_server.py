@@ -21276,6 +21276,28 @@ def create_app(service: ArmoryCamService) -> Flask:
     def api_music_browse_playlist(playlist_id: str) -> tuple[Response, int]:
         return _music_json(service.yt_music.get_public_playlist_page(playlist_id))
 
+    @app.post("/api/music/browse-playlist/<playlist_id>/play")
+    def api_music_browse_playlist_play(playlist_id: str) -> tuple[Response, int]:
+        body = request.get_json(silent=True) or {}
+        shuf = bool(body.get("shuffle", True)) if isinstance(body, dict) else True
+        return _music_json(service.yt_music.play_public_playlist(playlist_id, shuffle=shuf))
+
+    @app.get("/api/music/browse/home")
+    def api_music_browse_home() -> tuple[Response, int]:
+        country = str(request.args.get("country") or "US").strip()
+        return _music_json(service.yt_music.get_browse_home(country=country))
+
+    @app.get("/api/music/browse/category")
+    def api_music_browse_category() -> tuple[Response, int]:
+        params = str(request.args.get("params") or "").strip()
+        title = str(request.args.get("title") or "").strip()
+        return _music_json(service.yt_music.get_browse_category(params, title=title))
+
+    @app.get("/api/music/browse/charts")
+    def api_music_browse_charts() -> tuple[Response, int]:
+        country = str(request.args.get("country") or "US").strip()
+        return _music_json(service.yt_music.get_browse_charts(country=country))
+
     @app.post("/api/music/play-list")
     def api_music_play_list() -> tuple[Response, int]:
         body = request.get_json(silent=True) or {}

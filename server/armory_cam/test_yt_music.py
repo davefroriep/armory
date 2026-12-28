@@ -310,11 +310,14 @@ class TestYtMusicManager(unittest.TestCase):
         html = ac.extract_wallboard_html_from_ts(Path("src/wallboard/page.ts"))
         self.assertIsNotNone(html)
         for marker in (
-            "muEdge", "muTab", "muPanel", "muTargetSeg", "muSkipAd", "muGearBtn",
+            "muEdge", "muTab", "muPanel", "muNavBar", "muHdrMixBtn", "muSkipAd", "muGearBtn",
             "muDenonVol", "wbNpPill", "muSearchIn", "muAiIn", "muPlList", "muQueueList",
-            "muQuickGrid", "muRecentList", "muTabQueueBtn", "__armoryCloseOverlays",
+            "muDiscoverPane", "muDiscMoodChips", "muDiscWorkoutGrid", "muChartsVideoGrid",
+            "muForYouArtistChips", "muSetTarget", "muRecentList", "muTabQueueBtn", "__armoryCloseOverlays",
         ):
             self.assertIn(marker, html)
+        for removed in ("muTargetSeg", "muWktPill", "muQuickGrid"):
+            self.assertNotIn(removed, html)
 
 
 class _FakeCubeBackend:
@@ -1010,7 +1013,7 @@ class TestTrackAMusicEngineAndVoice(unittest.TestCase):
         s0 = self.mgr.get_settings()
         self.assertEqual(s0["openGymMix"], "surprise")
         self.assertEqual(s0["autoHideSec"], 10)
-        self.assertTrue(s0["showTargetToggle"])
+        self.assertFalse(s0["showTargetToggle"])
         self.assertTrue(s0["showWallboardNowPlaying"])
         self.assertEqual(len(s0["quickMixes"]), 6)
 
@@ -1617,6 +1620,143 @@ class TestTrackAMusicEngineAndVoice(unittest.TestCase):
         self.assertTrue(p_next["ok"])
         self.assertEqual(self.cube.queue[0], prev_q[0])
         self.assertEqual(self.cube.queue[1], "NEXT_TRACK_1")
+
+    def test_music_browse_home_category_charts_and_quick_play(self) -> None:
+        calls: list[tuple[str, Any]] = []
+
+        class _BrowseYtm:
+            def get_mood_categories(self) -> dict[str, Any]:
+                calls.append(("cats", None))
+                return {
+                    "Moods & moments": [
+                        {"title": "Chill", "params": "p_chill"},
+                        {"title": "Workout", "params": "p_workout"},
+                        {"title": "Energize", "params": "p_energize"},
+                    ],
+                    "Genres": [
+                        {"title": "Rock", "params": "p_rock"},
+                        {"title": "Hip-hop", "params": "p_hiphop"},
+                    ],
+                }
+
+            def get_mood_playlists(self, params: str) -> list[dict[str, Any]]:
+                calls.append(("mood_pl", params))
+                if params == "p_workout":
+                    return [
+                        {"title": "Beast Mode Hip-Hop", "playlistId": "RDCLAK5uy_workout12345", "description": "Playlist • YouTube Music", "thumbnails": [{"url": "https://img/w1.jpg"}]},
+                        {"title": "Heavy Metal Workout", "playlistId": "RDCLAK5uy_workout67890", "description": "Playlist • YouTube Music", "thumbnails": [{"url": "https://img/w2.jpg"}]},
+                    ]
+                if params == "p_rock":
+                    return [
+                        {"title": "Arena Rock Anthems", "playlistId": "RDCLAK5uy_rock1234567", "description": "YouTube Music", "thumbnails": [{"url": "https://img/r1.jpg"}]},
+                    ]
+                return []
+
+            def get_charts(self, country: str = "US") -> dict[str, Any]:
+                calls.append(("charts", country))
+                return {
+                    "videos": [
+                        {"title": "Top 100 Music Videos US", "playlistId": "PL4fGSI1pDJn69On1f-8NAvX_CYlx7QyZc", "thumbnails": [{"url": "https://img/c1.jpg"}]},
+                    ],
+                    "genres": [
+                        {"title": "Top 50 Rock Music Videos US", "playlistId": "PL4fGSI1pDJn5LOptOQixqnzXNGjNXAgYY", "thumbnails": [{"url": "https://img/g1.jpg"}]},
+                    ],
+                    "artists": [
+                        {"title": "Meteora", "browseId": "MPREb_DOhy8PyMH41", "subscribers": "Linkin Park", "thumbnails": [{"url": "https://img/a1.jpg"}]},
+                        {"title": "Eminem", "browseId": "UCfM3zsQsOnfWNUppiycmBuw", "subscribers": "60M", "thumbnails": [{"url": "https://img/ar1.jpg"}]},
+                    ],
+                }
+
+        def _fake_pl_loader(pid: str, limit: int = 50) -> dict[str, Any]:
+            return {
+                "title": "Beast Mode Hip-Hop",
+                "author": {"name": "YouTube Music"},
+                "tracks": [
+                    {"videoId": "BM_TRACK_001", "title": "Till I Collapse", "artists": [{"name": "Eminem"}], "duration": "4:58"},
+                    {"videoId": "BM_TRACK_002", "title": "Stronger", "artists": [{"name": "Kanye West"}], "duration": "5:12"},
+                ],
+            }
+
+        mgr = ytm.YtMusicManager(
+            root_dir=self.tmp,
+            cube_client=self.cube,
+            default_target="cube",
+            allow_network=False,
+            ytm_factory=lambda: _BrowseYtm(),
+            playlist_loader=_fake_pl_loader,
+        )
+        mgr.like_track({"videoId": "LIKED_VID_01", "title": "In The Air Tonight (Live)", "artist": "Phil Collins"})
+
+        # Exercise manager directly and via Flask HTTP routes
+        home = mgr.get_browse_home(country="US")
+        self.assertTrue(home["ok"])
+        self.assertEqual(home["featuredMoods"][0]["title"], "Workout")
+        self.assertEqual(len(home["moods"]), 3)
+        self.assertEqual(len(home["genres"]), 2)
+        self.assertEqual(len(home["workoutPlaylists"]), 2)
+        self.assertEqual(home["workoutPlaylists"][0]["subtitle"], "YouTube Music")
+        self.assertEqual(len(home["trendingVideos"]), 1)
+        self.assertEqual(len(home["genreCharts"]), 1)
+        # Correctly routes MPREb_ to topAlbums and UC... to topArtists
+        self.assertEqual([a["browseId"] for a in home["topAlbums"]], ["MPREb_DOhy8PyMH41"])
+        self.assertEqual([a["browseId"] for a in home["topArtists"]], ["UCfM3zsQsOnfWNUppiycmBuw"])
+        self.assertIn("Phil Collins", home["forYou"]["artists"])
+        self.assertEqual(home["forYou"]["likedTracks"][0]["videoId"], "LIKED_VID_01")
+
+        # Second call uses cache (no extra ytm calls), while still reflecting fresh likes & cleaning dirty recent channels
+        calls_before = len(calls)
+        mgr.like_track({"videoId": "LIKED_VID_02", "title": "I Will Wait (Live)", "artist": "Mumford & Sons"})
+        self.cube.get_recent_history = lambda limit=15: [
+            {"videoId": "R1", "title": "In Da Club", "artist": "50 Cent - Topic"},
+            {"videoId": "R2", "title": "Here I Go Again", "artist": "Whitesnake TV"},
+            {"videoId": "R3", "title": "Pumped Up Kicks", "artist": "fosterthepeopleVEVO"},
+            {"videoId": "R4", "title": "Spam", "artist": "hema9qt"},
+            {"videoId": "R5", "title": "Rip", "artist": "낚시꾼 노이지🎣"},
+        ]
+        home2 = mgr.get_browse_home(country="US")
+        self.assertEqual(len(calls), calls_before)
+        self.assertIn("Mumford & Sons", home2["forYou"]["artists"])
+        self.assertIn("50 Cent", home2["forYou"]["artists"])
+        self.assertIn("Whitesnake", home2["forYou"]["artists"])
+        for bad in ("fosterthepeopleVEVO", "hema9qt", "낚시꾼 노이지🎣", "50 Cent - Topic"):
+            self.assertNotIn(bad, home2["forYou"]["artists"])
+
+        # Category drill-down & validation
+        cat = mgr.get_browse_category("p_rock", title="Rock")
+        self.assertTrue(cat["ok"])
+        self.assertEqual(cat["title"], "Rock")
+        self.assertEqual(cat["playlists"][0]["playlistId"], "RDCLAK5uy_rock1234567")
+        cat_bad = mgr.get_browse_category("")
+        self.assertFalse(cat_bad["ok"])
+
+        # Charts endpoint
+        ch = mgr.get_browse_charts(country="US")
+        self.assertTrue(ch["ok"])
+        self.assertEqual(ch["trendingVideos"][0]["title"], "Top 100 Music Videos US")
+
+        # 1-hop shuffle play public playlist
+        pl_res = mgr.play_public_playlist("RDCLAK5uy_workout12345", shuffle=True)
+        self.assertTrue(pl_res["ok"])
+        self.assertEqual(pl_res["title"], "Beast Mode Hip-Hop")
+        self.assertEqual(set(self.cube.queue), {"BM_TRACK_001", "BM_TRACK_002"})
+
+        # Flask HTTP route wiring check
+        svc = ac.ArmoryCamService(root_dir=self.tmp, voice_autostart=False)
+        svc.yt_music = mgr
+        app = ac.create_app(svc)
+        client = app.test_client()
+        r_h = client.get("/api/music/browse/home?country=US")
+        self.assertEqual(r_h.status_code, 200)
+        self.assertEqual(r_h.get_json()["workoutPlaylists"][0]["title"], "Beast Mode Hip-Hop")
+        r_c = client.get("/api/music/browse/category?params=p_rock&title=Rock")
+        self.assertEqual(r_c.status_code, 200)
+        self.assertEqual(r_c.get_json()["playlists"][0]["title"], "Arena Rock Anthems")
+        r_ch = client.get("/api/music/browse/charts?country=US")
+        self.assertEqual(r_ch.status_code, 200)
+        self.assertEqual(r_ch.get_json()["topAlbums"][0]["browseId"], "MPREb_DOhy8PyMH41")
+        r_p = client.post("/api/music/browse-playlist/RDCLAK5uy_workout12345/play", json={"shuffle": True})
+        self.assertEqual(r_p.status_code, 200)
+        self.assertTrue(r_p.get_json()["ok"])
 
 
 if __name__ == "__main__":

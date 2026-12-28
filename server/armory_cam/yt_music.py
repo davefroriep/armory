@@ -28,6 +28,24 @@ DEFAULT_SECRETS_PATH = Path(r"S:\ArmoryCam\tts_secrets.json")
 DEFAULT_GEMINI_MODEL = "gemini-flash-latest"
 VALID_MUSIC_TARGETS = ("cube", "pc")
 VALID_SEARCH_FILTERS = ("all", "videos", "songs", "artists", "albums", "playlists")
+FEATURED_BROWSE_PRIORITY = (
+    "workout",
+    "energize",
+    "hip-hop",
+    "rock",
+    "pop",
+    "dance & electronic",
+    "decades",
+    "metal",
+    "party",
+    "feel good",
+    "country & americana",
+    "chill",
+    "r&b & soul",
+    "indie & alternative",
+    "k-pop",
+    "focus",
+)
 
 try:
     from .cube_youtube import CubeYouTubeClient
@@ -785,7 +803,7 @@ class YtMusicManager:
         return {
             "openGymMix": "surprise",
             "autoHideSec": 10,
-            "showTargetToggle": True,
+            "showTargetToggle": False,
             "showWallboardNowPlaying": True,
             "quickMixes": [dict(m) for m in QUICK_MIX_PRESETS],
         }
@@ -2046,6 +2064,327 @@ class YtMusicManager:
             return res
         except Exception as exc:
             return {"ok": False, "error": f"Could not load playlist: {exc}"}
+
+    @staticmethod
+    def _norm_browse_playlist(raw: Any, *, default_sub: str = "") -> dict[str, Any] | None:
+        if not isinstance(raw, dict):
+            return None
+        raw_pid = str(raw.get("playlistId") or raw.get("browseId") or "").strip()
+        if raw_pid.startswith("VL") and len(raw_pid) > 4:
+            raw_pid = raw_pid[2:]
+        pid = extract_youtube_playlist_id(raw_pid)
+        if not pid:
+            return None
+        title = str(raw.get("title") or "").strip()
+        if not title:
+            return None
+        author_node = raw.get("author")
+        author = str(author_node.get("name") if isinstance(author_node, dict) else author_node or "").strip()
+        desc = str(raw.get("description") or "").strip()
+        sub = desc or author or default_sub
+        if sub.lower().startswith("playlist • "):
+            sub = sub[len("playlist • "):].strip()
+        return {
+            "title": title,
+            "playlistId": pid,
+            "thumb": _extract_ytm_thumb(raw),
+            "subtitle": sub[:80],
+        }
+
+    @classmethod
+    def _norm_charts_payload(cls, raw: Any) -> dict[str, list[dict[str, Any]]]:
+        data = raw if isinstance(raw, dict) else {}
+        trending_videos: list[dict[str, Any]] = []
+        seen_v: set[str] = set()
+        raw_vids = data.get("videos")
+        vid_items = raw_vids.get("items") if isinstance(raw_vids, dict) else raw_vids
+        for r in vid_items or []:
+            np = cls._norm_browse_playlist(r, default_sub="US Video Chart")
+            if np and np["playlistId"] not in seen_v:
+                seen_v.add(np["playlistId"])
+                trending_videos.append(np)
+
+        genre_charts: list[dict[str, Any]] = []
+        seen_g: set[str] = set()
+        raw_gen = data.get("genres")
+        gen_items = raw_gen.get("items") if isinstance(raw_gen, dict) else raw_gen
+        for r in gen_items or []:
+            np = cls._norm_browse_playlist(r, default_sub="US Top 50 Videos")
+            if np and np["playlistId"] not in seen_g:
+                seen_g.add(np["playlistId"])
+                genre_charts.append(np)
+
+        top_albums: list[dict[str, Any]] = []
+        top_artists: list[dict[str, Any]] = []
+        seen_al: set[str] = set()
+        seen_ar: set[str] = set()
+        raw_art = data.get("artists")
+        art_items = raw_art.get("items") if isinstance(raw_art, dict) else raw_art
+        for r in art_items or []:
+            if not isinstance(r, dict):
+                continue
+            bid = str(r.get("browseId") or "").strip()
+            title = str(r.get("title") or r.get("artist") or "").strip()
+            if not bid or not title:
+                continue
+            thumb = _extract_ytm_thumb(r)
+            sub = str(r.get("subscribers") or "").strip()
+            if bid.startswith("MPRE"):
+                if bid not in seen_al and len(top_albums) < 16:
+                    seen_al.add(bid)
+                    top_albums.append({"title": title, "browseId": bid, "thumb": thumb, "subtitle": sub})
+            elif bid not in seen_ar and len(top_artists) < 16:
+                seen_ar.add(bid)
+                top_artists.append({"name": title, "browseId": bid, "thumb": thumb, "subscribers": sub})
+
+        return {
+            "trendingVideos": trending_videos,
+            "genreCharts": genre_charts,
+            "topAlbums": top_albums,
+            "topArtists": top_artists,
+        }
+
+    def _build_for_you_snapshot(self) -> dict[str, Any]:
+        skip_art = {"fire tv youtube", "youtube music", "youtube", "various artists", ""}
+        recent = self._recent_snapshot()
+        with self._lock:
+            taste = json.loads(json.dumps(self._taste))
+        artists: list[str] = []
+        seen_a: set[str] = set()
+
+        def _clean_artist_name(raw_s: str, *, trusted: bool = False) -> str:
+            s = re.sub(r"\s+", " ", str(raw_s or "")).strip()[:64]
+            if not s:
+                return ""
+            s = re.sub(r"\s*[-–—]\s*Topic$", "", s, flags=re.I).strip()
+            s = re.sub(r"\s+(?:Official(?:\s+(?:Channel|Music|Video|Artist))?|TV|VEVO)$", "", s, flags=re.I).strip()
+            if not trusted:
+                # Reject glued YouTube uploader handles (e.g. 'fosterthepeopleVEVO', 'ROLEMODELVEVO', 'hema9qt')
+                if re.search(r"vevo$", s, flags=re.I):
+                    return ""
+                if re.search(r"[a-z]\d+[a-z]", s, flags=re.I):
+                    return ""
+                # Reject emojis or foreign fan-rip channel names from passive Cube history
+                if re.search(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]", s):
+                    return ""
+                if _NON_LATIN_RE.search(s):
+                    return ""
+            return s
+
+        def _add_artist(raw_a: Any, *, trusted: bool = False) -> None:
+            for part in re.split(r",|\bfeat\.?\b|\bft\.?\b", str(raw_a or ""), flags=re.I):
+                a = _clean_artist_name(part, trusted=trusted)
+                if not a:
+                    continue
+                low = a.lower()
+                if low in skip_art or low in seen_a or len(a) < 2:
+                    continue
+                seen_a.add(low)
+                artists.append(a)
+                if len(artists) >= 16:
+                    return
+
+        for a in taste.get("likedArtists") or []:
+            _add_artist(a, trusted=True)
+            if len(artists) >= 16:
+                break
+        if len(artists) < 16:
+            for v in reversed(taste.get("likedVideos") or []):
+                if isinstance(v, dict):
+                    _add_artist(v.get("artist"), trusted=True)
+                if len(artists) >= 16:
+                    break
+        if len(artists) < 16:
+            for r in recent:
+                if isinstance(r, dict):
+                    _add_artist(r.get("artist"), trusted=False)
+                if len(artists) >= 16:
+                    break
+
+        liked_tracks: list[dict[str, Any]] = []
+        for v in reversed(taste.get("likedVideos") or []):
+            if not isinstance(v, dict) or not v.get("videoId"):
+                continue
+            vid = str(v["videoId"])
+            liked_tracks.append({
+                "videoId": vid,
+                "title": str(v.get("title") or vid),
+                "artist": str(v.get("artist") or ""),
+                "thumb": str(v.get("thumb") or f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"),
+            })
+            if len(liked_tracks) >= 24:
+                break
+
+        return {
+            "artists": artists,
+            "likedTracks": liked_tracks,
+            "tasteStats": {
+                "likedCount": len(taste.get("likedVideos") or []),
+                "likedArtistsCount": len(taste.get("likedArtists") or []),
+                "bannedCount": len(taste.get("bannedVideos") or []) + len(taste.get("bannedArtists") or []),
+            },
+        }
+
+    def get_browse_home(self, *, country: str = "US") -> dict[str, Any]:
+        """Return live zero-auth YouTube Music Discover payload (Moods, Genres, Workout shelf, US Charts) + local For You."""
+        cc = re.sub(r"[^A-Za-z]", "", str(country or "US")).upper()[:2] or "US"
+        ckey = f"browse:home:{cc}"
+        base = self._cache_get(ckey, 1200.0)
+        if base is None:
+            try:
+                def _fetch_cats() -> dict[str, Any]:
+                    return self._ytm_factory().get_mood_categories() or {}
+
+                def _fetch_charts() -> dict[str, Any]:
+                    return self._ytm_factory().get_charts(cc) or {}
+
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    fut_cats = pool.submit(_fetch_cats)
+                    fut_charts = pool.submit(_fetch_charts)
+                    raw_cats = fut_cats.result(timeout=10.0)
+                    raw_charts = fut_charts.result(timeout=10.0)
+
+                moods: list[dict[str, Any]] = []
+                genres: list[dict[str, Any]] = []
+                all_by_low: dict[str, dict[str, Any]] = {}
+
+                if isinstance(raw_cats, dict):
+                    for sec_name, sec_items in raw_cats.items():
+                        is_genre = "genre" in str(sec_name).lower()
+                        bucket = genres if is_genre else moods
+                        for item in sec_items or []:
+                            if not isinstance(item, dict):
+                                continue
+                            t = str(item.get("title") or "").strip()
+                            p = str(item.get("params") or "").strip()
+                            if not t or not p:
+                                continue
+                            entry = {"title": t, "params": p, "group": "genre" if is_genre else "mood"}
+                            bucket.append(entry)
+                            all_by_low.setdefault(t.lower(), entry)
+
+                featured: list[dict[str, Any]] = []
+                seen_f: set[str] = set()
+                for key in FEATURED_BROWSE_PRIORITY:
+                    hit = all_by_low.get(key)
+                    if hit and hit["params"] not in seen_f:
+                        seen_f.add(hit["params"])
+                        featured.append(hit)
+                for entry in moods + genres:
+                    if len(featured) >= 14:
+                        break
+                    if entry["params"] not in seen_f:
+                        seen_f.add(entry["params"])
+                        featured.append(entry)
+
+                workout_playlists: list[dict[str, Any]] = []
+                wk = all_by_low.get("workout") or (featured[0] if featured else None)
+                if wk and wk.get("params"):
+                    try:
+                        raw_wk = self._ytm_factory().get_mood_playlists(wk["params"]) or []
+                        seen_wp: set[str] = set()
+                        for r in raw_wk:
+                            np = self._norm_browse_playlist(r, default_sub="YouTube Music")
+                            if np and np["playlistId"] not in seen_wp:
+                                seen_wp.add(np["playlistId"])
+                                workout_playlists.append(np)
+                            if len(workout_playlists) >= 12:
+                                break
+                    except Exception:
+                        pass
+
+                charts_norm = self._norm_charts_payload(raw_charts)
+                base = {
+                    "ok": True,
+                    "country": cc,
+                    "featuredMoods": featured,
+                    "moods": moods,
+                    "genres": genres,
+                    "workoutParams": wk["params"] if wk else "",
+                    "workoutPlaylists": workout_playlists,
+                    "trendingVideos": charts_norm["trendingVideos"],
+                    "genreCharts": charts_norm["genreCharts"],
+                    "topAlbums": charts_norm["topAlbums"],
+                    "topArtists": charts_norm["topArtists"],
+                }
+                if moods or genres or workout_playlists or charts_norm["trendingVideos"]:
+                    self._cache_set(ckey, base)
+            except Exception as exc:
+                return {
+                    "ok": False,
+                    "error": f"Could not load YouTube Music browse: {exc}",
+                    "forYou": self._build_for_you_snapshot(),
+                }
+        out = dict(base)
+        out["forYou"] = self._build_for_you_snapshot()
+        return out
+
+    def get_browse_category(self, params: str, *, title: str = "") -> dict[str, Any]:
+        """Fetch live curated YouTube Music playlists for a Mood or Genre category."""
+        clean_p = str(params or "").strip()
+        if not clean_p or len(clean_p) > 240:
+            return {"ok": False, "error": "Category params are required"}
+        ckey = f"browse:cat:{clean_p}"
+        cached = self._cache_get(ckey, 1800.0)
+        if cached is not None:
+            res = dict(cached)
+            if title:
+                res["title"] = str(title).strip()
+            return res
+        try:
+            raw_list = self._ytm_factory().get_mood_playlists(clean_p) or []
+            playlists: list[dict[str, Any]] = []
+            seen: set[str] = set()
+            for r in raw_list:
+                np = self._norm_browse_playlist(r, default_sub="YouTube Music")
+                if np and np["playlistId"] not in seen:
+                    seen.add(np["playlistId"])
+                    playlists.append(np)
+                if len(playlists) >= 48:
+                    break
+            res = {
+                "ok": True,
+                "params": clean_p,
+                "title": str(title or "").strip() or "Category",
+                "playlists": playlists,
+            }
+            if playlists:
+                self._cache_set(ckey, res)
+            return res
+        except Exception as exc:
+            return {"ok": False, "error": f"Could not load category: {exc}"}
+
+    def get_browse_charts(self, *, country: str = "US") -> dict[str, Any]:
+        """Fetch live YouTube Music charts (US Music Videos, Genre Top 50 Videos, Top Albums/Artists)."""
+        cc = re.sub(r"[^A-Za-z]", "", str(country or "US")).upper()[:2] or "US"
+        ckey = f"browse:charts:{cc}"
+        cached = self._cache_get(ckey, 1800.0)
+        if cached is not None:
+            return cached
+        try:
+            raw = self._ytm_factory().get_charts(cc) or {}
+            norm = self._norm_charts_payload(raw)
+            res = {"ok": True, "country": cc, **norm}
+            if norm["trendingVideos"] or norm["genreCharts"] or norm["topAlbums"]:
+                self._cache_set(ckey, res)
+            return res
+        except Exception as exc:
+            return {"ok": False, "error": f"Could not load charts: {exc}"}
+
+    def play_public_playlist(self, playlist_id: str, *, shuffle: bool = True) -> dict[str, Any]:
+        """Load a public YouTube Music playlist and start playing its videos atomically."""
+        page = self.get_public_playlist_page(playlist_id)
+        if not page.get("ok"):
+            return page
+        tracks = page.get("tracks") or []
+        vids = [str(t.get("videoId") or "") for t in tracks if isinstance(t, dict) and t.get("videoId")]
+        if not vids:
+            return {"ok": False, "error": "Playlist has no playable tracks"}
+        res = self.play_videos(vids, shuffle=shuffle, tracks=tracks)
+        if res.get("ok"):
+            res["title"] = page.get("title") or ""
+            res["playlistId"] = page.get("playlistId") or ""
+        return res
 
     def play_videos(
         self,
