@@ -3316,7 +3316,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     if (!Array.isArray(tracks) || !tracks.length) return '<div class="mu-empty">No tracks found</div>';
     return '<div class="mu-list">' + tracks.map((t, idx) => {
       const thumbHtml = t.thumb ? ('<img src="' + esc(t.thumb) + '" alt="" loading="lazy" decoding="async" width="40" height="40">') : '♪';
-      const meta = [t.artist, t.duration || t.plays].filter(Boolean).join(' · ');
+      const meta = [t.artist, t.duration, t.plays, t.year].filter(Boolean).join(' · ');
       return '<div class="mu-item">'
         + '<div class="mu-ithumb">' + thumbHtml + '</div>'
         + '<div class="mu-itxt" data-br-play="' + prefix + ':' + idx + '"><b>' + esc(t.title || t.videoId) + '</b><span>' + esc(meta) + '</span></div>'
@@ -3761,6 +3761,67 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     });
   };
 
+  let muDragScrollRaf = 0;
+  let muDragScrollVel = 0;
+  let muDragScrollEl = null;
+
+  const stopQueueAutoScroll = () => {
+    muDragScrollVel = 0;
+    if (muDragScrollRaf) {
+      cancelAnimationFrame(muDragScrollRaf);
+      muDragScrollRaf = 0;
+    }
+    muDragScrollEl = null;
+  };
+
+  const getQueueScroller = () => {
+    const tq = document.getElementById('muTabQueue');
+    if (tq && tq.scrollHeight > tq.clientHeight + 4) return tq;
+    const mb = document.getElementById('muBody');
+    if (mb && mb.scrollHeight > mb.clientHeight + 4) return mb;
+    return tq || mb;
+  };
+
+  const tickQueueAutoScroll = () => {
+    if (!muDragScrollVel || muDragFromIdx == null || !muDragScrollEl) {
+      muDragScrollRaf = 0;
+      return;
+    }
+    muDragScrollEl.scrollTop += muDragScrollVel;
+    muDragScrollRaf = requestAnimationFrame(tickQueueAutoScroll);
+  };
+
+  const updateQueueAutoScroll = (clientY) => {
+    if (muDragFromIdx == null) { stopQueueAutoScroll(); return; }
+    const sc = getQueueScroller();
+    if (!sc) { stopQueueAutoScroll(); return; }
+    const rect = sc.getBoundingClientRect();
+    const edge = 76;
+    let vel = 0;
+    if (clientY < rect.top + edge) {
+      const ratio = Math.min(1.5, Math.max(0.15, (rect.top + edge - clientY) / edge));
+      vel = -Math.round(4 + ratio * 16);
+    } else if (clientY > rect.bottom - edge) {
+      const ratio = Math.min(1.5, Math.max(0.15, (clientY - (rect.bottom - edge)) / edge));
+      vel = Math.round(4 + ratio * 16);
+    }
+    if (vel !== 0) {
+      muDragScrollEl = sc;
+      muDragScrollVel = vel;
+      if (!muDragScrollRaf) muDragScrollRaf = requestAnimationFrame(tickQueueAutoScroll);
+    } else {
+      stopQueueAutoScroll();
+    }
+  };
+
+  document.addEventListener('dragover', (ev) => {
+    if (muDragFromIdx != null) {
+      updateQueueAutoScroll(ev.clientY);
+    }
+  });
+  document.addEventListener('drop', () => stopQueueAutoScroll());
+  document.addEventListener('dragend', () => stopQueueAutoScroll());
+
   const renderQueue = (queue) => {
     const qArr = Array.isArray(queue) ? queue : [];
     const selIdx = qArr.findIndex((it) => it && it.selected);
@@ -3777,7 +3838,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       if (muQueueHdrLbl.textContent !== hlbl) muQueueHdrLbl.textContent = hlbl;
     }
     if (!muQueueList) return;
-    const sig = activeQ.map((it) => [it.index, it.videoId, it.selected ? 1 : 0, it.title || ''].join(':')).join('|');
+    const sig = activeQ.map((it) => [it.index, it.videoId, it.selected ? 1 : 0, it.title || '', it.plays || '', it.year || ''].join(':')).join('|');
     if (sig === muLastQueueSig) return;
     muLastQueueSig = sig;
     if (!activeQ.length) {
@@ -3790,14 +3851,14 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       const artHtml = (it.artist && it.artist !== 'Fire TV YouTube')
         ? '<a class="mu-artist-lnk" data-q-art="' + esc(it.artist) + '">' + esc(it.artist) + '</a>'
         : esc(it.artist || '');
-      const metaHtml = [artHtml, it.duration ? esc(it.duration) : ''].filter(Boolean).join(' · ');
+      const metaHtml = [artHtml, it.duration ? esc(it.duration) : '', it.plays ? esc(it.plays) : '', it.year ? esc(it.year) : ''].filter(Boolean).join(' · ');
       return '<div class="mu-item' + (it.selected ? ' sel' : '') + '" data-q-idx="' + it.index + '"' + (canDrag ? ' draggable="true"' : '') + '>'
         + (canDrag ? '<span class="mu-drag" title="Drag to reorder">⋮⋮</span>' : '')
         + '<div class="mu-ithumb">' + thumbHtml + '</div>'
         + '<div class="mu-itxt" data-q-jump="' + it.index + '"><b>' + (it.selected ? '▶ ' : '') + esc(it.title) + '</b><span>' + metaHtml + '</span></div>'
         + '<div class="mu-iact">'
-        + (visIdx > 1 ? '<button class="mu-btn sm" type="button" data-q-up="' + it.index + '" title="Move up">▲</button>' : '')
-        + (!it.selected && it.index < qArr.length - 1 ? '<button class="mu-btn sm" type="button" data-q-dn="' + it.index + '" title="Move down">▼</button>' : '')
+        + (!it.selected ? '<button class="mu-btn sm pri" type="button" data-q-jump="' + it.index + '" title="Play now (jump queue here)">▶</button>' : '')
+        + (!it.selected && visIdx > 1 ? '<button class="mu-btn sm" type="button" data-q-next="' + it.index + '" title="Move to Play Next">⏭ Next</button>' : '')
         + (!it.selected ? '<button class="mu-btn sm dng" type="button" data-q-rm="' + it.index + '" title="Remove">✕</button>' : '')
         + '</div></div>';
     }).join('');
@@ -3809,24 +3870,26 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       });
     });
     muQueueList.querySelectorAll('[data-q-jump]').forEach((el) => {
-      el.addEventListener('click', () => sendCtrl('jump', { index: Number(el.getAttribute('data-q-jump')) }));
-    });
-    muQueueList.querySelectorAll('[data-q-up]').forEach((el) => {
-      el.addEventListener('click', () => {
-        const i = Number(el.getAttribute('data-q-up'));
-        sendCtrl('move', { index: i, toIndex: Math.max(minDropIdx, i - 1) });
+      el.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        sendCtrl('jump', { index: Number(el.getAttribute('data-q-jump')) });
       });
     });
-    muQueueList.querySelectorAll('[data-q-dn]').forEach((el) => {
-      el.addEventListener('click', () => {
-        const i = Number(el.getAttribute('data-q-dn'));
-        sendCtrl('move', { index: i, toIndex: i + 1 });
+    muQueueList.querySelectorAll('[data-q-next]').forEach((el) => {
+      el.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const i = Number(el.getAttribute('data-q-next'));
+        muLastQueueSig = null;
+        sendCtrl('move', { index: i, toIndex: minDropIdx });
       });
     });
     muQueueList.querySelectorAll('[data-q-rm]').forEach((el) => {
-      el.addEventListener('click', () => sendCtrl('remove', { index: Number(el.getAttribute('data-q-rm')) }));
+      el.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        sendCtrl('remove', { index: Number(el.getAttribute('data-q-rm')) });
+      });
     });
-    // HTML5 Drag-and-Drop reordering for Up Next items
+    // HTML5 Drag-and-Drop reordering with smooth top/bottom edge auto-scroll
     muQueueList.querySelectorAll('.mu-item[draggable="true"]').forEach((row) => {
       row.addEventListener('dragstart', (ev) => {
         muDragFromIdx = Number(row.getAttribute('data-q-idx'));
@@ -3838,6 +3901,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       });
       row.addEventListener('dragover', (ev) => {
         if (muDragFromIdx == null) return;
+        updateQueueAutoScroll(ev.clientY);
         const targetIdx = Number(row.getAttribute('data-q-idx'));
         if (targetIdx < minDropIdx || targetIdx === muDragFromIdx) return;
         ev.preventDefault();
@@ -3852,6 +3916,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       });
       row.addEventListener('drop', (ev) => {
         ev.preventDefault();
+        stopQueueAutoScroll();
         const overTop = row.classList.contains('drag-over-top');
         row.classList.remove('drag-over-top', 'drag-over-bot');
         const fromIdx = muDragFromIdx;
@@ -3868,6 +3933,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       });
       row.addEventListener('dragend', () => {
         muDragFromIdx = null;
+        stopQueueAutoScroll();
         muQueueList.querySelectorAll('.mu-item').forEach((r) => r.classList.remove('dragging', 'drag-over-top', 'drag-over-bot'));
       });
     });
@@ -3958,7 +4024,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       const albLnk = (it.album && it.albumId)
         ? '<a class="mu-artist-lnk" data-sr-alb="' + esc(it.albumId) + '" data-sr-alblbl="' + esc(it.album) + '">' + esc(it.album) + '</a>'
         : '';
-      const metaHtml = [esc(it.kind || ''), artLnk, albLnk, esc(it.duration || it.plays || '')].filter(Boolean).join(' · ');
+      const metaHtml = [esc(it.kind || ''), artLnk, albLnk, esc(it.duration || ''), esc(it.plays || ''), esc(it.year || '')].filter(Boolean).join(' · ');
       return '<div class="mu-item' + (idx === 0 ? ' kb-sel' : '') + '">'
         + '<div class="mu-ithumb">' + thumbHtml + '</div>'
         + '<div class="mu-itxt" data-sr-play="' + idx + '"><b>' + esc(it.title) + '</b><span>' + metaHtml + '</span></div>'
@@ -4274,12 +4340,14 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       if (muTitle) muTitle.textContent = song.title;
       if (muArtist) {
         const aTxt = song.artist || (isCube ? 'Fire TV YouTube' : 'YouTube Music');
+        const extraMeta = [song.plays ? esc(song.plays) : '', song.year ? esc(song.year) : ''].filter(Boolean).join(' · ');
         if (song.artist && song.artist !== 'Fire TV YouTube') {
-          muArtist.innerHTML = '<a class="mu-artist-lnk" data-np-art="' + esc(song.artist) + '">' + esc(song.artist) + '</a>';
+          muArtist.innerHTML = '<a class="mu-artist-lnk" data-np-art="' + esc(song.artist) + '">' + esc(song.artist) + '</a>'
+            + (extraMeta ? (' <span style="color:var(--mut);font-weight:500">· ' + extraMeta + '</span>') : '');
           const lnk = muArtist.querySelector('[data-np-art]');
           if (lnk) lnk.addEventListener('click', () => openBrowse('artist', song.artist, song.artist));
         } else {
-          muArtist.textContent = aTxt;
+          muArtist.textContent = [aTxt, song.plays || '', song.year || ''].filter(Boolean).join(' · ');
         }
       }
       if (muArt) {

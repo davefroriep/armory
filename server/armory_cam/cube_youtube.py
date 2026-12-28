@@ -59,6 +59,33 @@ def _fmt_dur_sec(sec: float | int) -> str:
     return f"{h}:{m:02d}:{r:02d}" if h else f"{m}:{r:02d}"
 
 
+def _fmt_views_compact(val: Any) -> str:
+    """Format numeric view counts like 567638805 into compact '567M' / '1.5M' / '43K'."""
+    if val is None:
+        return ""
+    s = str(val).strip()
+    if not s:
+        return ""
+    if any(ch in s.upper() for ch in ("K", "M", "B")):
+        return re.sub(r"\s*(?:views?|plays?)\b", "", s, flags=re.I).strip()
+    digits = re.sub(r"[^\d]", "", s)
+    if not digits:
+        return ""
+    n = int(digits)
+    if n <= 0:
+        return ""
+    if n >= 1_000_000_000:
+        v = n / 1_000_000_000.0
+        return f"{v:.1f}B".replace(".0B", "B")
+    if n >= 1_000_000:
+        v = n / 1_000_000.0
+        return f"{v:.0f}M" if v >= 10 else f"{v:.1f}M".replace(".0M", "M")
+    if n >= 1_000:
+        v = n / 1_000.0
+        return f"{v:.0f}K" if v >= 10 else f"{v:.1f}K".replace(".0K", "K")
+    return str(n)
+
+
 def _yt_thumb(video_id: str) -> str:
     vid = str(video_id or "").strip()
     return f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg" if vid else ""
@@ -195,7 +222,13 @@ def _convert_ytmusicapi_row(row: dict[str, Any], default_kind: str) -> dict[str,
             thumb = str(last.get("url") or "").strip()
     if not thumb:
         thumb = _yt_thumb(vid)
-    views = str(row.get("views") or "").strip()
+    views = _fmt_views_compact(row.get("views") or "")
+    year = str(row.get("year") or "").strip()
+    if year and not re.match(r"^\d{4}$", year):
+        ym = re.search(r"\b(19\d{2}|20\d{2})\b", year)
+        year = ym.group(1) if ym else ""
+    cat = str(row.get("category") or "").strip().lower()
+    is_top = (cat == "top result")
     return {
         "resultType": "track",
         "videoId": vid,
@@ -208,18 +241,41 @@ def _convert_ytmusicapi_row(row: dict[str, Any], default_kind: str) -> dict[str,
         "duration": dur_text,
         "durationSec": _parse_dur_sec(dur_text),
         "plays": views,
+        "year": year,
         "thumb": thumb,
-        "isTopCard": False,
+        "isTopCard": is_top,
         "_rawSub": f"{kind} • {artist} • {views}",
     }
 
 
 def search_ytmusic_standalone(query: str, limit: int = 12, search_filter: str = "all") -> list[dict[str, Any]]:
-    """Zero-auth YouTube Music search returning Video and/or Song candidates."""
+    """Zero-auth YouTube Music search combining unfiltered Top Results + Video/Song filters."""
     q = str(query or "").strip()
     if not q:
         return []
     from ytmusicapi import YTMusic  # type: ignore[import-untyped]
+
+    def _run_unfiltered(want_kind: str | None) -> list[dict[str, Any]]:
+        try:
+            ytm = YTMusic()
+            rows = ytm.search(q, limit=12)
+            if not isinstance(rows, list):
+                return []
+            out: list[dict[str, Any]] = []
+            for r in rows:
+                if not isinstance(r, dict):
+                    continue
+                rt = str(r.get("resultType") or "").strip().lower()
+                if rt not in ("video", "song"):
+                    continue
+                if want_kind and rt != want_kind:
+                    continue
+                c = _convert_ytmusicapi_row(r, rt)
+                if c is not None:
+                    out.append(c)
+            return out
+        except Exception:
+            return []
 
     def _run_filter(filt: str, lim: int) -> list[dict[str, Any]]:
         try:
@@ -239,23 +295,32 @@ def search_ytmusic_standalone(query: str, limit: int = 12, search_filter: str = 
 
     filt_norm = str(search_filter or "all").strip().lower()
     want = max(8, min(20, int(limit or 12)))
-    if filt_norm == "videos":
-        return _run_filter("videos", want)
     if filt_norm == "songs":
         return _run_filter("songs", want)
+    if filt_norm == "videos":
+        # Unfiltered search captures YouTube Music's official 'Top result' music videos
+        # that filter='videos' frequently drops in favor of fan/lyrics re-uploads.
+        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="ytm-search") as pool:
+            f_top = pool.submit(_run_unfiltered, "video")
+            f_vid = pool.submit(_run_filter, "videos", want)
+            tops = f_top.result(timeout=12.0)
+            vids = f_vid.result(timeout=12.0)
+        return tops + vids
 
-    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="ytm-search") as pool:
+    with ThreadPoolExecutor(max_workers=3, thread_name_prefix="ytm-search") as pool:
+        f_top = pool.submit(_run_unfiltered, None)
         f_vid = pool.submit(_run_filter, "videos", want)
-        f_song = pool.submit(_run_filter, "songs", max(6, want - 2))
+        f_song = pool.submit(_run_filter, "songs", max(8, want))
+        tops = f_top.result(timeout=12.0)
         vids = f_vid.result(timeout=12.0)
         songs = f_song.result(timeout=12.0)
-    # Interleave so original rankings of both videos and songs stay represented
-    merged: list[dict[str, Any]] = []
+    # Place unfiltered Top Results first, then interleave songs and videos
+    merged: list[dict[str, Any]] = list(tops)
     for i in range(max(len(vids), len(songs))):
-        if i < len(vids):
-            merged.append(vids[i])
         if i < len(songs):
             merged.append(songs[i])
+        if i < len(vids):
+            merged.append(vids[i])
     return merged
 
 
@@ -291,6 +356,8 @@ class CubeYouTubeClient:
         self._meta_cache: dict[str, dict[str, Any]] = {}
         self._recent_history: list[dict[str, Any]] = []
         self._oembed_inflight: set[str] = set()
+        self._detail_inflight: set[str] = set()
+        self._detail_attempted: set[str] = set()
         self._load_meta_cache()
         self._load_recent_history()
 
@@ -433,12 +500,19 @@ class CubeYouTubeClient:
                 dur_sec = int(t.get("durationSec") or t.get("songDuration") or prev.get("durationSec") or _parse_dur_sec(dur_text) or 0)
                 if not dur_text and dur_sec > 0:
                     dur_text = _fmt_dur_sec(dur_sec)
+                plays_val = _fmt_views_compact(t.get("plays") or t.get("views") or prev.get("plays") or "")
+                year_raw = str(t.get("year") or prev.get("year") or "").strip()
+                if year_raw and not re.match(r"^\d{4}$", year_raw):
+                    ym = re.search(r"\b(19\d{2}|20\d{2})\b", year_raw)
+                    year_raw = ym.group(1) if ym else ""
                 entry = {
                     "videoId": vid,
                     "title": title[:160],
                     "artist": str(t.get("artist") or prev.get("artist") or "").strip()[:120],
                     "duration": dur_text,
                     "durationSec": dur_sec,
+                    "plays": plays_val,
+                    "year": year_raw,
                     "thumb": str(t.get("thumb") or t.get("imageSrc") or prev.get("thumb") or _yt_thumb(vid)).strip(),
                 }
                 if prev != entry:
@@ -446,6 +520,93 @@ class CubeYouTubeClient:
                     changed = True
             if changed:
                 self._save_meta_cache_locked()
+
+    def enrich_tracks_from_cache(self, tracks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Attach already-cached plays/year onto search/browse rows in O(1) without blocking."""
+        if not tracks:
+            return tracks
+        with self._lock:
+            for t in tracks:
+                if not isinstance(t, dict):
+                    continue
+                vid = str(t.get("videoId") or "").strip()
+                hit = self._meta_cache.get(vid)
+                if not hit:
+                    continue
+                if not t.get("plays") and hit.get("plays"):
+                    t["plays"] = hit["plays"]
+                if not t.get("year") and hit.get("year"):
+                    t["year"] = hit["year"]
+        return tracks
+
+    def _ensure_song_details_bg(self, video_ids: list[str], *, max_batch: int = 4) -> None:
+        """Background-hydrate missing `year` and `plays` via ytmusicapi.get_song() (cached on disk)."""
+        if not self._allow_network or self._search_fn is not search_ytmusic_standalone:
+            return
+        todo: list[str] = []
+        with self._lock:
+            for vid in video_ids:
+                if len(todo) >= max_batch:
+                    break
+                if not vid or not _VIDEO_ID_RE.match(vid):
+                    continue
+                if vid in self._detail_inflight or vid in self._detail_attempted:
+                    continue
+                hit = self._meta_cache.get(vid) or {}
+                if hit.get("year") and hit.get("plays"):
+                    continue
+                self._detail_inflight.add(vid)
+                self._detail_attempted.add(vid)
+                todo.append(vid)
+        if not todo:
+            return
+
+        def _worker() -> None:
+            updates: list[dict[str, Any]] = []
+            try:
+                from ytmusicapi import YTMusic  # type: ignore[import-untyped]
+                ytm = YTMusic()
+                for vid in todo:
+                    try:
+                        data = ytm.get_song(vid)
+                        if not isinstance(data, dict):
+                            continue
+                        vd = data.get("videoDetails") or {}
+                        mf = (data.get("microformat") or {}).get("microformatDataRenderer") or {}
+                        pub = str(mf.get("publishDate") or mf.get("uploadDate") or "").strip()
+                        ym = re.search(r"\b(19\d{2}|20\d{2})\b", pub)
+                        year = ym.group(1) if ym else ""
+                        plays = _fmt_views_compact(vd.get("viewCount") or "")
+                        with self._lock:
+                            prev = self._meta_cache.get(vid) or {}
+                        title = str(prev.get("title") or vd.get("title") or "").strip()
+                        if title == vid and vd.get("title"):
+                            title = str(vd.get("title") or "").strip()
+                        artist = str(prev.get("artist") or vd.get("author") or "").strip()
+                        if artist in ("", "Fire TV YouTube") and vd.get("author"):
+                            artist = str(vd.get("author") or "").strip()
+                        dur_sec = int(prev.get("durationSec") or vd.get("lengthSeconds") or 0)
+                        if title and (plays or year):
+                            updates.append({
+                                "videoId": vid,
+                                "title": title,
+                                "artist": artist,
+                                "durationSec": dur_sec,
+                                "plays": plays,
+                                "year": year,
+                            })
+                    except Exception:
+                        continue
+            except Exception:
+                pass
+            finally:
+                with self._lock:
+                    for vid in todo:
+                        self._detail_inflight.discard(vid)
+            if updates:
+                self.remember_tracks(updates)
+
+        threading.Thread(target=_worker, name="cube-yt-details", daemon=True).start()
 
     def _ensure_meta_bg(self, video_ids: list[str]) -> None:
         if not self._allow_network:
@@ -482,13 +643,18 @@ class CubeYouTubeClient:
         with self._lock:
             hit = self._meta_cache.get(video_id)
             if hit:
-                return dict(hit)
+                d = dict(hit)
+                d.setdefault("plays", "")
+                d.setdefault("year", "")
+                return d
         return {
             "videoId": video_id,
             "title": video_id,
             "artist": "Fire TV YouTube",
             "duration": "",
             "durationSec": 0,
+            "plays": "",
+            "year": "",
             "thumb": _yt_thumb(video_id),
         }
 
@@ -884,13 +1050,18 @@ class CubeYouTubeClient:
             err = self._last_error if not online else ""
 
         song: dict[str, Any] | None = None
+        hydrate_vids: list[str] = []
         if cur_vid:
             meta = self._meta_for(cur_vid)
             eff_dur = dur_sec or int(meta.get("durationSec") or 0)
+            if not meta.get("year") or not meta.get("plays"):
+                hydrate_vids.append(cur_vid)
             song = {
                 "videoId": cur_vid,
                 "title": meta["title"],
                 "artist": meta["artist"],
+                "plays": meta.get("plays") or "",
+                "year": meta.get("year") or "",
                 "isPaused": is_paused,
                 "songDuration": eff_dur,
                 "elapsedSeconds": elapsed,
@@ -899,8 +1070,11 @@ class CubeYouTubeClient:
             }
 
         queue: list[dict[str, Any]] = []
+        cur_pos = q_ids.index(cur_vid) if (cur_vid and cur_vid in q_ids) else 0
         for idx, qvid in enumerate(q_ids):
             m = self._meta_for(qvid)
+            if idx >= cur_pos and (not m.get("year") or not m.get("plays")) and len(hydrate_vids) < 12:
+                hydrate_vids.append(qvid)
             queue.append({
                 "index": idx,
                 "videoId": qvid,
@@ -908,9 +1082,13 @@ class CubeYouTubeClient:
                 "artist": m["artist"],
                 "duration": m["duration"],
                 "durationSec": m["durationSec"],
+                "plays": m.get("plays") or "",
+                "year": m.get("year") or "",
                 "thumb": m["thumb"],
                 "selected": bool(cur_vid and qvid == cur_vid),
             })
+        if hydrate_vids:
+            self._ensure_song_details_bg(hydrate_vids, max_batch=3)
 
         return {
             "ok": True,

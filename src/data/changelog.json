@@ -1,5 +1,15 @@
 [
   {
+    "tag": "v0.269",
+    "date": "2026-12-28",
+    "title": "Cleaner Official Music Search, View Count & Year Display, and Upgraded Queue Controls",
+    "changes": [
+      "Upgraded Wallboard Music and desktop /music search to pull YouTube Music's official Top Result alongside videos and songs, weight view counts more strongly among matching tracks, and filter out foreign-script and fan-reupload clutter across search and Watch Radio queues.",
+      "Added live view counts and cached release/upload years across Search results, Up Next Queue rows, Artist/Album tracks, and the Now Playing display, plus live Denon volume right inside the Wallboard Now Playing pill.",
+      "Replaced queue Up/Down buttons with direct ▶ Play Now (jump queue) and ⏭ Next (move to Play Next) buttons, and added smooth top/bottom edge auto-scroll when dragging tracks across long Up Next queues."
+    ]
+  },
+  {
     "tag": "v0.268",
     "date": "2026-12-28",
     "title": "Full-Screen Split-Screen Wallboard Music, Deep 50+ Queue, e1RM Calc & Keyboard Media Keys",

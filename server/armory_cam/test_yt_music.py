@@ -1530,6 +1530,46 @@ class TestTrackAMusicEngineAndVoice(unittest.TestCase):
         self.assertFalse(r_step.get_json()["softDucked"])
         self.assertEqual(denon_vol["abs"], 52.0)
 
+    def test_search_hygiene_view_ranking_and_radio_filter(self) -> None:
+        cands = [
+            {"videoId": "huAxCNf3ugc", "title": '[한화 구마유시 삽입곡] Kanye West - Stronger "난 맞을수록 강해지는 법이야"', "artist": "낚시꾼 노이지", "kind": "Video", "plays": "50K"},
+            {"videoId": "AO1iITF09OE", "title": "Kanye West - Stronger (Legendado)", "artist": "Dandhi", "kind": "Video", "plays": "192K"},
+            {"videoId": "t5Sd5c4o9UM", "title": "E.T. ft. Kanye West (Official Music Video)", "artist": "Katy Perry", "kind": "Video", "plays": "764M"},
+            {"videoId": "2ulp_AMut14", "title": "Stronger", "artist": "Kanye West", "kind": "Song", "plays": "776M"},
+            {"videoId": "PsO6ZnUZI0g", "title": "Stronger", "artist": "Kanye West", "kind": "Video", "plays": "567M", "year": "2009", "isTopCard": True},
+        ]
+        ranked = ytm.rank_search_results("Kanye West Stronger", cands, limit=5, prefer_video=True)
+        # Official Top Result music video #1, official 776M song #2, Korean fan edit dead last
+        self.assertEqual(ranked[0]["videoId"], "PsO6ZnUZI0g")
+        self.assertEqual(ranked[0]["plays"], "567M")
+        self.assertEqual(ranked[0]["year"], "2009")
+        self.assertEqual(ranked[1]["videoId"], "2ulp_AMut14")
+        self.assertEqual(ranked[-1]["videoId"], "huAxCNf3ugc")
+
+        # Watch Radio filter skips foreign-script & fan-junk uploads and keeps plays/year
+        class _MixedRadioYtm:
+            def get_watch_playlist(self, videoId: str, limit: int = 60, radio: bool = True) -> dict[str, Any]:
+                return {
+                    "tracks": [
+                        {"videoId": "huAxCNf3ugc", "title": "[한화 구마유시] Kanye West - Stronger", "artists": [{"name": "낚시꾼"}], "length": "5:12", "views": "50K"},
+                        {"videoId": "FPoKiGQzbSQ", "title": "フリークになる - Get Ur Freak On", "artists": [{"name": "Missy Elliott"}], "length": "3:56", "views": "12K"},
+                        {"videoId": "k07UzlJh8kM", "title": "50 Cent x Скриптонит - Привычка (CAR MUSIC)", "artists": [{"name": "Remix"}], "length": "3:10", "views": "200K"},
+                        {"videoId": "xFYQQPAOz7Y", "title": "Lose Yourself", "artists": [{"name": "Eminem"}], "length": "5:26", "views": "1.2B", "year": "2002"},
+                    ]
+                }
+
+        mgr = ytm.YtMusicManager(
+            root_dir=self.tmp,
+            cube_client=self.cube,
+            default_target="cube",
+            allow_network=False,
+            ytm_factory=lambda: _MixedRadioYtm(),
+        )
+        tracks = mgr._fetch_radio_tracks("PsO6ZnUZI0g", limit=10)
+        self.assertEqual([t["videoId"] for t in tracks], ["xFYQQPAOz7Y"])
+        self.assertEqual(tracks[0]["plays"], "1.2B")
+        self.assertEqual(tracks[0]["year"], "2002")
+
 
 if __name__ == "__main__":
     unittest.main()

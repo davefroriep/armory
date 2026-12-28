@@ -35,8 +35,16 @@ except ImportError:
     from cube_youtube import CubeYouTubeClient
 
 _MIX_QUERY_RE = re.compile(r"\b(?:mix|bootie|live|concert|set|remix|mashup|full album|dj|hour)\b", re.I)
-_NOVELTY_RE = re.compile(r"\b(?:instrumental|soundfont|karaoke|clean version|mario|8[- ]?bit|midi|slowed|reverb|sped up|nightcore|reaction|review|podcast)\b", re.I)
+_NOVELTY_RE = re.compile(r"\b(?:instrumental|soundfont|karaoke|clean version|mario|8[- ]?bit|midi|slowed|reverb|sped up|nightcore|reaction|review|podcast|bootleg)\b", re.I)
 _PROMO_RE = re.compile(r"\b(?:concert\s+premiere|is\s+coming|teaser|trailer|rejects?\s+from|news|announcement)\b", re.I)
+_FAN_JUNK_RE = re.compile(
+    r"(?:\b(?:legendado|subtitulad[ao]|tradu[çc][ãa]o|sub\s+espa[ñn]ol|letra|lyrics?|lyric\s+video|8d\s+audio|10d\s+audio|amv|sample\s+chops?|music\s*reaction|ai\s*cover|bardcore|studio\s+remake|vocal\s+version|backing\s+track|originally\s+performed\s+by|as\s+made\s+famous\s+by|car\s+music|dance\s*challenge|bass\s+boosted)\b|#shorts\b|#musicreaction\b|#aicover\b|한글자막|가사|和訳|на\s+русском)",
+    re.I,
+)
+# Non-Latin scripts (Hangul, CJK, Kana, Cyrillic, Arabic, Hebrew, Thai, Devanagari, Math stylized Unicode)
+_NON_LATIN_RE = re.compile(
+    r"[\u0400-\u04FF\u0590-\u05FF\u0600-\u06FF\u0900-\u097F\u0E00-\u0E7F\u1100-\u11FF\u3040-\u30FF\u3130-\u318F\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\U0001D400-\U0001D7FF]"
+)
 _VIBE_QUERY_RE = re.compile(
     r"\b(?:workout|gym|lifting|cardio|pump(?:\s*up)?|hype|energy|energetic|throwback|party|hits|rock|metal|hip\s*hop|rap|edm|electronic|dance|pop|country|80s|90s|2000s|00s|classic|modern|upbeat|mix\s+of)\b",
     re.I,
@@ -520,6 +528,18 @@ def _extract_search_candidates(data: Any) -> list[dict[str, Any]]:
     return out
 
 
+def is_foreign_or_fan_junk(title: str, artist: str = "", *, query: str = "") -> tuple[bool, bool]:
+    """Return (has_non_latin_script, has_fan_reupload_junk) for English-query hygiene filtering."""
+    q = str(query or "").strip()
+    t = str(title or "")
+    a = str(artist or "")
+    q_has_non_latin = bool(q and _NON_LATIN_RE.search(q))
+    has_foreign = (not q_has_non_latin) and bool(_NON_LATIN_RE.search(t) or _NON_LATIN_RE.search(a))
+    user_wants_junk = bool(q and (_FAN_JUNK_RE.search(q) or _NOVELTY_RE.search(q)))
+    has_junk = (not user_wants_junk) and bool(_FAN_JUNK_RE.search(t) or _NOVELTY_RE.search(t))
+    return has_foreign, has_junk
+
+
 def rank_search_results(
     query: str,
     candidates: list[dict[str, Any]],
@@ -527,19 +547,19 @@ def rank_search_results(
     *,
     prefer_video: bool = False,
 ) -> list[dict[str, Any]]:
-    """Deduplicate and rank YouTube Music search results cleanly for songs vs mixes."""
+    """Deduplicate and rank YouTube Music search results cleanly by relevance, hygiene, and views."""
     q_low = str(query or "").strip().lower()
     want_mix = bool(_MIX_QUERY_RE.search(q_low))
     q_tokens = [t for t in re.findall(r"[a-z0-9]+", q_low) if len(t) >= 2]
     user_wants_novelty = bool(_NOVELTY_RE.search(q_low))
     user_wants_promo = bool(_PROMO_RE.search(q_low))
+    user_wants_junk = bool(_FAN_JUNK_RE.search(q_low))
+    q_has_non_latin = bool(_NON_LATIN_RE.search(str(query or "")))
 
     dedup: dict[str, dict[str, Any]] = {}
     for idx, raw in enumerate(candidates):
         vid = str(raw.get("videoId") or "").strip()
         if not vid or not _VIDEO_ID_RE.match(vid):
-            continue
-        if vid in dedup:
             continue
         title = str(raw.get("title") or "").strip()
         artist = str(raw.get("artist") or "").strip()
@@ -553,31 +573,39 @@ def rank_search_results(
             score = 0.0
 
         if raw.get("isTopCard"):
-            score += 6.0
+            score += 14.0
 
         if prefer_video:
             if kl == "video":
-                score += 10.0 if want_mix else 8.5
+                score += 10.0 if want_mix else 6.5
             elif kl == "song":
-                score += 2.0 if want_mix else 5.0
+                score += 2.0 if want_mix else 4.5
         else:
             if kl == "song":
-                score += 2.0 if want_mix else 10.0
+                score += 2.0 if want_mix else 9.0
             elif kl == "video":
-                score += 9.0 if want_mix else 1.5
+                score += 9.0 if want_mix else 2.0
 
         hay = f"{title} {artist} {raw_sub}".lower()
         title_artist_low = f"{title} {artist}".lower()
-        title_low = title.lower()
         if q_tokens:
             hit_ta = sum(1 for t in q_tokens if t in title_artist_low)
-            hit_title = sum(1 for t in q_tokens if t in title_low)
             hit_any = sum(1 for t in q_tokens if t in hay)
-            score += hit_ta * 4.0 + hit_title * 0.5 + hit_any * 1.0
+            score += hit_ta * 5.0 + hit_any * 1.0
+            if hit_ta == len(q_tokens):
+                score += 10.0
+            elif hit_ta * 2 < len(q_tokens):
+                score -= 12.0
 
         if not user_wants_novelty and _NOVELTY_RE.search(title):
-            score -= 18.0
+            score -= 22.0
         if not user_wants_promo and _PROMO_RE.search(title):
+            score -= 14.0
+        if not user_wants_junk and _FAN_JUNK_RE.search(title):
+            score -= 24.0
+        if not q_has_non_latin and (_NON_LATIN_RE.search(title) or _NON_LATIN_RE.search(artist)):
+            score -= 32.0
+        if title.count("#") >= 2:
             score -= 10.0
 
         dur_text = str(raw.get("duration") or "")
@@ -585,17 +613,17 @@ def rank_search_results(
         if want_mix and 0 < dur_sec < 65:
             score -= 8.0
 
-        # Gentle logarithmic view-count tie-breaker (rewards viral official & live bangers; neutral when omitted)
+        # Strong logarithmic view-count ranking among matching results (official 50M-1B tracks rise cleanly)
         views = parse_view_count(str(raw.get("plays") or ""))
-        if views >= 10_000:
-            score += min(4.5, 0.75 * max(0.0, math.log10(float(views)) - 4.0))
+        if views >= 1_000:
+            score += min(14.0, 2.2 * max(0.0, math.log10(float(views)) - 3.0))
         elif 0 < views < 5_000:
-            score -= 3.0
+            score -= 5.0
 
         # Preserve slight preference for original YouTube Music ranking order on ties
         score -= idx * 0.08
 
-        dedup[vid] = {
+        cand_entry = {
             "resultType": "track",
             "videoId": vid,
             "title": title,
@@ -607,9 +635,18 @@ def rank_search_results(
             "duration": dur_text,
             "durationSec": dur_sec,
             "plays": str(raw.get("plays") or ""),
+            "year": str(raw.get("year") or "").strip(),
             "thumb": str(raw.get("thumb") or ""),
             "_score": score,
         }
+        prev = dedup.get(vid)
+        if prev is None or score > prev["_score"]:
+            if prev is not None:
+                if not cand_entry["plays"] and prev.get("plays"):
+                    cand_entry["plays"] = prev["plays"]
+                if not cand_entry["year"] and prev.get("year"):
+                    cand_entry["year"] = prev["year"]
+            dedup[vid] = cand_entry
 
     ranked = sorted(dedup.values(), key=lambda x: x["_score"], reverse=True)
     out: list[dict[str, Any]] = []
@@ -1689,6 +1726,10 @@ class YtMusicManager:
                 ranked = rank_search_results(q, cands, limit=limit, prefer_video=(filt != "songs"))
                 if hasattr(self._cube, "remember_tracks"):
                     self._cube.remember_tracks(ranked)
+                if hasattr(self._cube, "enrich_tracks_from_cache"):
+                    self._cube.enrich_tracks_from_cache(ranked)
+                if hasattr(self._cube, "_ensure_song_details_bg"):
+                    self._cube._ensure_song_details_bg([r["videoId"] for r in ranked[:5]], max_batch=3)
                 return {"ok": True, "query": q, "filter": filt, "target": "cube", "results": ranked}
             except Exception as exc:
                 return {"ok": False, "filter": filt, "target": "cube", "error": str(exc), "results": []}
@@ -2076,9 +2117,14 @@ class YtMusicManager:
                 "artist": art_name[:120],
                 "artistId": art_id,
                 "duration": dur,
+                "plays": str(r.get("views") or "").strip(),
+                "year": str(r.get("year") or "").strip(),
                 "thumb": thumb,
             }
             if self._is_track_banned(cand):
+                continue
+            has_foreign, has_junk = is_foreign_or_fan_junk(title, art_name)
+            if has_foreign or has_junk:
                 continue
             seen.add(vid)
             out.append(cand)
