@@ -671,6 +671,7 @@ def _parse_resumed_passthrough(act: str) -> tuple[bool, bool]:
 
     Only inspects `mResumedActivity` / `topResumedActivity` lines when present so paused/stopped
     `PassthroughPlayerActivity` tasks lingering in the Fire TV backstack are never misread as active HDMI.
+    Empty or non-activity output (e.g. error/stub text) returns `(False, False)` so callers fail safe.
     """
     text = str(act or "").strip()
     if not text:
@@ -681,7 +682,11 @@ def _parse_resumed_passthrough(act: str) -> tuple[bool, bool]:
     ]
     if resumed_lines:
         return True, any("PassthroughPlayerActivity" in ln for ln in resumed_lines)
-    return True, ("PassthroughPlayerActivity" in text)
+    if "PassthroughPlayerActivity" in text:
+        return True, True
+    if "Activity" in text or "activity" in text:
+        return True, False
+    return False, False
 
 
 def parse_adb_activity_dump(raw: str) -> dict[str, Any]:

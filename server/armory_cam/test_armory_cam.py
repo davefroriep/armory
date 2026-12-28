@@ -22348,7 +22348,11 @@ console.log('CUBE_OK');
 
             unknown_hdmi_dump = (
                 "---PWR---\nmWakefulness=Awake\nDisplay Power: state=ON\n"
-                "---TVIN---\n  inputId: com.mediatek.tis/.HdmiInputService/HW9\n"
+                "---TVIN---\n"
+                "com.mediatek.tis/.HdmiInputService/HW2\n"
+                "com.mediatek.tis/.HdmiInputService/HW3\n"
+                "com.mediatek.tis/.HdmiInputService/HW4\n"
+                "  inputId: com.mediatek.tis/.HdmiInputService/HW4\n"
                 "---ACT---\n  mResumedActivity: ActivityRecord{def u0 com.amazon.tv.inputpreference.service/.PassthroughPlayerActivity}\n"
                 "---MS---\n---AUD---\n"
             )
