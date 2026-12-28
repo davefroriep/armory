@@ -708,6 +708,7 @@ export const WALLBOARD_HTML = `<!doctype html>
   body.mu-solo #app, body.mu-solo #recHalo, body.mu-solo #clipLayer, body.mu-solo #wbReplay, body.mu-solo #ptt, body.mu-solo #wbNpPill, body.mu-solo #muEdge, body.mu-solo #muTab, body.mu-solo #muBackdrop, body.mu-solo #muPinBtn, body.mu-solo #muWktPill, body.mu-solo #wbExMenu, body.mu-solo #wbExModalBg { display:none !important; }
   body.mu-solo .mu-panel { position:fixed; inset:0; width:100vw; max-width:1360px; margin:0 auto; border-left:1px solid var(--line); border-right:1px solid var(--line); }
   @media (min-width:960px) {
+    .mu-tabs { display:none !important; }
     #muTabQueueBtn { display:none !important; }
     .mu-body { display:grid; grid-template-columns:minmax(0,1.45fr) minmax(340px,1fr); gap:14px; overflow:hidden; align-items:stretch; }
     .mu-col-left { overflow-y:auto; min-height:0; padding-right:4px; }
@@ -861,7 +862,7 @@ export const WALLBOARD_HTML = `<!doctype html>
     <div class="mu-art" id="muArt">♫</div>
     <div class="mu-meta">
       <div class="mu-title" id="muTitle">Nothing playing</div>
-      <div class="mu-artist" id="muArtist">Search a track or pick a playlist</div>
+      <div class="mu-artist" id="muArtist">Search a track or pick a mix</div>
       <div class="mu-seek-row">
         <span id="muElapsed">0:00</span>
         <div class="mu-seek" id="muSeek"><div class="mu-seek-fill" id="muSeekFill"></div></div>
@@ -893,7 +894,6 @@ export const WALLBOARD_HTML = `<!doctype html>
   <div class="mu-picker" id="muPicker" hidden></div>
   <div class="mu-tabs">
     <button class="mu-tab-btn active" data-mu-tab="search" type="button">Search</button>
-    <button class="mu-tab-btn" data-mu-tab="playlists" type="button">Playlists</button>
     <button class="mu-tab-btn" data-mu-tab="queue" id="muTabQueueBtn" type="button">Queue</button>
   </div>
   <div class="mu-body" id="muBody">
