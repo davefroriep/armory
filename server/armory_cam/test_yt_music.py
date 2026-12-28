@@ -1457,6 +1457,79 @@ class TestTrackAMusicEngineAndVoice(unittest.TestCase):
         self.assertGreater(len(ex_items), 100)
         self.assertTrue(any(e["id"] == "barbell-bench-press" for e in ex_items))
 
+    def test_deep_radio_queue_expansion_and_denon_soft_duck_toggle(self) -> None:
+        class FakeRadioYtm:
+            def get_watch_playlist(self, videoId: str = "", limit: int = 60, radio: bool = True) -> dict[str, Any]:
+                return {
+                    "playlistId": f"RDAMVM{videoId}",
+                    "tracks": [
+                        {
+                            "videoId": f"RAD{i:08d}",
+                            "title": f"Radio Track {i}",
+                            "artists": [{"name": f"Band {i}", "id": f"UCband{i:06d}"}],
+                            "length": "3:20",
+                            "thumbnail": [{"url": f"https://img/r{i}.jpg"}],
+                        }
+                        for i in range(1, 55)
+                    ],
+                }
+
+        self.mgr._ytm_factory = lambda: FakeRadioYtm()  # type: ignore[assignment]
+        self.mgr._has_custom_ytm = True
+        svc = ac.ArmoryCamService(root_dir=self.tmp, voice_autostart=False)
+        svc.yt_music = self.mgr
+        # Stub Denon live state + fast_set_volume_abs + fast_step_volume_abs for deterministic soft-duck testing
+        denon_vol = {"abs": 68.0, "muted": False}
+
+        def fake_live(force: bool = False) -> dict[str, Any]:
+            return {"ok": True, "power": "ON", "volumeAbs": denon_vol["abs"], "volumeDb": denon_vol["abs"] - 80.0, "muted": denon_vol["muted"]}
+
+        def fake_set(val: float) -> dict[str, Any]:
+            denon_vol["abs"] = float(val)
+            return {"ok": True, "volumeAbs": denon_vol["abs"], "state": fake_live()}
+
+        def fake_step(delta: float, base_abs: float | None = None) -> dict[str, Any]:
+            denon_vol["abs"] = float((base_abs if base_abs is not None else denon_vol["abs"]) + delta)
+            return {"ok": True, "volumeAbs": denon_vol["abs"], "state": fake_live()}
+
+        svc.house_audio.denon.get_live_remote_state = fake_live  # type: ignore[method-assign]
+        svc.house_audio.denon.fast_set_volume_abs = fake_set  # type: ignore[method-assign]
+        svc.house_audio.denon.fast_step_volume_abs = fake_step  # type: ignore[method-assign]
+
+        app = ac.create_app(svc)
+        client = app.test_client()
+
+        # 1) POST /api/music/queue/more expands queue by 25 tracks atomically
+        self.cube.cur_vid = "_1oO4wzPCmE"
+        self.cube.queue = ["_1oO4wzPCmE"]
+        r_more = client.post("/api/music/queue/more", json={"count": 25})
+        self.assertEqual(r_more.status_code, 200)
+        mj = r_more.get_json()
+        self.assertTrue(mj["ok"])
+        self.assertEqual(mj["added"], 25)
+        self.assertGreaterEqual(mj["total"], 26)
+
+        # 2) POST /api/audio/vol {softDuck: true} ducks 68 -> 50 (-18 dB), second press restores 68
+        r_d1 = client.post("/api/audio/vol", json={"softDuck": True, "dropDb": 18, "floorAbs": 28})
+        self.assertEqual(r_d1.status_code, 200)
+        d1 = r_d1.get_json()
+        self.assertTrue(d1["softDucked"])
+        self.assertEqual(d1["volumeAbs"], 50.0)
+
+        r_d2 = client.post("/api/audio/vol", json={"softDuck": True})
+        self.assertEqual(r_d2.status_code, 200)
+        d2 = r_d2.get_json()
+        self.assertFalse(d2["softDucked"])
+        self.assertEqual(d2["volumeAbs"], 68.0)
+
+        # 3) Manual volume step while ducked clears saved restore cleanly
+        client.post("/api/audio/vol", json={"softDuck": True})
+        self.assertEqual(denon_vol["abs"], 50.0)
+        r_step = client.post("/api/audio/vol", json={"delta": 2})
+        self.assertEqual(r_step.status_code, 200)
+        self.assertFalse(r_step.get_json()["softDucked"])
+        self.assertEqual(denon_vol["abs"], 52.0)
+
 
 if __name__ == "__main__":
     unittest.main()

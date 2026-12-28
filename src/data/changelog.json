@@ -1,5 +1,16 @@
 [
   {
+    "tag": "v0.268",
+    "date": "2026-12-28",
+    "title": "Full-Screen Split-Screen Wallboard Music, Deep 50+ Queue, e1RM Calc & Keyboard Media Keys",
+    "changes": [
+      "Upgraded Wallboard Music to 100% full-screen split-screen (hiding the background Wallboard while open for smoother scrolling and lower RAM usage on the Toshiba Fire TV, with a live Rest/Set/HR status chip in the header).",
+      "Removed the bottom-left 'Say ...' voice hint bar on the Wallboard so it never overlaps the Now Playing pill.",
+      "Expanded Cube queues to 50–100 scrollable tracks via YouTube Music Radio padding, automatic low-water refill, and a +25 More button in Up Next.",
+      "Added Logitech keyboard media & function key controls across Wallboard and Music (F3 Search, F4 e1RM + Standard Calculator with Epley/Brzycki/Lombardi formulas, F5 Music toggle, F6 Prev, F7 Play/Pause, F8 Next, F9 Denon relative hard-duck toggle, F10/F11 Denon volume)."
+    ]
+  },
+  {
     "tag": "v0.267",
     "date": "2026-12-28",
     "title": "Auto-Clip Outage Recovery, Wallboard Controls & Split-Screen Music Browse",

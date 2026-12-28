@@ -35,7 +35,7 @@ DIAL_ORIGIN = "https://www.youtube.com"
 DIAL_NS = {"d": "urn:dial-multiscreen-org:schemas:dial"}
 DEFAULT_DEVICE_NAME = "Armory Wallboard"
 DEFAULT_IDLE_DISCONNECT_SEC = 300.0
-MAX_PLAYLIST_SEND = 50
+MAX_PLAYLIST_SEND = 100
 
 _VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,20}$")
 
@@ -1009,6 +1009,51 @@ class CubeYouTubeClient:
                 timeout=8.0,
             ))
             return {"ok": ok, "started": clean[0], "total": len(clean), "target": "cube"}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc), "target": "cube"}
+
+    def append_videos(self, video_ids: list[str]) -> dict[str, Any]:
+        """Atomically append tracks to the active Cube queue preserving currentTime (zero 'Video added' toast spam)."""
+        incoming = [str(v).strip() for v in (video_ids or []) if _VIDEO_ID_RE.match(str(v).strip())]
+        if not incoming:
+            return {"ok": False, "error": "No valid videoIds to append"}
+        conn = self.ensure_connected(auto_launch=False)
+        if not conn.get("ok"):
+            return conn
+        with self._lock:
+            cur_vid = self._video_id
+            q_ids = list(self._queue_ids)
+            elapsed = self._current_elapsed_locked()
+        if not cur_vid:
+            return self.play_playlist(incoming)
+        cur_idx = q_ids.index(cur_vid) if cur_vid in q_ids else 0
+        tail = list(q_ids[cur_idx:]) if q_ids else [cur_vid]
+        if not tail or tail[0] != cur_vid:
+            tail = [cur_vid] + [v for v in tail if v != cur_vid]
+        seen = set(tail)
+        added = 0
+        for v in incoming:
+            if len(tail) >= MAX_PLAYLIST_SEND:
+                break
+            if v not in seen:
+                seen.add(v)
+                tail.append(v)
+                added += 1
+        if added == 0:
+            return {"ok": True, "added": 0, "total": len(tail), "target": "cube"}
+        params: dict[str, str] = {
+            "videoId": cur_vid,
+            "videoIds": ",".join(tail[:MAX_PLAYLIST_SEND]),
+            "currentIndex": "0",
+        }
+        if elapsed > 0:
+            params["currentTime"] = str(elapsed)
+        try:
+            ok = bool(self._run_coro(self._send_cmd_async("setPlaylist", params), timeout=8.0))
+            if ok:
+                with self._lock:
+                    self._queue_ids = tail[:MAX_PLAYLIST_SEND]
+            return {"ok": ok, "added": added, "total": len(tail), "target": "cube"}
         except Exception as exc:
             return {"ok": False, "error": str(exc), "target": "cube"}
 

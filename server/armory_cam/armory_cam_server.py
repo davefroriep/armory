@@ -21287,6 +21287,17 @@ def create_app(service: ArmoryCamService) -> Flask:
         shuf = bool(body.get("shuffle", False))
         return _music_json(service.yt_music.play_videos(vids, shuffle=shuf, tracks=tracks))
 
+    @app.post("/api/music/queue/more")
+    def api_music_queue_more() -> tuple[Response, int]:
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return _music_json({"ok": False, "error": "Invalid payload"}, 400)
+        try:
+            cnt = max(5, min(60, int(body.get("count") or 25)))
+        except (TypeError, ValueError):
+            cnt = 25
+        return _music_json(service.yt_music.expand_queue(count=cnt))
+
     @app.post("/api/music/play")
     def api_music_play() -> tuple[Response, int]:
         body = request.get_json(silent=True) or {}
@@ -21438,6 +21449,9 @@ def create_app(service: ArmoryCamService) -> Flask:
         resp.headers["Cache-Control"] = "no-store"
         return resp
 
+    _soft_duck_lock = threading.Lock()
+    _soft_duck_state: dict[str, Any] = {"restoreAbs": None, "duckedToAbs": None}
+
     @app.get("/api/audio/vol")
     def api_audio_vol_get() -> tuple[Response, int]:
         st = service._enrich_denon_monitor_out(service.house_audio.denon.get_live_remote_state(force=False))
@@ -21455,6 +21469,8 @@ def create_app(service: ArmoryCamService) -> Flask:
                     if ds.get("on") is not None:
                         fan_on = bool(ds.get("on"))
                         break
+        with _soft_duck_lock:
+            sd_restore = _soft_duck_state["restoreAbs"]
         payload = {
             "ok": bool(st.get("ok")),
             "power": st.get("power") or "",
@@ -21463,6 +21479,8 @@ def create_app(service: ArmoryCamService) -> Flask:
             "volumeDb": st.get("volumeDb"),
             "volumeMaxAbs": st.get("volumeMaxAbs", 80.0),
             "muted": bool(st.get("muted")),
+            "softDucked": sd_restore is not None,
+            "softDuckRestoreAbs": sd_restore,
             "surround": st.get("surround") or "",
             "activePreset": st.get("activePreset") or "",
             "monitorOut": st.get("monitorOut") or "",
@@ -21483,19 +21501,62 @@ def create_app(service: ArmoryCamService) -> Flask:
         if not isinstance(body, dict):
             return jsonify({"ok": False, "error": "Invalid payload"}), 400
         denon = service.house_audio.denon
-        if "muted" in body:
+        soft_ducked_flag = False
+        soft_restore_val: float | None = None
+        if body.get("softDuck"):
+            try:
+                drop_db = max(6.0, min(35.0, float(body.get("dropDb", 18.0))))
+            except (TypeError, ValueError):
+                drop_db = 18.0
+            try:
+                floor_abs = max(10.0, min(50.0, float(body.get("floorAbs", 28.0))))
+            except (TypeError, ValueError):
+                floor_abs = 28.0
+            with _soft_duck_lock:
+                saved_abs = _soft_duck_state["restoreAbs"]
+            if saved_abs is not None:
+                res = denon.fast_set_volume_abs(float(saved_abs))
+                if res.get("ok"):
+                    with _soft_duck_lock:
+                        _soft_duck_state["restoreAbs"] = None
+                        _soft_duck_state["duckedToAbs"] = None
+                    res = {**res, "message": f"Restored Vol {int(round(float(saved_abs)))}"}
+            else:
+                live_st = denon.get_live_remote_state(force=False)
+                cur_raw = live_st.get("volumeAbs")
+                if not live_st.get("ok") or cur_raw is None:
+                    return jsonify({"ok": False, "error": "Denon unreachable"}), 502
+                cur_abs = float(cur_raw)
+                eff_drop = drop_db if cur_abs > (floor_abs + 8.0) else min(drop_db, 12.0)
+                target_abs = max(18.0, min(cur_abs - 4.0, max(floor_abs, cur_abs - eff_drop))) if cur_abs > 22.0 else max(10.0, cur_abs - 6.0)
+                target_abs = round(target_abs * 2.0) / 2.0
+                res = denon.fast_set_volume_abs(target_abs)
+                if res.get("ok"):
+                    with _soft_duck_lock:
+                        _soft_duck_state["restoreAbs"] = cur_abs
+                        _soft_duck_state["duckedToAbs"] = target_abs
+                    soft_ducked_flag = True
+                    soft_restore_val = cur_abs
+                    res = {**res, "message": f"Ducked {int(round(cur_abs))} → {int(round(target_abs))}"}
+        elif "muted" in body:
             res = denon.fast_set_mute(bool(body.get("muted")))
         elif "value" in body:
             try:
                 val = float(body["value"])
             except (TypeError, ValueError):
                 return jsonify({"ok": False, "error": "Invalid volume value"}), 400
+            with _soft_duck_lock:
+                _soft_duck_state["restoreAbs"] = None
+                _soft_duck_state["duckedToAbs"] = None
             res = denon.fast_set_volume_abs(val)
         elif "delta" in body:
             try:
                 delta = float(body["delta"])
             except (TypeError, ValueError):
                 return jsonify({"ok": False, "error": "Invalid volume delta"}), 400
+            with _soft_duck_lock:
+                _soft_duck_state["restoreAbs"] = None
+                _soft_duck_state["duckedToAbs"] = None
             base_raw = body.get("baseAbs")
             base_val: float | None = None
             if base_raw is not None:
@@ -21505,9 +21566,11 @@ def create_app(service: ArmoryCamService) -> Flask:
                     base_val = None
             res = denon.fast_step_volume_abs(delta, base_abs=base_val)
         else:
-            return jsonify({"ok": False, "error": "Provide value, delta, or muted"}), 400
+            return jsonify({"ok": False, "error": "Provide value, delta, muted, or softDuck"}), 400
         service.house_audio.invalidate_probe_cache()
         st = res.get("state") if isinstance(res.get("state"), dict) else {}
+        with _soft_duck_lock:
+            sd_now = _soft_duck_state["restoreAbs"]
         out = {
             "ok": bool(res.get("ok")),
             "via": res.get("via") or "",
@@ -21515,6 +21578,8 @@ def create_app(service: ArmoryCamService) -> Flask:
             "volumeDb": st.get("volumeDb", res.get("volumeDb")),
             "volumeMaxAbs": st.get("volumeMaxAbs", 80.0),
             "muted": bool(st.get("muted", res.get("muted", False))),
+            "softDucked": bool(soft_ducked_flag or (sd_now is not None)),
+            "softDuckRestoreAbs": soft_restore_val if soft_restore_val is not None else sd_now,
             "power": st.get("power") or "",
             "message": res.get("message") or "",
             "seq": st.get("seq", 0),

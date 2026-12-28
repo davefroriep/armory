@@ -503,9 +503,13 @@ export const WALLBOARD_HTML = `<!doctype html>
   .mu-edge { position:fixed; top:0; right:0; width:12px; height:100dvh; z-index:45; background:transparent; }
   .mu-tab { position:fixed; top:50%; right:0; transform:translateY(-50%); z-index:46; width:30px; height:64px; border-radius:12px 0 0 12px; border:1px solid rgba(56,189,248,.4); border-right:none; background:rgba(15,23,36,.78); color:#7dd3fc; font-size:20px; cursor:pointer; display:flex; align-items:center; justify-content:center; opacity:.45; transition:opacity .18s, width .18s, background .18s; padding:0; }
   .mu-tab:hover, .mu-edge:hover + .mu-tab { opacity:.98; width:38px; background:rgba(20,31,49,.95); color:#fff; }
-  .mu-backdrop { position:fixed; inset:0; z-index:60; background:rgba(3,6,12,.78); }
-  .mu-panel { position:fixed; top:0; right:0; height:100dvh; width:min(860px,94vw); z-index:61; background:#0b1220; border-left:2px solid #243550; display:flex; flex-direction:column; color:var(--txt); contain:layout style paint; }
+  .mu-backdrop { position:fixed; inset:0; z-index:60; background:#070b12; }
+  .mu-panel { position:fixed; inset:0; width:100vw; height:100dvh; z-index:61; background:#0b1220; display:flex; flex-direction:column; color:var(--txt); contain:layout style paint; }
   .mu-panel[hidden], .mu-backdrop[hidden] { display:none !important; }
+  body.mu-fs-open #app, body.mu-fs-open #clipLayer, body.mu-fs-open #wbNpPill { display:none !important; }
+  .mu-wkt-pill { font-size:12px; font-weight:800; padding:4px 10px; border-radius:999px; border:1px solid rgba(56,189,248,.45); background:rgba(56,189,248,.14); color:#bae6fd; cursor:pointer; white-space:nowrap; max-width:300px; overflow:hidden; text-overflow:ellipsis; }
+  .mu-wkt-pill:hover { border-color:#fff; color:#fff; }
+  .mu-wkt-pill[hidden] { display:none !important; }
   .mu-hdr { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:12px 16px; border-bottom:1px solid var(--line); background:var(--card); flex-shrink:0; flex-wrap:wrap; contain:layout paint; }
   .mu-hdr-l { display:flex; align-items:center; gap:8px; min-width:0; flex-wrap:wrap; }
   .mu-hdr-l b { font-size:16px; letter-spacing:.1em; white-space:nowrap; }
@@ -656,20 +660,56 @@ export const WALLBOARD_HTML = `<!doctype html>
   .wb-ex-opt:hover, .wb-ex-opt.act { border-color:var(--blue); background:rgba(56,189,248,.18); color:#fff; }
   .wb-ex-opt b { font-size:14px; font-weight:700; }
   .wb-ex-opt span { font-size:11.5px; color:var(--mut); text-transform:uppercase; }
-  .wb-cmd-toast { position:fixed; left:50%; bottom:16px; transform:translateX(-50%); z-index:59; padding:7px 15px; border-radius:999px; background:rgba(11,18,32,.94); border:1.5px solid var(--blue); color:#e0f2fe; font-size:13px; font-weight:800; pointer-events:none; max-width:90vw; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .wb-cmd-toast { position:fixed; left:50%; bottom:16px; transform:translateX(-50%); z-index:85; padding:8px 16px; border-radius:999px; background:rgba(11,18,32,.96); border:1.5px solid var(--blue); color:#e0f2fe; font-size:14px; font-weight:800; pointer-events:none; max-width:90vw; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .wb-cmd-toast.err { border-color:var(--red); color:#fecaca; }
   .wb-cmd-toast[hidden] { display:none !important; }
 
+  /* F4 e1RM + Standard Calculator popup */
+  .calc-bg { position:fixed; inset:0; z-index:75; background:rgba(3,6,12,.82); display:flex; align-items:center; justify-content:center; padding:14px; }
+  .calc-bg[hidden] { display:none !important; }
+  .calc-box { width:min(520px,96vw); background:#0b1220; border:1.5px solid #2c4366; border-radius:16px; padding:14px 16px; display:flex; flex-direction:column; gap:11px; color:var(--txt); }
+  .calc-hdr { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+  .calc-hdr b { font-size:16px; letter-spacing:.06em; }
+  .calc-tabs { display:inline-flex; background:var(--card2); border:1px solid var(--line); border-radius:9px; overflow:hidden; }
+  .calc-tabs button { background:transparent; border:0; color:var(--mut); padding:5px 12px; font-size:12.5px; font-weight:800; cursor:pointer; }
+  .calc-tabs button.act { background:rgba(56,189,248,.22); color:#e0f2fe; }
+  .e1rm-inputs { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  .e1rm-field { display:flex; flex-direction:column; gap:4px; }
+  .e1rm-field label { font-size:11px; font-weight:800; letter-spacing:.08em; text-transform:uppercase; color:var(--blue); }
+  .e1rm-field input { background:#080e1a; color:#fff; border:1.5px solid var(--line); border-radius:10px; padding:9px 12px; font-size:20px; font-weight:900; font-variant-numeric:tabular-nums; outline:none; width:100%; }
+  .e1rm-field input:focus { border-color:var(--blue); }
+  .e1rm-avg { display:flex; align-items:baseline; justify-content:space-between; gap:10px; padding:10px 14px; border-radius:12px; background:rgba(56,189,248,.14); border:1.5px solid rgba(56,189,248,.5); }
+  .e1rm-avg small { font-size:11.5px; font-weight:800; letter-spacing:.08em; text-transform:uppercase; color:#93c5fd; }
+  .e1rm-avg b { font-size:32px; font-weight:900; font-variant-numeric:tabular-nums; color:#fff; line-height:1; }
+  .e1rm-algos { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
+  .e1rm-algo { background:var(--card2); border:1px solid var(--line); border-radius:11px; padding:9px 10px; text-align:center; display:flex; flex-direction:column; gap:2px; }
+  .e1rm-algo small { font-size:11px; font-weight:800; letter-spacing:.06em; text-transform:uppercase; color:var(--mut); }
+  .e1rm-algo b { font-size:22px; font-weight:900; font-variant-numeric:tabular-nums; color:#fff; }
+  .e1rm-algo em { font-style:normal; font-size:10.5px; color:var(--mut); }
+  .e1rm-pcts { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:5px; }
+  .e1rm-pct { background:#080e1a; border:1px solid var(--line); border-radius:8px; padding:5px 4px; text-align:center; font-variant-numeric:tabular-nums; }
+  .e1rm-pct small { display:block; font-size:10px; font-weight:700; color:var(--mut); }
+  .e1rm-pct b { display:block; font-size:13.5px; font-weight:800; color:#bae6fd; }
+  .calc-disp { background:#080e1a; border:1.5px solid var(--line); border-radius:11px; padding:10px 14px; text-align:right; font-variant-numeric:tabular-nums; }
+  .calc-expr { font-size:12px; color:var(--mut); min-height:16px; }
+  .calc-val { font-size:30px; font-weight:900; color:#fff; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .calc-keys { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:7px; }
+  .calc-key { background:var(--card2); border:1px solid var(--line); border-radius:10px; padding:11px 8px; color:#fff; font-size:17px; font-weight:800; cursor:pointer; }
+  .calc-key:hover { border-color:var(--blue); background:#192840; }
+  .calc-key.op { background:rgba(56,189,248,.16); border-color:rgba(56,189,248,.45); color:#bae6fd; }
+  .calc-key.eq { background:rgba(34,197,94,.22); border-color:rgba(34,197,94,.55); color:#dcfce7; }
+  .calc-key.clr { background:rgba(239,68,68,.15); border-color:rgba(239,68,68,.42); color:#fecaca; }
+
   body.mu-solo { background:#070b12; }
-  body.mu-solo #app, body.mu-solo #recHalo, body.mu-solo #clipLayer, body.mu-solo #wbReplay, body.mu-solo #ptt, body.mu-solo #wbNpPill, body.mu-solo #muEdge, body.mu-solo #muTab, body.mu-solo #muBackdrop, body.mu-solo #muPinBtn, body.mu-solo #wbExMenu, body.mu-solo #wbExModalBg { display:none !important; }
-  body.mu-solo .mu-panel { position:fixed; inset:0; width:100vw; max-width:1320px; margin:0 auto; border-left:1px solid var(--line); border-right:1px solid var(--line); }
+  body.mu-solo #app, body.mu-solo #recHalo, body.mu-solo #clipLayer, body.mu-solo #wbReplay, body.mu-solo #ptt, body.mu-solo #wbNpPill, body.mu-solo #muEdge, body.mu-solo #muTab, body.mu-solo #muBackdrop, body.mu-solo #muPinBtn, body.mu-solo #muWktPill, body.mu-solo #wbExMenu, body.mu-solo #wbExModalBg { display:none !important; }
+  body.mu-solo .mu-panel { position:fixed; inset:0; width:100vw; max-width:1360px; margin:0 auto; border-left:1px solid var(--line); border-right:1px solid var(--line); }
   @media (min-width:960px) {
-    body.mu-solo #muTabQueueBtn { display:none !important; }
-    body.mu-solo .mu-body { display:grid; grid-template-columns:minmax(0,1.55fr) minmax(320px,1fr); gap:14px; overflow:hidden; align-items:stretch; }
-    body.mu-solo .mu-col-left { overflow-y:auto; min-height:0; padding-right:4px; }
-    body.mu-solo #muTabQueue { display:flex !important; flex-direction:column; overflow-y:auto; min-height:0; }
-    body.mu-solo #muTabQueue[hidden] { display:flex !important; }
-    body.mu-solo #muTabQueue > .mu-box { flex:1; }
+    #muTabQueueBtn { display:none !important; }
+    .mu-body { display:grid; grid-template-columns:minmax(0,1.45fr) minmax(340px,1fr); gap:14px; overflow:hidden; align-items:stretch; }
+    .mu-col-left { overflow-y:auto; min-height:0; padding-right:4px; }
+    #muTabQueue { display:flex !important; flex-direction:column; overflow-y:auto; min-height:0; }
+    #muTabQueue[hidden] { display:flex !important; }
+    #muTabQueue > .mu-box { flex:1; }
   }
   @media (max-width:640px) {
     .mu-panel { width:100vw; max-width:100vw; border-left:none; }
@@ -734,8 +774,69 @@ export const WALLBOARD_HTML = `<!doctype html>
   </div>
 </div>
 <div class="wb-cmd-toast" id="wbCmdToast" hidden></div>
+<div class="calc-bg" id="wbCalcBg" hidden>
+  <div class="calc-box" role="dialog" aria-modal="true" aria-label="e1RM & Calculator">
+    <div class="calc-hdr">
+      <b>🏋️ ARMORY CALC</b>
+      <div class="calc-tabs">
+        <button type="button" class="act" data-calc-tab="e1rm">e1RM</button>
+        <button type="button" data-calc-tab="std">Calculator</button>
+      </div>
+      <button class="mu-btn sm" id="wbCalcClose" type="button" title="Close (Esc / F4)">✕</button>
+    </div>
+    <div id="wbCalcE1rm">
+      <div class="e1rm-inputs">
+        <div class="e1rm-field">
+          <label for="e1rmW">Weight (lb)</label>
+          <input id="e1rmW" type="text" inputmode="none" autocomplete="off" spellcheck="false" placeholder="225">
+        </div>
+        <div class="e1rm-field">
+          <label for="e1rmR">Reps</label>
+          <input id="e1rmR" type="text" inputmode="none" autocomplete="off" spellcheck="false" placeholder="8">
+        </div>
+      </div>
+      <div class="e1rm-avg" style="margin-top:10px">
+        <small>3-Formula Avg e1RM</small>
+        <b id="e1rmAvgVal">—</b>
+      </div>
+      <div class="e1rm-algos" style="margin-top:9px">
+        <div class="e1rm-algo"><small>Epley</small><b id="e1rmEpley">—</b><em>W × (1 + R/30)</em></div>
+        <div class="e1rm-algo"><small>Brzycki</small><b id="e1rmBrzycki">—</b><em>W × 36/(37−R)</em></div>
+        <div class="e1rm-algo"><small>Lombardi</small><b id="e1rmLombardi">—</b><em>W × R^0.10</em></div>
+      </div>
+      <div class="e1rm-pcts" id="e1rmPcts" style="margin-top:9px"></div>
+    </div>
+    <div id="wbCalcStd" hidden>
+      <div class="calc-disp">
+        <div class="calc-expr" id="calcExpr"></div>
+        <div class="calc-val" id="calcVal">0</div>
+      </div>
+      <div class="calc-keys" style="margin-top:9px">
+        <button class="calc-key clr" type="button" data-ck="C">C</button>
+        <button class="calc-key op" type="button" data-ck="BS">⌫</button>
+        <button class="calc-key op" type="button" data-ck="%">%</button>
+        <button class="calc-key op" type="button" data-ck="/">÷</button>
+        <button class="calc-key" type="button" data-ck="7">7</button>
+        <button class="calc-key" type="button" data-ck="8">8</button>
+        <button class="calc-key" type="button" data-ck="9">9</button>
+        <button class="calc-key op" type="button" data-ck="*">×</button>
+        <button class="calc-key" type="button" data-ck="4">4</button>
+        <button class="calc-key" type="button" data-ck="5">5</button>
+        <button class="calc-key" type="button" data-ck="6">6</button>
+        <button class="calc-key op" type="button" data-ck="-">−</button>
+        <button class="calc-key" type="button" data-ck="1">1</button>
+        <button class="calc-key" type="button" data-ck="2">2</button>
+        <button class="calc-key" type="button" data-ck="3">3</button>
+        <button class="calc-key op" type="button" data-ck="+">+</button>
+        <button class="calc-key" type="button" data-ck="0" style="grid-column:span 2">0</button>
+        <button class="calc-key" type="button" data-ck=".">.</button>
+        <button class="calc-key eq" type="button" data-ck="=">=</button>
+      </div>
+    </div>
+  </div>
+</div>
 <div class="mu-edge" id="muEdge" aria-hidden="true"></div>
-<button class="mu-tab" id="muTab" type="button" title="Open Music (M or hover right edge)">♫</button>
+<button class="mu-tab" id="muTab" type="button" title="Open Music (M, F5, or hover right edge)">♫</button>
 <div class="mu-backdrop" id="muBackdrop" hidden></div>
 <aside class="mu-panel" id="muPanel" hidden aria-label="Armory Music">
   <div class="mu-hdr">
@@ -743,10 +844,11 @@ export const WALLBOARD_HTML = `<!doctype html>
       <b>♫ ARMORY MUSIC</b>
       <span class="mu-seg" id="muTargetSeg" hidden><button type="button" data-mu-tgt="cube" class="act">Cube</button><button type="button" data-mu-tgt="pc">PC</button></span>
       <span class="mu-st off" id="muStatus">Offline</span>
+      <button class="mu-wkt-pill" id="muWktPill" type="button" hidden title="Return to Workout Wallboard"></button>
       <button class="mu-btn sm pri" id="muLaunchBtn" type="button" hidden>Launch YouTube</button>
     </div>
     <div class="mu-hdr-r">
-      <button class="mu-btn sm" id="muPinBtn" type="button" title="Pin sidebar open (disable 10s auto-hide)" aria-pressed="false">📌</button>
+      <button class="mu-btn sm" id="muPinBtn" type="button" title="Pin music open (disable 10s auto-hide)" aria-pressed="false">📌</button>
       <button class="mu-btn sm" id="muGearBtn" type="button" title="Music Settings">⚙</button>
     </div>
   </div>
@@ -778,7 +880,8 @@ export const WALLBOARD_HTML = `<!doctype html>
         <span class="mu-dvol-val" id="muDenonVolVal">--</span>
         <button class="mu-btn sm" type="button" data-dvol="1">+1</button>
         <button class="mu-btn sm" type="button" data-dvol="3">+3</button>
-        <button class="mu-btn sm" id="muDenonMute" type="button" title="Mute Denon">🔇</button>
+        <button class="mu-btn sm" id="muDenonDuck" type="button" title="Hard Duck Denon -18 dB (F9)">🔉 Duck</button>
+        <button class="mu-btn sm" id="muDenonMute" type="button" title="Hard Mute Denon">🔇</button>
       </span>
       <label class="mu-vol" id="muVolWrap">🔊 <input id="muVol" type="range" min="0" max="100" value="50"><span id="muVolVal">50</span></label>
     </div>
@@ -900,7 +1003,10 @@ export const WALLBOARD_HTML = `<!doctype html>
       <div class="mu-box">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
           <div class="mu-box-lbl" id="muQueueHdrLbl">Up Next</div>
-          <button class="mu-btn sm dng" id="muClearQ" type="button">Clear</button>
+          <div style="display:flex;gap:6px">
+            <button class="mu-btn sm pri" id="muLoadMoreQ" type="button" title="Append 25 more tracks to queue">+25 More</button>
+            <button class="mu-btn sm dng" id="muClearQ" type="button">Clear</button>
+          </div>
         </div>
         <div class="mu-list" id="muQueueList"><div class="mu-empty">Queue is empty</div></div>
       </div>
@@ -1819,6 +1925,35 @@ function formatVoiceBannerText(raw, wakeWord) {
   return m[1] + (cur || inner) + m[3];
 }
 
+let deferredWallboardRender = false;
+
+function updateMusicWorkoutPill(st) {
+  const pill = document.getElementById('muWktPill');
+  if (!pill) return;
+  if (!st || st.mode === 'standby' || document.body.classList.contains('mu-solo')) {
+    pill.hidden = true;
+    return;
+  }
+  const bits = [];
+  if (st.mode === 'lift' && st.lift) {
+    if (st.lift.hold && st.lift.hold.active) {
+      bits.push('HOLD ' + st.lift.hold.remainingSec + 's');
+    } else if (st.lift.rest && st.lift.rest.active) {
+      bits.push((st.lift.rest.over ? 'GO +' : 'REST ') + mmss(Math.abs(st.lift.rest.remainingSec)));
+    }
+    const cur = st.lift.current;
+    if (cur && cur.exName) bits.push(cur.exName + ' · S' + cur.setNumber);
+    else if (st.lift.title) bits.push(st.lift.title);
+  } else if (st.mode === 'cardio' && st.cardio) {
+    bits.push(st.cardio.phase || st.cardio.title || 'Cardio');
+    if (st.cardio.countdownText) bits.push(st.cardio.countdownText);
+  }
+  if (st.hr && st.hr.fresh && st.hr.bpm) bits.push('♥ ' + st.hr.bpm);
+  if (!bits.length) { pill.hidden = true; return; }
+  pill.textContent = bits.join(' · ');
+  pill.hidden = false;
+}
+
 function render(st) {
   if (!st) return;
   if (st.htmlVersion && window.__WB_HTML_VER && st.htmlVersion !== window.__WB_HTML_VER) {
@@ -1827,6 +1962,15 @@ function render(st) {
   }
   lastState = st;
   markFresh();
+  updateMusicWorkoutPill(st);
+  const hr0 = st.hr || {};
+  const hrColor0 = ZCOL[hr0.zone || 0] || '#fff';
+  syncReplay(st, hr0, hrColor0);
+  if (document.body.classList.contains('mu-fs-open') && !(st.replay && st.replay.url)) {
+    deferredWallboardRender = true;
+    return;
+  }
+  deferredWallboardRender = false;
   const app = document.getElementById('app');
   const nowStr = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: true });
   const modePill = st.mode === 'lift' && st.lift
@@ -1872,7 +2016,6 @@ function render(st) {
   };
   const rm = readyMap[hr.readiness || 'idle'];
   const hrHtml = '<section class="card hr-card"><div><div class="kicker">POLAR H10 HEARTRATE</div><div class="hr-bpm" style="color:' + hrColor + '">' + (hr.fresh && hr.bpm ? hr.bpm : '--') + '</div>' + (hr.fresh && hr.bpm ? '<div class="cur-meta">Zone ' + hr.zone + ' · ' + hr.pctMax + '% HRmax</div>' : '') + '</div><div class="hr-ready ' + rm[0] + '"><div>' + rm[1] + '</div>' + (rm[2] ? '<div style="font-size:.7em;opacity:.85;margin-top:4px">' + rm[2] + '</div>' : '') + '</div></section>';
-  syncReplay(st, hr, hrColor);
 
   if (st.mode === 'cardio' && st.cardio) {
     if (renderedMode !== 'cardio') {
@@ -1993,7 +2136,6 @@ function render(st) {
           rawR: s.rawReps != null ? s.rawReps : (rSet ? rSet.r : null),
         });
       }).join('') + '</div>'
-      + (stCard.isActive && stCard.voiceHint ? renderVoiceBar(stCard.voiceHint) : '')
       + '</section>';
   };
 
@@ -2252,6 +2394,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(() => { cmdToast.hidden = true; }, isErr ? 3500 : 2200);
   };
+  window.__wbShowToast = showToast;
 
   async function sendRemoteCmd(action, payload) {
     if (isLocalPreview) return { ok: false, error: 'Offline preview' };
@@ -2547,6 +2690,8 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   }
 
   document.addEventListener('keydown', (ev) => {
+    const calcBg = document.getElementById('wbCalcBg');
+    if (calcBg && !calcBg.hidden) return;
     const muP = document.getElementById('muPanel');
     if (muP && !muP.hidden) return;
     if (exModalBg && !exModalBg.hidden) {
@@ -2657,6 +2802,211 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   });
 })();
 
+/* ---- F4 e1RM + Standard Calculator Popup ---- */
+(() => {
+  const calcBg = document.getElementById('wbCalcBg');
+  const calcClose = document.getElementById('wbCalcClose');
+  const e1rmPane = document.getElementById('wbCalcE1rm');
+  const stdPane = document.getElementById('wbCalcStd');
+  const e1rmW = document.getElementById('e1rmW');
+  const e1rmR = document.getElementById('e1rmR');
+  const e1rmAvgVal = document.getElementById('e1rmAvgVal');
+  const e1rmEpley = document.getElementById('e1rmEpley');
+  const e1rmBrzycki = document.getElementById('e1rmBrzycki');
+  const e1rmLombardi = document.getElementById('e1rmLombardi');
+  const e1rmPcts = document.getElementById('e1rmPcts');
+  const calcExpr = document.getElementById('calcExpr');
+  const calcVal = document.getElementById('calcVal');
+  if (!calcBg) return;
+
+  let calcTab = 'e1rm';
+  let curStr = '0';
+  let accVal = null;
+  let pendingOp = '';
+  let resetNext = false;
+
+  const fmtLb = (n) => (n != null && isFinite(n) && n > 0) ? (Math.round(n) + ' lb') : '—';
+
+  const recomputeE1rm = () => {
+    const w = parseFloat((e1rmW && e1rmW.value || '').trim());
+    const r = parseFloat((e1rmR && e1rmR.value || '').trim());
+    if (!(w > 0) || !(r >= 1)) {
+      if (e1rmAvgVal) e1rmAvgVal.textContent = '—';
+      if (e1rmEpley) e1rmEpley.textContent = '—';
+      if (e1rmBrzycki) e1rmBrzycki.textContent = '—';
+      if (e1rmLombardi) e1rmLombardi.textContent = '—';
+      if (e1rmPcts) e1rmPcts.innerHTML = '';
+      return;
+    }
+    const epley = r === 1 ? w : w * (1 + r / 30);
+    const brzycki = r === 1 ? w : (r < 37 ? (w * 36 / (37 - r)) : null);
+    const lombardi = r === 1 ? w : (w * Math.pow(r, 0.10));
+    const vals = [epley, brzycki, lombardi].filter((v) => v != null && isFinite(v));
+    const avg = vals.length ? (vals.reduce((a, b) => a + b, 0) / vals.length) : 0;
+    if (e1rmAvgVal) e1rmAvgVal.textContent = fmtLb(avg);
+    if (e1rmEpley) e1rmEpley.textContent = fmtLb(epley);
+    if (e1rmBrzycki) e1rmBrzycki.textContent = brzycki != null ? fmtLb(brzycki) : 'N/A';
+    if (e1rmLombardi) e1rmLombardi.textContent = fmtLb(lombardi);
+    if (e1rmPcts && avg > 0) {
+      e1rmPcts.innerHTML = [95, 90, 85, 80, 75, 70].map((pct) => {
+        const raw = Math.round(avg * (pct / 100));
+        return '<div class="e1rm-pct"><small>' + pct + '%</small><b>' + raw + '</b></div>';
+      }).join('');
+    }
+  };
+
+  const paintStd = () => {
+    if (calcVal) calcVal.textContent = curStr;
+    if (calcExpr) {
+      const sym = pendingOp === '*' ? '×' : pendingOp === '/' ? '÷' : pendingOp === '-' ? '−' : pendingOp;
+      calcExpr.textContent = (accVal != null && pendingOp) ? (accVal + ' ' + sym) : '';
+    }
+  };
+
+  const applyOp = (a, b, op) => {
+    if (op === '+') return a + b;
+    if (op === '-') return a - b;
+    if (op === '*') return a * b;
+    if (op === '/') return b === 0 ? 0 : (a / b);
+    return b;
+  };
+
+  const fmtNum = (n) => {
+    if (!isFinite(n)) return '0';
+    const r = Math.round(n * 100000) / 100000;
+    return String(r);
+  };
+
+  const pressCalcKey = (k) => {
+    if (k === 'C') { curStr = '0'; accVal = null; pendingOp = ''; resetNext = false; paintStd(); return; }
+    if (k === 'BS') {
+      if (resetNext) { curStr = '0'; resetNext = false; }
+      else curStr = curStr.length > 1 ? curStr.slice(0, -1) : '0';
+      paintStd();
+      return;
+    }
+    if (k === '%') {
+      const v = parseFloat(curStr) || 0;
+      curStr = fmtNum(accVal != null && pendingOp ? (accVal * v / 100) : (v / 100));
+      paintStd();
+      return;
+    }
+    if (/^[0-9]$/.test(k)) {
+      if (resetNext || curStr === '0') { curStr = k; resetNext = false; }
+      else if (curStr.length < 12) curStr += k;
+      paintStd();
+      return;
+    }
+    if (k === '.') {
+      if (resetNext) { curStr = '0.'; resetNext = false; }
+      else if (curStr.indexOf('.') < 0) curStr += '.';
+      paintStd();
+      return;
+    }
+    if (k === '+' || k === '-' || k === '*' || k === '/') {
+      const curNum = parseFloat(curStr) || 0;
+      if (accVal != null && pendingOp && !resetNext) {
+        accVal = applyOp(accVal, curNum, pendingOp);
+        curStr = fmtNum(accVal);
+      } else {
+        accVal = curNum;
+      }
+      pendingOp = k;
+      resetNext = true;
+      paintStd();
+      return;
+    }
+    if (k === '=' || k === 'Enter') {
+      if (accVal != null && pendingOp) {
+        const curNum = parseFloat(curStr) || 0;
+        curStr = fmtNum(applyOp(accVal, curNum, pendingOp));
+        accVal = null;
+        pendingOp = '';
+        resetNext = true;
+        paintStd();
+      }
+    }
+  };
+
+  const setCalcTab = (tab) => {
+    calcTab = tab === 'std' ? 'std' : 'e1rm';
+    calcBg.querySelectorAll('[data-calc-tab]').forEach((b) => {
+      b.classList.toggle('act', b.getAttribute('data-calc-tab') === calcTab);
+    });
+    if (e1rmPane) e1rmPane.hidden = calcTab !== 'e1rm';
+    if (stdPane) stdPane.hidden = calcTab !== 'std';
+    if (calcTab === 'e1rm' && e1rmW) {
+      setTimeout(() => { try { e1rmW.focus(); e1rmW.select(); } catch {} }, 30);
+    }
+  };
+
+  const prefillFromActiveLift = () => {
+    if (!lastState || lastState.mode !== 'lift' || !lastState.lift || !lastState.lift.stage) return;
+    const sts = lastState.lift.stage.stations || [];
+    const st = sts.find((x) => x.isActive) || sts[0];
+    if (!st || !Array.isArray(st.sets)) return;
+    const slot = st.sets.find((x) => x.state === 'active') || st.sets.find((x) => x.rawWeight > 0 && x.rawReps > 0);
+    if (slot && e1rmW && e1rmR) {
+      if (slot.rawWeight > 0) e1rmW.value = String(slot.rawWeight);
+      if (slot.rawReps > 0) e1rmR.value = String(slot.rawReps);
+    }
+  };
+
+  const closeCalc = () => {
+    if (calcBg.hidden) return false;
+    calcBg.hidden = true;
+    return true;
+  };
+
+  const toggleCalc = () => {
+    if (!calcBg.hidden) { closeCalc(); return; }
+    prefillFromActiveLift();
+    recomputeE1rm();
+    calcBg.hidden = false;
+    setCalcTab('e1rm');
+  };
+
+  window.__armoryToggleCalc = toggleCalc;
+  window.__armoryCloseCalc = closeCalc;
+
+  calcBg.querySelectorAll('[data-calc-tab]').forEach((b) => {
+    b.addEventListener('click', () => setCalcTab(b.getAttribute('data-calc-tab')));
+  });
+  if (calcClose) calcClose.addEventListener('click', closeCalc);
+  calcBg.addEventListener('click', (ev) => { if (ev.target === calcBg) closeCalc(); });
+  if (e1rmW) {
+    e1rmW.addEventListener('input', recomputeE1rm);
+    e1rmW.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' && e1rmR) { ev.preventDefault(); e1rmR.focus(); e1rmR.select(); }
+    });
+  }
+  if (e1rmR) {
+    e1rmR.addEventListener('input', recomputeE1rm);
+    e1rmR.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' && e1rmW) { ev.preventDefault(); e1rmW.focus(); e1rmW.select(); }
+    });
+  }
+  calcBg.querySelectorAll('[data-ck]').forEach((b) => {
+    b.addEventListener('click', () => pressCalcKey(b.getAttribute('data-ck')));
+  });
+  document.addEventListener('keydown', (ev) => {
+    if (calcBg.hidden) return;
+    if (ev.key === 'Escape') { ev.preventDefault(); closeCalc(); return; }
+    if (calcTab === 'std') {
+      if (/^[0-9.+*/-]$/.test(ev.key) || ev.key === '%' || ev.key === '=' || ev.key === 'Enter') {
+        ev.preventDefault();
+        pressCalcKey(ev.key);
+      } else if (ev.key === 'Backspace') {
+        ev.preventDefault();
+        pressCalcKey('BS');
+      } else if (ev.key === 'c' || ev.key === 'C') {
+        ev.preventDefault();
+        pressCalcKey('C');
+      }
+    }
+  });
+})();
+
 /* ---- Armory Music edge-triggered slide-over ---- */
 (() => {
   const AUTO_HIDE_SEC = 10;
@@ -2696,7 +3046,10 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   const muSaveCur = document.getElementById('muSaveCur');
   const muDenonVol = document.getElementById('muDenonVol');
   const muDenonVolVal = document.getElementById('muDenonVolVal');
+  const muDenonDuck = document.getElementById('muDenonDuck');
   const muDenonMute = document.getElementById('muDenonMute');
+  const muWktPill = document.getElementById('muWktPill');
+  const muLoadMoreQ = document.getElementById('muLoadMoreQ');
   const muVolWrap = document.getElementById('muVolWrap');
   const muVol = document.getElementById('muVol');
   const muVolVal = document.getElementById('muVolVal');
@@ -2773,6 +3126,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   let muLastCurVid = '';
   let muDenonVolNum = null;
   let muDenonMuted = false;
+  let muDenonSoftDucked = false;
   let muDenonBusyUntil = 0;
   let muShowNpSetting = true;
   let muLastNpTxt = '';
@@ -2859,7 +3213,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     return { ok: r.ok && data.ok !== false, status: r.status, data: data };
   }
 
-  const isDesktopSplit = () => isMusicSolo && window.innerWidth >= 960;
+  const isDesktopSplit = () => window.innerWidth >= 960;
 
   const hideSuggest = () => {
     muSuggestItems = [];
@@ -3640,6 +3994,10 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     if (muDenonVolVal) {
       muDenonVolVal.textContent = (muDenonVolNum != null && Number.isFinite(muDenonVolNum)) ? String(Math.round(muDenonVolNum)) : '--';
     }
+    if (muDenonDuck) {
+      muDenonDuck.classList.toggle('pin', !!muDenonSoftDucked);
+      muDenonDuck.textContent = muDenonSoftDucked ? '🔊 Restore' : '🔉 Duck';
+    }
     if (muDenonMute) {
       muDenonMute.classList.toggle('dng', !!muDenonMuted);
       muDenonMute.textContent = muDenonMuted ? '🔊' : '🔇';
@@ -3656,14 +4014,16 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       if (d && d.ok) {
         if (d.volumeAbs != null && Number.isFinite(Number(d.volumeAbs))) muDenonVolNum = Number(d.volumeAbs);
         muDenonMuted = !!d.muted;
+        muDenonSoftDucked = !!d.softDucked;
         paintDenonVol();
       }
     } catch {}
   }
 
-  async function stepDenonVol(delta) {
+  async function stepDenonVol(delta, showHudToast) {
     resetAutoHide();
     muDenonBusyUntil = Date.now() + 1800;
+    muDenonSoftDucked = false;
     if (muDenonVolNum != null) {
       muDenonVolNum = Math.max(0, Math.min(80, muDenonVolNum + delta));
       paintDenonVol();
@@ -3679,7 +4039,34 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       if (d && d.ok) {
         if (d.volumeAbs != null) muDenonVolNum = Number(d.volumeAbs);
         muDenonMuted = !!d.muted;
+        muDenonSoftDucked = !!d.softDucked;
         paintDenonVol();
+        if (showHudToast && typeof window.__wbShowToast === 'function' && muDenonVolNum != null) {
+          window.__wbShowToast((delta > 0 ? '🔊 Denon Vol ' : '🔉 Denon Vol ') + Math.round(muDenonVolNum), false);
+        }
+      }
+    } catch {}
+  }
+
+  async function softDuckDenon(showHudToast) {
+    resetAutoHide();
+    muDenonBusyUntil = Date.now() + 1800;
+    try {
+      const r = await fetch('/api/audio/vol', {
+        method: 'POST',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ softDuck: true, dropDb: 18, floorAbs: 28 }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (d && d.ok) {
+        if (d.volumeAbs != null) muDenonVolNum = Number(d.volumeAbs);
+        muDenonSoftDucked = !!d.softDucked;
+        muDenonMuted = !!d.muted;
+        paintDenonVol();
+        if (showHudToast && typeof window.__wbShowToast === 'function') {
+          window.__wbShowToast((muDenonSoftDucked ? '🔉 ' : '🔊 ') + (d.message || ('Denon Vol ' + Math.round(muDenonVolNum || 0))), false);
+        }
       }
     } catch {}
   }
@@ -4073,10 +4460,14 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     muQueuedCount = 0;
     muPinned = isMusicSolo || muAutoHideSec <= 0;
     muRemain = muAutoHideSec > 0 ? muAutoHideSec : AUTO_HIDE_SEC;
+    if (!isMusicSolo) document.body.classList.add('mu-fs-open');
     muBackdrop.hidden = isMusicSolo;
     muPanel.hidden = false;
     muTab.hidden = true;
     if (wbNpPill) wbNpPill.hidden = true;
+    if (lastState) updateMusicWorkoutPill(lastState);
+    const tq = document.getElementById('muTabQueue');
+    if (tq) tq.hidden = isDesktopSplit() ? false : (muActiveTab !== 'queue');
     updateTimerUi();
     fetchState(false);
     fetchDenonVol(true);
@@ -4112,21 +4503,65 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     muSuppressHoverUntil = Date.now() + 900;
     if (!muOpen) return;
     muOpen = false;
+    document.body.classList.remove('mu-fs-open');
     muBackdrop.hidden = true;
     muPanel.hidden = true;
     muTab.hidden = false;
     closePicker();
     if (muPollTimer) { clearInterval(muPollTimer); muPollTimer = null; }
     if (muTickTimer) { clearInterval(muTickTimer); muTickTimer = null; }
+    if (deferredWallboardRender && lastState) render(lastState);
+    else requestAnimationFrame(syncClips);
     if (muState) updateWallboardNpPill(muState);
   };
   window.__armoryCloseOverlays = () => {
+    if (typeof window.__armoryCloseCalc === 'function' && window.__armoryCloseCalc()) return true;
     if (muOpen) {
       if (muBrowseStack.length) { muBrowseStack.pop(); renderBrowseView(); return true; }
       closeMusic();
       return true;
     }
     if (typeof window.__wbCloseWorkoutOverlays === 'function') return window.__wbCloseWorkoutOverlays();
+    return false;
+  };
+
+  window.__armoryMediaKey = (act) => {
+    const a = String(act || '').toLowerCase();
+    if (a === 'vol_up') { stepDenonVol(2, true); return true; }
+    if (a === 'vol_down') { stepDenonVol(-2, true); return true; }
+    if (a === 'duck') { softDuckDenon(true); return true; }
+    if (a === 'next') {
+      sendCtrl('next');
+      if (typeof window.__wbShowToast === 'function') window.__wbShowToast('⏭ Next track', false);
+      return true;
+    }
+    if (a === 'prev') {
+      sendCtrl('previous');
+      if (typeof window.__wbShowToast === 'function') window.__wbShowToast('⏮ Previous track', false);
+      return true;
+    }
+    if (a === 'toggle') {
+      sendCtrl('toggle');
+      if (typeof window.__wbShowToast === 'function') window.__wbShowToast('⏯ Play / Pause', false);
+      return true;
+    }
+    if (a === 'music') {
+      if (typeof window.__armoryCloseCalc === 'function') window.__armoryCloseCalc();
+      if (muOpen) closeMusic();
+      else openMusic('search');
+      return true;
+    }
+    if (a === 'search') {
+      if (typeof window.__armoryCloseCalc === 'function') window.__armoryCloseCalc();
+      if (!muOpen) openMusic('search');
+      else switchTab('search');
+      setTimeout(() => { try { if (muSearchIn) { muSearchIn.focus(); muSearchIn.select(); } } catch {} }, 40);
+      return true;
+    }
+    if (a === 'calc') {
+      if (typeof window.__armoryToggleCalc === 'function') window.__armoryToggleCalc();
+      return true;
+    }
     return false;
   };
 
@@ -4174,6 +4609,26 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   });
 
   document.addEventListener('keydown', (ev) => {
+    // Global F3-F11 & browser media keys work everywhere (Wallboard, Full-Screen Music, Calculator)
+    const mkMap = {
+      F3: 'search', BrowserSearch: 'search',
+      F4: 'calc', LaunchApplication2: 'calc',
+      F5: 'music', LaunchMusicPlayer: 'music',
+      F6: 'prev', MediaTrackPrevious: 'prev',
+      F7: 'toggle', MediaPlayPause: 'toggle',
+      F8: 'next', MediaTrackNext: 'next',
+      F9: 'duck', AudioVolumeMute: 'duck',
+      F10: 'vol_down', AudioVolumeDown: 'vol_down',
+      F11: 'vol_up', AudioVolumeUp: 'vol_up',
+    };
+    const mk = mkMap[ev.key];
+    if (mk && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
+      ev.preventDefault();
+      if (window.__armoryMediaKey) window.__armoryMediaKey(mk);
+      return;
+    }
+    const calcBg = document.getElementById('wbCalcBg');
+    if (calcBg && !calcBg.hidden) return;
     if (ev.key === 'Escape' && muOpen) {
       if (muSuggestItems.length) { hideSuggest(); return; }
       if (muBrowseStack.length) { muBrowseStack.pop(); renderBrowseView(); return; }
@@ -4316,7 +4771,32 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       b.addEventListener('click', () => stepDenonVol(Number(b.getAttribute('data-dvol'))));
     });
   }
+  if (muDenonDuck) muDenonDuck.addEventListener('click', () => softDuckDenon(true));
   if (muDenonMute) muDenonMute.addEventListener('click', toggleDenonMute);
+  if (muWktPill) muWktPill.addEventListener('click', closeMusic);
+  if (muLoadMoreQ) {
+    muLoadMoreQ.addEventListener('click', async () => {
+      resetAutoHide();
+      muLoadMoreQ.disabled = true;
+      const oldTxt = muLoadMoreQ.textContent;
+      muLoadMoreQ.textContent = 'Loading...';
+      try {
+        const r = await apiReq('POST', '/queue/more', { count: 25 }).catch((e) => ({ ok: false, data: { error: String(e) } }));
+        if (!r.ok) {
+          setErr(r.data.error || 'Could not load more tracks');
+        } else {
+          setErr('');
+          if (typeof window.__wbShowToast === 'function') {
+            window.__wbShowToast('+ Added ' + (r.data.added || 0) + ' tracks (' + (r.data.total || 0) + ' in queue)', false);
+          }
+          setTimeout(() => fetchState(false), 500);
+        }
+      } finally {
+        muLoadMoreQ.disabled = false;
+        muLoadMoreQ.textContent = oldTxt;
+      }
+    });
+  }
   if (muSetOpenGym) {
     muSetOpenGym.addEventListener('change', () => saveSettingsPatch({ openGymMix: muSetOpenGym.value }, 'Open Gym music updated.'));
   }
@@ -4469,9 +4949,8 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   });
   muClearQ.addEventListener('click', () => sendCtrl('clear'));
 
-  // Standalone desktop/taskbar app mode (?music=1 or /music)
+  // Standalone desktop/taskbar app mode (?music=1 or /music) & responsive split-screen sync
   window.addEventListener('resize', () => {
-    if (!isMusicSolo) return;
     const tq = document.getElementById('muTabQueue');
     if (isDesktopSplit()) {
       if (muActiveTab === 'queue') switchTab('search');

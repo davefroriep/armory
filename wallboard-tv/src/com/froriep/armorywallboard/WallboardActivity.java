@@ -244,6 +244,65 @@ public class WallboardActivity extends Activity {
         }
     }
 
+    private static String mapMediaKeyAction(int keyCode) {
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_F3:
+            case KeyEvent.KEYCODE_SEARCH:
+                return "search";
+            case KeyEvent.KEYCODE_F4:
+            case KeyEvent.KEYCODE_CALCULATOR:
+                return "calc";
+            case KeyEvent.KEYCODE_F5:
+            case KeyEvent.KEYCODE_MUSIC:
+            case KeyEvent.KEYCODE_MEDIA_AUDIO_TRACK:
+                return "music";
+            case KeyEvent.KEYCODE_F6:
+            case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
+            case KeyEvent.KEYCODE_MEDIA_REWIND:
+                return "prev";
+            case KeyEvent.KEYCODE_F7:
+            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+            case KeyEvent.KEYCODE_MEDIA_PLAY:
+            case KeyEvent.KEYCODE_MEDIA_PAUSE:
+                return "toggle";
+            case KeyEvent.KEYCODE_F8:
+            case KeyEvent.KEYCODE_MEDIA_NEXT:
+            case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
+                return "next";
+            case KeyEvent.KEYCODE_F9:
+            case KeyEvent.KEYCODE_VOLUME_MUTE:
+            case KeyEvent.KEYCODE_MUTE:
+                return "duck";
+            case KeyEvent.KEYCODE_F10:
+            case KeyEvent.KEYCODE_VOLUME_DOWN:
+                return "vol_down";
+            case KeyEvent.KEYCODE_F11:
+            case KeyEvent.KEYCODE_VOLUME_UP:
+                return "vol_up";
+            default:
+                return null;
+        }
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event != null && webView != null) {
+            int kc = event.getKeyCode();
+            String mediaAct = mapMediaKeyAction(kc);
+            if (mediaAct != null) {
+                if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                    boolean allowRepeat = "vol_up".equals(mediaAct) || "vol_down".equals(mediaAct);
+                    if (event.getRepeatCount() == 0 || allowRepeat) {
+                        hideSoftKeyboard();
+                        webView.evaluateJavascript("window.__armoryMediaKey && window.__armoryMediaKey('" + mediaAct + "');", null);
+                    }
+                }
+                return true;
+            }
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         if (keyCode == KeyEvent.KEYCODE_MENU && webView != null) {

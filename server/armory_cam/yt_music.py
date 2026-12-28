@@ -654,6 +654,8 @@ class YtMusicManager:
         self._launch_fn = launch_fn or _default_launch_app
         self._playlist_loader = playlist_loader or _default_ytm_playlist_loader
         self._ytm_factory = ytm_factory or _default_ytm_factory
+        self._has_custom_ytm = ytm_factory is not None
+        self._allow_radio_autofill = bool(allow_network)
         self._browse_cache: dict[str, tuple[float, Any]] = {}
         self._lock = threading.RLock()
         self._playlists: list[dict[str, Any]] = []
@@ -663,6 +665,9 @@ class YtMusicManager:
         self._mix_inflight: bool = False
         self._last_mix_ts: float = 0.0
         self._last_mix_res: dict[str, Any] | None = None
+        self._autofill_inflight: bool = False
+        self._last_autofill_ts: float = 0.0
+        self._cleared_queue_ts: float = 0.0
         self._taste: dict[str, Any] = self._default_taste()
         self._settings: dict[str, Any] = self._default_settings()
 
@@ -1374,6 +1379,12 @@ class YtMusicManager:
         if self.get_target() == "cube" and self._cube is not None:
             st = dict(self._cube.get_state())
             cur_vid = str(((st.get("song") or {}) if isinstance(st.get("song"), dict) else {}).get("videoId") or "")
+            is_paused = bool(((st.get("song") or {}) if isinstance(st.get("song"), dict) else {}).get("isPaused", True))
+            q_list = st.get("queue") if isinstance(st.get("queue"), list) else []
+            sel_i = next((i for i, it in enumerate(q_list) if isinstance(it, dict) and it.get("selected")), 0)
+            upcoming_cnt = max(0, len(q_list) - sel_i)
+            if st.get("online") and cur_vid and not is_paused and 1 <= upcoming_cnt < 18:
+                self._maybe_bg_autofill_queue()
             st["target"] = "cube"
             st["availableTargets"] = self.available_targets()
             st["playlists"] = self.list_playlists()
@@ -1488,8 +1499,11 @@ class YtMusicManager:
 
     def control(self, action: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         """Dispatch a playback or queue control command to active target."""
+        act_low = str(action or "").strip().lower()
+        if act_low == "clear":
+            with self._lock:
+                self._cleared_queue_ts = time.monotonic()
         if self.get_target() == "cube" and self._cube is not None:
-            act_low = str(action or "").strip().lower()
             if act_low in ("toggle", "play"):
                 cur_st = self._cube.get_state()
                 if not cur_st.get("online") or not cur_st.get("song"):
@@ -2010,6 +2024,154 @@ class YtMusicManager:
                 self._queue_remaining_ordered(rest)
         return {"ok": True, "started": ordered[0], "total": len(ordered), "shuffle": shuffle, "target": "pc"}
 
+    def _can_radio_autofill(self) -> bool:
+        if self._has_custom_ytm:
+            return True
+        if not self._allow_radio_autofill:
+            return False
+        if self._cube is not None and not isinstance(self._cube, CubeYouTubeClient):
+            return False
+        return True
+
+    def _fetch_radio_tracks(
+        self,
+        seed_video_id: str,
+        *,
+        limit: int = 60,
+        exclude: set[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Fetch cookie-free YouTube Music Watch Radio tracks (`RDAMVM...`) for deep scrollable Up Next queues."""
+        seed = str(seed_video_id or "").strip()
+        if not seed or not _VIDEO_ID_RE.match(seed) or not self._can_radio_autofill():
+            return []
+        try:
+            ytm = self._ytm_factory()
+            if not hasattr(ytm, "get_watch_playlist"):
+                return []
+            wp = ytm.get_watch_playlist(videoId=seed, limit=max(10, min(100, int(limit or 60))), radio=True)
+            rows = wp.get("tracks") if isinstance(wp, dict) else []
+        except Exception:
+            return []
+        seen = set(exclude or ())
+        out: list[dict[str, Any]] = []
+        for r in rows if isinstance(rows, list) else []:
+            if not isinstance(r, dict):
+                continue
+            vid = str(r.get("videoId") or "").strip()
+            if not vid or not _VIDEO_ID_RE.match(vid) or vid in seen:
+                continue
+            art_name, art_id = _extract_ytm_artists(r.get("artists"))
+            title = str(r.get("title") or vid).strip()[:160]
+            dur = str(r.get("length") or r.get("duration") or "").strip()
+            # Prefer smaller first thumbnail to stay light on 941 MB Fire TV WebView RAM
+            thumbs = r.get("thumbnail") or r.get("thumbnails")
+            thumb = ""
+            if isinstance(thumbs, list) and thumbs and isinstance(thumbs[0], dict):
+                thumb = str(thumbs[0].get("url") or "").strip()
+            if not thumb:
+                thumb = f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
+            cand = {
+                "videoId": vid,
+                "title": title,
+                "artist": art_name[:120],
+                "artistId": art_id,
+                "duration": dur,
+                "thumb": thumb,
+            }
+            if self._is_track_banned(cand):
+                continue
+            seen.add(vid)
+            out.append(cand)
+            if len(out) >= limit:
+                break
+        if out and self._cube is not None and hasattr(self._cube, "remember_tracks"):
+            try:
+                self._cube.remember_tracks(out)
+            except Exception:
+                pass
+        return out
+
+    def _maybe_bg_autofill_queue(self) -> None:
+        if not self._can_radio_autofill():
+            return
+        now = time.monotonic()
+        with self._lock:
+            if self._autofill_inflight:
+                return
+            if (now - self._last_autofill_ts) < 35.0:
+                return
+            if (now - self._cleared_queue_ts) < 60.0:
+                return
+            self._autofill_inflight = True
+            self._last_autofill_ts = now
+
+        def _worker() -> None:
+            try:
+                self.expand_queue(count=30)
+            except Exception:
+                pass
+            finally:
+                with self._lock:
+                    self._autofill_inflight = False
+
+        threading.Thread(target=_worker, name="yt-queue-autofill", daemon=True).start()
+
+    def expand_queue(self, count: int = 25) -> dict[str, Any]:
+        """Append `count` fresh unbanned radio tracks onto the end of Up Next for endless scrolling."""
+        eff = max(5, min(60, int(count or 25)))
+        target = self.get_target()
+        cur_vid = ""
+        existing_ids: list[str] = []
+        if target == "cube" and self._cube is not None:
+            st = self._cube.get_state()
+            s = st.get("song") if isinstance(st, dict) else None
+            if isinstance(s, dict):
+                cur_vid = str(s.get("videoId") or "").strip()
+            q = st.get("queue") if isinstance(st, dict) else []
+            existing_ids = [str(it.get("videoId") or "") for it in (q or []) if isinstance(it, dict) and it.get("videoId")]
+        else:
+            cur_t = self.get_current_track()
+            cur_vid = str((cur_t or {}).get("videoId") or "").strip()
+            try:
+                sq, rq = self._call("GET", "/api/v1/queue", timeout=2.0)
+                if sq == 200 and rq:
+                    existing_ids = [it["videoId"] for it in parse_queue_items(json.loads(rq))]
+            except Exception:
+                existing_ids = []
+
+        seed = existing_ids[-1] if existing_ids else cur_vid
+        if not seed:
+            return {"ok": False, "error": "No song playing to expand queue from"}
+        exclude = set(existing_ids)
+        if cur_vid:
+            exclude.add(cur_vid)
+        tracks = self._fetch_radio_tracks(seed, limit=max(eff + 15, 45), exclude=exclude)[:eff]
+        if not tracks and cur_vid and seed != cur_vid:
+            tracks = self._fetch_radio_tracks(cur_vid, limit=max(eff + 15, 45), exclude=exclude)[:eff]
+        if not tracks:
+            return {"ok": False, "error": "No additional radio tracks available"}
+        new_vids = [t["videoId"] for t in tracks]
+
+        if target == "cube" and self._cube is not None:
+            if hasattr(self._cube, "append_videos"):
+                res = self._cube.append_videos(new_vids)
+                if not res.get("ok"):
+                    return res
+                return {"ok": True, "added": int(res.get("added", len(new_vids))), "total": int(res.get("total", len(existing_ids) + len(new_vids))), "target": "cube"}
+            merged = (existing_ids or ([cur_vid] if cur_vid else [])) + new_vids
+            res = self._cube.play_playlist(merged[:100])
+            return {"ok": bool(res.get("ok")), "added": len(new_vids), "total": min(100, len(merged)), "target": "cube"}
+
+        added = 0
+        for vid in new_vids:
+            try:
+                code, _ = self._call("POST", "/api/v1/queue", {"videoId": vid, "insertPosition": "INSERT_AT_END"}, timeout=3.0)
+                if code < 400:
+                    added += 1
+            except Exception:
+                break
+        return {"ok": added > 0, "added": added, "total": len(existing_ids) + added, "target": "pc"}
+
     def play_video(self, video_id: str, mode: str = "now") -> dict[str, Any]:
         vid = str(video_id or "").strip()
         if not vid or not _VIDEO_ID_RE.match(vid):
@@ -2018,6 +2180,21 @@ class YtMusicManager:
         if m not in ("now", "next", "end"):
             m = "now"
         if self.get_target() == "cube" and self._cube is not None:
+            if m == "now" and self._can_radio_autofill():
+                try:
+                    cur_st = self._cube.get_state()
+                    q_list = cur_st.get("queue") if isinstance(cur_st, dict) else []
+                    sel_i = next((i for i, it in enumerate(q_list or []) if isinstance(it, dict) and it.get("selected")), 0)
+                    rem = max(0, len(q_list or []) - sel_i)
+                    if rem < 12:
+                        radio = self._fetch_radio_tracks(vid, limit=48, exclude={vid})
+                        if radio:
+                            vids = [vid] + [t["videoId"] for t in radio[:49]]
+                            res = self._cube.play_playlist(vids)
+                            if res.get("ok"):
+                                return {**res, "videoId": vid, "mode": m, "radioPadded": len(vids) - 1}
+                except Exception:
+                    pass
             return self._cube.play_video(vid, mode=m)
         try:
             if m == "end":
@@ -2793,6 +2970,14 @@ class YtMusicManager:
 
             if not all_vids:
                 return {"ok": False, "provider": "youtube_cube", "error": "Could not resolve any YouTube tracks"}
+
+            # Pad 12-track AI mix up to 50 scrollable tracks using YouTube Music Watch Radio (~1s, zero extra Gemini calls)
+            if len(all_vids) < 50 and self._can_radio_autofill():
+                radio_extra = self._fetch_radio_tracks(all_vids[0], limit=60, exclude=set(all_vids))
+                for rt in radio_extra:
+                    if len(all_vids) >= 50:
+                        break
+                    all_vids.append(rt["videoId"])
 
             # ONE single setPlaylist call loads the whole queue atomically -> zero "Video added" corner toasts!
             start_res = self._cube.play_playlist(all_vids)
