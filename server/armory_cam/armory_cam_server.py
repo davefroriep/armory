@@ -21033,6 +21033,54 @@ def create_app(service: ArmoryCamService) -> Flask:
         matched = service.voice.resolve_remote_ack(cmd_id, res)
         return jsonify({"ok": True, "matched": matched})
 
+    _ex_lib_cache: dict[str, Any] = {"mtime": -1.0, "items": []}
+
+    def _load_exercise_catalog() -> list[dict[str, Any]]:
+        lib_path = Path(__file__).resolve().parents[2] / "src" / "lifts" / "library.ts"
+        try:
+            mtime = lib_path.stat().st_mtime
+            if _ex_lib_cache["mtime"] == mtime and _ex_lib_cache["items"]:
+                return list(_ex_lib_cache["items"])
+            txt = lib_path.read_text(encoding="utf-8")
+            m = re.search(r"const\s+RAW\s*=\s*`([\s\S]*?)`", txt)
+            raw_block = m.group(1) if m else ""
+            out: list[dict[str, Any]] = []
+            group = ""
+            for raw_ln in raw_block.splitlines():
+                ln = raw_ln.strip()
+                if not ln:
+                    continue
+                if ln.startswith("#"):
+                    group = ln.lstrip("#").strip()
+                    continue
+                parts = [p.strip() for p in ln.split("|")]
+                if len(parts) < 4 or not parts[0]:
+                    continue
+                name = parts[0]
+                slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+                equip = parts[1]
+                ex_type = "bodyweight" if parts[2] == "b" else ("time" if parts[2] == "t" else "weight")
+                aliases = parts[5] if len(parts) > 5 else ""
+                out.append({
+                    "id": slug,
+                    "name": name,
+                    "equip": equip,
+                    "type": ex_type,
+                    "group": group,
+                    "aliases": aliases,
+                })
+            _ex_lib_cache["mtime"] = mtime
+            _ex_lib_cache["items"] = out
+            return list(out)
+        except Exception:
+            return list(_ex_lib_cache.get("items") or [])
+
+    @app.get("/api/remote/exercises")
+    def api_remote_exercises() -> Response:
+        resp = jsonify({"ok": True, "exercises": _load_exercise_catalog()})
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
     @app.post("/api/remote/launch")
     def api_remote_launch() -> Response:
         body = request.get_json(silent=True) or {}
@@ -21196,6 +21244,15 @@ def create_app(service: ArmoryCamService) -> Flask:
             return _music_json({"ok": False, "error": "Invalid payload"}, 400)
         return _music_json(service.yt_music.control(str(body.get("action") or ""), body))
 
+    @app.get("/api/music/suggest")
+    def api_music_suggest() -> tuple[Response, int]:
+        q = str(request.args.get("q") or "").strip()
+        try:
+            limit = max(1, min(12, int(request.args.get("limit") or 8)))
+        except (TypeError, ValueError):
+            limit = 8
+        return _music_json(service.yt_music.get_suggestions(q, limit=limit))
+
     @app.post("/api/music/search")
     def api_music_search() -> tuple[Response, int]:
         body = request.get_json(silent=True) or {}
@@ -21205,7 +21262,30 @@ def create_app(service: ArmoryCamService) -> Flask:
             limit = max(1, min(25, int(body.get("limit") or 12)))
         except (TypeError, ValueError):
             limit = 12
-        return _music_json(service.yt_music.search(str(body.get("query") or ""), limit=limit))
+        filt = str(body.get("filter") or "all").strip().lower()
+        return _music_json(service.yt_music.search(str(body.get("query") or ""), limit=limit, search_filter=filt))
+
+    @app.get("/api/music/artist/<path:ref>")
+    def api_music_artist(ref: str) -> tuple[Response, int]:
+        return _music_json(service.yt_music.get_artist_page(ref))
+
+    @app.get("/api/music/album/<browse_id>")
+    def api_music_album(browse_id: str) -> tuple[Response, int]:
+        return _music_json(service.yt_music.get_album_page(browse_id))
+
+    @app.get("/api/music/browse-playlist/<playlist_id>")
+    def api_music_browse_playlist(playlist_id: str) -> tuple[Response, int]:
+        return _music_json(service.yt_music.get_public_playlist_page(playlist_id))
+
+    @app.post("/api/music/play-list")
+    def api_music_play_list() -> tuple[Response, int]:
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return _music_json({"ok": False, "error": "Invalid payload"}, 400)
+        vids = body.get("videoIds") if isinstance(body.get("videoIds"), list) else []
+        tracks = body.get("tracks") if isinstance(body.get("tracks"), list) else None
+        shuf = bool(body.get("shuffle", False))
+        return _music_json(service.yt_music.play_videos(vids, shuffle=shuf, tracks=tracks))
 
     @app.post("/api/music/play")
     def api_music_play() -> tuple[Response, int]:

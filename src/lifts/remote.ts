@@ -10,11 +10,12 @@ import { advanceCursorAfterLog, resolveTargetSet } from './cursor';
 import { gymCam } from './gymCam';
 import {
   addSet, buildExercise, camsForExercise, canLog, collectUnfinishedItems, deleteSet, editReps, editWeight,
-  hasLogged, isSessionStarted, toggleDone,
+  hasLogged, isSessionStarted, swapExercise, toggleDone,
 } from './logic';
 import { matchRoutineByTitle } from './seed';
 import { fromDisplay, liftSettings } from './settings';
 import { lifts } from './store';
+import { shortCamLabel } from './tape';
 import type { LiftSession, Routine, RoutineItem, SessionEx } from './types';
 import { voice, type RemoteCommandFrame, type RemoteCommandResult } from './voice';
 
@@ -378,6 +379,93 @@ export async function executeRemoteCommand(cmd: RemoteCommandFrame): Promise<Rem
     lifts.saveSession(s, true);
     wallboard.pushNow();
     return { ok: true, message: `Removed last set on ${lifts.exOrStub(se.exId).name}` };
+  }
+
+  if (action === 'swap_exercise') {
+    const exUid = String(payload.exUid ?? '');
+    const newExId = String(payload.newExId ?? payload.exId ?? '').trim();
+    const se = s.exs.find((e) => e.uid === exUid);
+    if (!se) return { ok: false, error: 'Exercise not found' };
+    if (!newExId) return { ok: false, error: 'New exercise ID is required' };
+    const nextEx = lifts.exercise(newExId);
+    if (!nextEx) return { ok: false, error: `Unknown exercise: ${newExId}` };
+    if (se.sets.some((x) => gymCam.isArmed(x.id))) {
+      gymCam.cancelArm?.();
+    }
+    swapExercise(se, nextEx.id, lifts.previous(nextEx.id, s.startMs, s.id));
+    if (se.sets[0]) {
+      voice.setCursor({ exUid: se.uid, setId: se.sets[0].id });
+    }
+    lifts.saveSession(s, true);
+    wallboard.pushNow();
+    return { ok: true, message: `Swapped to ${nextEx.name}` };
+  }
+
+  if (action === 'add_exercise') {
+    const exId = String(payload.exId ?? '').trim();
+    if (!exId) return { ok: false, error: 'Exercise ID is required' };
+    const ex = lifts.exercise(exId);
+    if (!ex) return { ok: false, error: `Unknown exercise: ${exId}` };
+    const setsCount = Math.max(1, Math.min(10, Math.round(Number(payload.sets ?? 3)) || 3));
+    const unit = liftSettings().unit;
+    if (s.exs.length) delete s.exs[s.exs.length - 1].ss;
+    const built = buildExercise(ex.id, setsCount, lifts.previous(ex.id, s.startMs, s.id), false, undefined, {
+      ex,
+      base1RmKg: lifts.bestE1rm(ex.id),
+      unit,
+    });
+    s.exs.push(built);
+    const curPtr = resolveTargetSet(s.exs, voice.cursor);
+    if (!curPtr || payload.focus) {
+      if (built.sets[0]) voice.setCursor({ exUid: built.uid, setId: built.sets[0].id });
+    }
+    lifts.saveSession(s, true);
+    wallboard.pushNow();
+    return { ok: true, message: `Added ${ex.name} (${setsCount} sets)` };
+  }
+
+  if (action === 'replay_set') {
+    const ptr = findSet(s, String(payload.exUid ?? ''), String(payload.setId ?? ''));
+    if (!ptr) return { ok: false, error: 'Set not found' };
+    const se = s.exs[ptr.exIdx];
+    const set = se.sets[ptr.setIdx];
+    const videosMap = lifts.videos;
+    let meta = null;
+    for (const vidId of set.vids ?? []) {
+      const m = videosMap?.get(vidId);
+      if (m?.lanUrl) {
+        meta = m;
+        break;
+      }
+    }
+    const url = meta ? gymCam.resolveLanUrl?.(meta.lanUrl) : '';
+    if (!meta || !url) return { ok: false, error: 'No saved clip for this set' };
+    const loops = Math.max(1, Math.min(4, Math.round(Number(payload.loops ?? 1)) || 1));
+    const rate = Number(payload.rate) > 0 ? Number(payload.rate) : 1;
+    const trimStartSec = Math.max(0, meta.trimStartSec ?? 0);
+    const trimEndSec = meta.trimEndSec ?? (meta.durationSec ?? 0);
+    const rawSpan = trimEndSec > trimStartSec + 0.15 ? trimEndSec - trimStartSec : (meta.durationSec || 20);
+    const durMs = Math.max(8_000, Math.min(180_000, Math.round(((rawSpan * loops) / rate) * 1000) + 4_000));
+    const workIdx = se.sets.slice(0, ptr.setIdx + 1).filter((x) => x.kind !== 'w').length;
+    const setLabel = set.kind === 'w' ? 'Warm-up' : `Set ${workIdx}`;
+    const exName = lifts.exOrStub(se.exId).name;
+    const camLbl = shortCamLabel(meta.camera || '') || 'Gym Cam';
+    const now = Date.now();
+    setWallboardReplay({
+      id: meta.id,
+      url,
+      title: exName,
+      subtitle: `${setLabel} · ${camLbl}`,
+      camera: camLbl,
+      rate,
+      loops,
+      trimStartSec,
+      trimEndSec,
+      startedAtMs: now,
+      expiresAtMs: now + durMs,
+    });
+    wallboard.pushNow();
+    return { ok: true, message: `Replaying ${exName} ${setLabel}` };
   }
 
   if (action === 'rest_adjust') {

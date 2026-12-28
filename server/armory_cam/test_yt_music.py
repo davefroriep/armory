@@ -1346,6 +1346,117 @@ class TestTrackAMusicEngineAndVoice(unittest.TestCase):
         self.assertTrue(any("KEYCODE_MENU" in c for c in adb_cmds))
         self.assertFalse(any("KEYCODE_SLEEP" in c for c in adb_cmds))
 
+    def test_music_suggest_filters_artist_album_playlist_browse_and_remote_exercises(self) -> None:
+        class FakeYtm:
+            def get_search_suggestions(self, q: str) -> list[str]:
+                return [f"{q} numb", f"{q} in the end", f"{q} NUMB"]
+
+            def search(self, q: str, filter: str = "", limit: int = 12) -> list[dict[str, Any]]:
+                if filter == "artists":
+                    return [
+                        {"resultType": "artist", "artist": "Linkin Park", "browseId": "UCxgN32UVVztKAQd2HkXzBtw", "subscribers": "22M"},
+                    ]
+                if filter == "albums":
+                    return [
+                        {"resultType": "album", "title": "Meteora", "browseId": "MPREb_DOhy8PyMH41", "year": "2003", "artists": [{"name": "Linkin Park", "id": "UCxgN32UVVztKAQd2HkXzBtw"}]},
+                    ]
+                if filter == "community_playlists":
+                    return [
+                        {"resultType": "playlist", "title": "Gym Rock", "browseId": "VLPLtest98765", "author": "DJ Gym", "itemCount": "20"},
+                    ]
+                return []
+
+            def get_artist(self, bid: str) -> dict[str, Any]:
+                return {
+                    "name": "Linkin Park",
+                    "subscribers": "22M",
+                    "monthlyListeners": "55M",
+                    "thumbnails": [{"url": "https://img/lp.jpg"}],
+                    "songs": {"results": [{"videoId": "kXYiU_JCYtU", "title": "Numb", "artists": [{"name": "Linkin Park", "id": bid}], "views": "2B"}]},
+                    "videos": {"results": [{"videoId": "eVTXPUF4Oz4", "title": "In The End", "artists": [{"name": "Linkin Park", "id": bid}], "views": "1.9B"}]},
+                    "albums": {"results": [{"title": "Meteora", "browseId": "MPREb_DOhy8PyMH41", "year": "2003"}]},
+                    "singles": {"results": [{"title": "Lost", "browseId": "MPREb_LOST12345", "year": "2023"}]},
+                    "related": {"results": [{"title": "Foo Fighters", "browseId": "UCfoo1234567890", "subscribers": "5M"}]},
+                }
+
+            def get_album(self, bid: str) -> dict[str, Any]:
+                return {
+                    "title": "Meteora",
+                    "year": "2003",
+                    "type": "Album",
+                    "duration": "36 minutes",
+                    "artists": [{"name": "Linkin Park", "id": "UCxgN32UVVztKAQd2HkXzBtw"}],
+                    "thumbnails": [{"url": "https://img/meteora.jpg"}],
+                    "tracks": [
+                        {"videoId": "kXYiU_JCYtU", "title": "Numb", "duration": "3:07"},
+                        {"videoId": "LYU-8IFcDPw", "title": "Faint", "duration": "2:42"},
+                    ],
+                }
+
+        self.mgr._ytm_factory = lambda: FakeYtm()  # type: ignore[assignment]
+        svc = ac.ArmoryCamService(root_dir=self.tmp, voice_autostart=False)
+        svc.yt_music = self.mgr
+        app = ac.create_app(svc)
+        client = app.test_client()
+
+        # 1) Autocomplete suggestions
+        rs = client.get("/api/music/suggest?q=linkin")
+        self.assertEqual(rs.status_code, 200)
+        self.assertEqual(rs.get_json()["suggestions"], ["linkin numb", "linkin in the end"])
+
+        # 2) Filter search: artists / albums / playlists
+        ra = client.post("/api/music/search", json={"query": "Linkin Park", "filter": "artists"})
+        self.assertEqual(ra.status_code, 200)
+        self.assertEqual(ra.get_json()["results"][0]["resultType"], "artist")
+        self.assertEqual(ra.get_json()["results"][0]["browseId"], "UCxgN32UVVztKAQd2HkXzBtw")
+
+        ral = client.post("/api/music/search", json={"query": "Meteora", "filter": "albums"})
+        self.assertEqual(ral.status_code, 200)
+        self.assertEqual(ral.get_json()["results"][0]["resultType"], "album")
+        self.assertEqual(ral.get_json()["results"][0]["browseId"], "MPREb_DOhy8PyMH41")
+
+        rpl = client.post("/api/music/search", json={"query": "Gym Rock", "filter": "playlists"})
+        self.assertEqual(rpl.status_code, 200)
+        self.assertEqual(rpl.get_json()["results"][0]["resultType"], "playlist")
+        self.assertEqual(rpl.get_json()["results"][0]["playlistId"], "PLtest98765")
+
+        # 3) Artist page by name & by browseId
+        r_art = client.get("/api/music/artist/Linkin%20Park")
+        self.assertEqual(r_art.status_code, 200)
+        art_data = r_art.get_json()
+        self.assertEqual(art_data["name"], "Linkin Park")
+        self.assertEqual(len(art_data["songs"]), 1)
+        self.assertEqual(len(art_data["videos"]), 1)
+        self.assertEqual(len(art_data["albums"]), 1)
+        self.assertEqual(art_data["related"][0]["name"], "Foo Fighters")
+        self.assertIn("kXYiU_JCYtU", art_data["shuffleVideoIds"])
+
+        # 4) Album page
+        r_alb = client.get("/api/music/album/MPREb_DOhy8PyMH41")
+        self.assertEqual(r_alb.status_code, 200)
+        alb_data = r_alb.get_json()
+        self.assertEqual(alb_data["title"], "Meteora")
+        self.assertEqual(len(alb_data["tracks"]), 2)
+        self.assertEqual(alb_data["tracks"][1]["videoId"], "LYU-8IFcDPw")
+
+        # 5) Public playlist browse (strips VL prefix cleanly)
+        r_bp = client.get("/api/music/browse-playlist/VLPLtest98765")
+        self.assertEqual(r_bp.status_code, 200)
+        self.assertEqual(len(r_bp.get_json()["tracks"]), 2)
+
+        # 6) Atomic play-list endpoint
+        r_play = client.post("/api/music/play-list", json={"videoIds": ["kXYiU_JCYtU", "LYU-8IFcDPw"], "shuffle": False})
+        self.assertEqual(r_play.status_code, 200)
+        self.assertEqual(r_play.get_json()["total"], 2)
+        self.assertEqual(self.cube.cur_vid, "kXYiU_JCYtU")
+
+        # 7) Remote exercise catalog endpoint for Wallboard Swap/Add Exercise picker
+        r_ex = client.get("/api/remote/exercises")
+        self.assertEqual(r_ex.status_code, 200)
+        ex_items = r_ex.get_json()["exercises"]
+        self.assertGreater(len(ex_items), 100)
+        self.assertTrue(any(e["id"] == "barbell-bench-press" for e in ex_items))
+
 
 if __name__ == "__main__":
     unittest.main()

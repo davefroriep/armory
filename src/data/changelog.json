@@ -1,5 +1,15 @@
 [
   {
+    "tag": "v0.267",
+    "date": "2026-12-28",
+    "title": "Auto-Clip Outage Recovery, Wallboard Controls & Split-Screen Music Browse",
+    "changes": [
+      "Fixed automatic set clipping stalling after a brief OptiPlex power outage or reboot: Gym Cam now re-probes the server automatically before skipping an auto-clip.",
+      "Added live Wallboard keyboard and mouse workout controls: use Up/Down arrows to pick any set row, Left/Right arrows to toggle Weight vs Reps, type numbers to edit inline, Space or Enter to check/uncheck, click any camera badge to replay that set once (1x), and open the exercise ... menu to add/remove sets, swap exercises, or add an exercise.",
+      "Upgraded the Armory Music sidebar and standalone /music desktop console with instant search autocomplete, All/Videos/Songs/Artists/Albums/Playlists filter pills, Artist and Album drill-down pages with Back navigation, drag-and-drop Up Next queue reordering, true side-by-side desktop split-screen layout, and a compact Pin button in the Wallboard sidebar."
+    ]
+  },
+  {
     "tag": "v0.266",
     "date": "2026-12-28",
     "title": "Room Pill Music Controls, Wallboard Reload & Jarvis Music Upgrades",

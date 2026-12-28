@@ -15,6 +15,30 @@ const mockState = vi.hoisted(() => {
     primary: ['ch'],
     secondary: ['tr'],
   };
+  const exIncline: Exercise = {
+    id: 'incline-dumbbell-press',
+    name: 'Incline Dumbbell Press',
+    equip: 'db',
+    type: 'weight',
+    primary: ['ch'],
+    secondary: ['fd', 'tri'],
+  };
+  const exCurl: Exercise = {
+    id: 'dumbbell-curl',
+    name: 'Dumbbell Curl',
+    equip: 'db',
+    type: 'weight',
+    primary: ['bi'],
+    secondary: ['fa'],
+  };
+  const exMap = new Map<string, Exercise>([
+    [exBench.id, exBench],
+    [exIncline.id, exIncline],
+    [exCurl.id, exCurl],
+  ]);
+  const videos = new Map<string, { id: string; lanUrl: string; camera: string; durationSec: number; trimStartSec?: number; trimEndSec?: number }>([
+    ['vid_bench_1', { id: 'vid_bench_1', lanUrl: '/clips/2026-12-28/bench_1.mp4', camera: 'Rack Cam', durationSec: 18, trimStartSec: 1, trimEndSec: 16 }],
+  ]);
   let activeSess: LiftSession | undefined;
   const routines = new Map<string, Routine>([
     [
@@ -30,6 +54,10 @@ const mockState = vi.hoisted(() => {
   ]);
   return {
     exBench,
+    exIncline,
+    exCurl,
+    exMap,
+    videos,
     routines,
     get activeSess() { return activeSess; },
     set activeSess(v: LiftSession | undefined) { activeSess = v; },
@@ -38,6 +66,7 @@ const mockState = vi.hoisted(() => {
     discardCalls: 0,
     restAdjusts: [] as number[],
     restCleared: 0,
+    lastReplay: null as Record<string, unknown> | null,
   };
 });
 
@@ -63,7 +92,7 @@ vi.mock('../src/wallboard/sync', () => ({
 
 vi.mock('../src/wallboard/state', () => ({
   setWallboardHoldState: vi.fn(),
-  setWallboardReplay: vi.fn(),
+  setWallboardReplay: vi.fn((snap: Record<string, unknown> | null) => { mockState.lastReplay = snap; }),
 }));
 
 vi.mock('../src/lifts/store', async () => {
@@ -73,9 +102,10 @@ vi.mock('../src/lifts/store', async () => {
       changed: new Emitter<void>(),
       get active() { return mockState.activeSess; },
       routines: mockState.routines,
+      videos: mockState.videos,
       sortedRoutines: () => [...mockState.routines.values()],
-      exercise: () => mockState.exBench,
-      exOrStub: () => mockState.exBench,
+      exercise: (id: string) => mockState.exMap.get(id),
+      exOrStub: (id: string) => mockState.exMap.get(id) ?? mockState.exBench,
       row: () => undefined,
       bestE1rm: () => null,
       previous: () => null,
@@ -141,6 +171,8 @@ vi.mock('../src/lifts/gymCam', async () => {
       cameras: ['Rack Cam'],
       isArmed: () => false,
       isSaving: () => false,
+      cancelArm: vi.fn(),
+      resolveLanUrl: (u?: string) => (u ? `http://192.168.1.152:8766${u}` : ''),
       stopAndSaveArmed: vi.fn(async () => []),
       autoClipRecent: vi.fn(async () => []),
       discardSetClips: vi.fn(async () => 0),
@@ -362,5 +394,86 @@ describe('workout remote command executor and snapshot state', () => {
     expect(res.ok).toBe(true);
     expect(mockState.activeSess.exs[0].sets.map((s) => Math.round((s.w ?? 0) / KG_PER_LB))).toEqual([110, 120, 130]);
     expect(mockState.activeSess.exs[0].sets.map((s) => s.r)).toEqual([10, 12, 14]);
+  });
+
+  it('supports swap_exercise, add_exercise, and replay_set (1x loop) plus snapshot station/set IDs', async () => {
+    mockState.lastReplay = null;
+    mockState.activeSess = {
+      id: 'sess_remote_extra',
+      name: 'Upper 1',
+      routineId: 'r-upper-1',
+      eventId: null,
+      startMs: Date.now(),
+      endMs: null,
+      status: 'active',
+      started: true,
+      bwKg: 88.5,
+      rpe: null,
+      exs: [
+        {
+          uid: 'u_b1',
+          exId: 'barbell-bench-press',
+          sets: [
+            { id: 'set_b1', w: 225 * KG_PER_LB, r: 8, done: true, kind: 'n', vids: ['vid_bench_1'] },
+            { id: 'set_b2', w: 225 * KG_PER_LB, r: 8, done: false, kind: 'n' },
+          ],
+        },
+      ],
+    };
+
+    // Snapshot includes exUid/exId and setId/rawWeight/rawReps for Wallboard interactive controls
+    const snap = buildWallboardSnapshot({
+      now: Date.now(),
+      settings: { ...BASE_SETTINGS },
+      unit: 'lb',
+      hr: { bpm: 115, fresh: true, recentPoints: [] },
+      voice: { listening: true, armed: false, wakeWord: 'armory', banner: null, cursor: null },
+      cardioSnap: null,
+      holdSnap: null,
+      todayItems: [],
+      routines: [...mockState.routines.values()],
+      activeSession: mockState.activeSess,
+      elapsedSec: 60,
+      rest: null,
+      exOf: (id) => mockState.exMap.get(id) ?? mockState.exBench,
+      prevOf: () => null,
+    });
+    expect(snap.lift?.stage?.stations[0].exUid).toBe('u_b1');
+    expect(snap.lift?.stage?.stations[0].exId).toBe('barbell-bench-press');
+    expect(snap.lift?.stage?.stations[0].sets[0].setId).toBe('set_b1');
+    expect(snap.lift?.stage?.stations[0].sets[0].rawWeight).toBe(225);
+    expect(snap.lift?.stage?.stations[0].sets[0].rawReps).toBe(8);
+
+    // replay_set plays the saved set clip 1x
+    const repRes = await executeRemoteCommand({
+      cmdId: 'rc_rep_1',
+      action: 'replay_set',
+      payload: { exUid: 'u_b1', setId: 'set_b1', loops: 1 },
+    });
+    expect(repRes.ok).toBe(true);
+    const replaySnap = mockState.lastReplay as { loops?: number; url?: string } | null;
+    expect(replaySnap?.loops).toBe(1);
+    expect(replaySnap?.url).toContain('/clips/2026-12-28/bench_1.mp4');
+
+    // add_exercise appends a new exercise with default 3 sets
+    const addExRes = await executeRemoteCommand({
+      cmdId: 'rc_addex_1',
+      action: 'add_exercise',
+      payload: { exId: 'dumbbell-curl', sets: 3 },
+    });
+    expect(addExRes.ok).toBe(true);
+    expect(mockState.activeSess.exs).toHaveLength(2);
+    expect(mockState.activeSess.exs[1].exId).toBe('dumbbell-curl');
+    expect(mockState.activeSess.exs[1].sets).toHaveLength(3);
+
+    // swap_exercise replaces exercise cleanly preserving set count
+    const swapRes = await executeRemoteCommand({
+      cmdId: 'rc_swap_1',
+      action: 'swap_exercise',
+      payload: { exUid: 'u_b1', newExId: 'incline-dumbbell-press' },
+    });
+    expect(swapRes.ok).toBe(true);
+    expect(mockState.activeSess.exs[0].exId).toBe('incline-dumbbell-press');
+    expect(mockState.activeSess.exs[0].sets).toHaveLength(2);
   });
 });

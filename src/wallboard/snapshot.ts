@@ -195,6 +195,7 @@ export interface WallboardClickerState {
 }
 
 export interface WallboardSetSlot {
+  setId?: string;
   label: string;
   clip?: WallboardSetClip;
   state: 'done' | 'active' | 'queued';
@@ -205,6 +206,8 @@ export interface WallboardSetSlot {
   weightPlaceholder: string;
   repsVal: string;
   repsPlaceholder: string;
+  rawWeight?: number | null;
+  rawReps?: number | null;
   isGhost: boolean;
   valueSource: 'logged' | 'rx' | 'carry' | 'prev' | 'empty';
   wSource?: 'logged' | 'rx' | 'carry' | 'prev' | 'empty';
@@ -223,6 +226,8 @@ export interface WallboardVoiceHint {
 }
 
 export interface WallboardStationCard {
+  exUid?: string;
+  exId?: string;
   label: string;
   exName: string;
   exType: 'weight' | 'bodyweight' | 'time';
@@ -276,6 +281,7 @@ export interface WallboardReplayState {
   subtitle: string;
   camera: string;
   rate: number;
+  loops?: number;
   trimStartSec: number;
   trimEndSec: number;
   startedAtMs: number;
@@ -581,7 +587,10 @@ function formatSetSlot(
     }
   }
 
+  const rawWeightNum = x.w != null ? Number(fmtKg(x.w)) : null;
+
   return {
+    setId: x.id,
     label,
     state,
     ...(targeted ? { targeted: true } : {}),
@@ -592,6 +601,8 @@ function formatSetSlot(
     weightPlaceholder,
     repsVal,
     repsPlaceholder,
+    rawWeight: rawWeightNum != null && Number.isFinite(rawWeightNum) ? rawWeightNum : null,
+    rawReps: x.r ?? null,
     isGhost,
     valueSource,
     wSource,
@@ -774,6 +785,8 @@ function buildLiftStage(
     });
 
     stations.push({
+      exUid: se.uid,
+      exId: se.exId,
       label: labs[k] ?? String(k + 1),
       exName: ex.name,
       exType: ex.type,

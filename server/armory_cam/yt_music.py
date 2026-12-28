@@ -27,6 +27,7 @@ DEFAULT_YT_MUSIC_EXE = Path(r"C:\Users\davef\Tools\YouTubeMusic\app\YouTube Musi
 DEFAULT_SECRETS_PATH = Path(r"S:\ArmoryCam\tts_secrets.json")
 DEFAULT_GEMINI_MODEL = "gemini-flash-latest"
 VALID_MUSIC_TARGETS = ("cube", "pc")
+VALID_SEARCH_FILTERS = ("all", "videos", "songs", "artists", "albums", "playlists")
 
 try:
     from .cube_youtube import CubeYouTubeClient
@@ -144,10 +145,54 @@ def extract_youtube_playlist_id(url_or_id: str) -> str:
     return ""
 
 
-def _default_ytm_playlist_loader(playlist_id: str, limit: int = 50) -> dict[str, Any]:
+def _default_ytm_factory() -> Any:
     from ytmusicapi import YTMusic  # type: ignore[import-untyped]
 
-    return YTMusic().get_playlist(playlist_id, limit=max(1, min(50, int(limit or 50))))
+    return YTMusic()
+
+
+def _default_ytm_playlist_loader(playlist_id: str, limit: int = 50) -> dict[str, Any]:
+    return _default_ytm_factory().get_playlist(playlist_id, limit=max(1, min(50, int(limit or 50))))
+
+
+def _fmt_sec_to_dur(sec: Any) -> str:
+    try:
+        s = max(0, int(round(float(sec or 0))))
+    except (TypeError, ValueError):
+        return ""
+    if s <= 0:
+        return ""
+    m, r = divmod(s, 60)
+    h, m = divmod(m, 60)
+    return f"{h}:{m:02d}:{r:02d}" if h else f"{m}:{r:02d}"
+
+
+def _extract_ytm_artists(node: Any) -> tuple[str, str]:
+    if isinstance(node, list):
+        names: list[str] = []
+        first_id = ""
+        for a in node:
+            if isinstance(a, dict):
+                nm = str(a.get("name") or "").strip()
+                if nm:
+                    names.append(nm)
+                if not first_id and a.get("id"):
+                    first_id = str(a.get("id") or "").strip()
+        return ", ".join(names), first_id
+    if isinstance(node, str):
+        return node.strip(), ""
+    return "", ""
+
+
+def _extract_ytm_thumb(node: Any, fallback_vid: str = "") -> str:
+    thumbs = node.get("thumbnails") if isinstance(node, dict) else node
+    if isinstance(thumbs, list) and thumbs:
+        last = thumbs[-1]
+        if isinstance(last, dict) and last.get("url"):
+            return str(last.get("url") or "").strip()
+    if fallback_vid:
+        return f"https://i.ytimg.com/vi/{fallback_vid}/hqdefault.jpg"
+    return ""
 
 
 def build_taste_prompt_notes(taste: dict[str, Any] | None) -> str:
@@ -551,9 +596,13 @@ def rank_search_results(
         score -= idx * 0.08
 
         dedup[vid] = {
+            "resultType": "track",
             "videoId": vid,
             "title": title,
             "artist": artist,
+            "artistId": str(raw.get("artistId") or "").strip(),
+            "album": str(raw.get("album") or "").strip(),
+            "albumId": str(raw.get("albumId") or "").strip(),
             "kind": kind,
             "duration": dur_text,
             "durationSec": dur_sec,
@@ -589,6 +638,7 @@ class YtMusicManager:
         allow_network: bool = True,
         default_target: str | None = None,
         playlist_loader: Callable[[str, int], dict[str, Any]] | None = None,
+        ytm_factory: Callable[[], Any] | None = None,
     ) -> None:
         self.base_url = str(base_url or DEFAULT_YT_MUSIC_URL).rstrip("/")
         self.root_dir = Path(root_dir) if root_dir is not None else None
@@ -603,6 +653,8 @@ class YtMusicManager:
         self._ai_generate = ai_generate
         self._launch_fn = launch_fn or _default_launch_app
         self._playlist_loader = playlist_loader or _default_ytm_playlist_loader
+        self._ytm_factory = ytm_factory or _default_ytm_factory
+        self._browse_cache: dict[str, tuple[float, Any]] = {}
         self._lock = threading.RLock()
         self._playlists: list[dict[str, Any]] = []
         self._building: dict[str, dict[str, Any]] = {}
@@ -1488,29 +1540,475 @@ class YtMusicManager:
         except Exception as exc:
             return {"ok": False, "online": False, "error": str(exc)}
 
-    def search(self, query: str, limit: int = 12) -> dict[str, Any]:
+    def _cache_get(self, key: str, ttl_sec: float) -> Any | None:
+        now = time.monotonic()
+        with self._lock:
+            hit = self._browse_cache.get(key)
+            if hit is not None and (now - hit[0]) < ttl_sec:
+                return json.loads(json.dumps(hit[1]))
+        return None
+
+    def _cache_set(self, key: str, val: Any) -> None:
+        now = time.monotonic()
+        with self._lock:
+            if len(self._browse_cache) > 120:
+                oldest = sorted(self._browse_cache.items(), key=lambda kv: kv[1][0])[:40]
+                for k, _ in oldest:
+                    self._browse_cache.pop(k, None)
+            self._browse_cache[key] = (now, json.loads(json.dumps(val)))
+
+    def get_suggestions(self, query: str, limit: int = 8) -> dict[str, Any]:
+        """Instant YouTube Music autocomplete suggestions (zero-auth, cached)."""
+        q = str(query or "").strip()
+        if len(q) < 2:
+            return {"ok": True, "query": q, "suggestions": []}
+        eff_lim = max(1, min(12, int(limit or 8)))
+        ckey = f"sug:{q.lower()}:{eff_lim}"
+        cached = self._cache_get(ckey, 180.0)
+        if cached is not None:
+            return cached
+        try:
+            ytm = self._ytm_factory()
+            raw = ytm.get_search_suggestions(q)
+            out: list[str] = []
+            seen: set[str] = set()
+            for item in raw if isinstance(raw, list) else []:
+                s = str(item.get("text") if isinstance(item, dict) else item or "").strip()
+                if not s:
+                    continue
+                k = s.lower()
+                if k in seen:
+                    continue
+                seen.add(k)
+                out.append(s)
+                if len(out) >= eff_lim:
+                    break
+            res = {"ok": True, "query": q, "suggestions": out}
+            self._cache_set(ckey, res)
+            return res
+        except Exception as exc:
+            return {"ok": False, "query": q, "suggestions": [], "error": str(exc)}
+
+    def search(self, query: str, limit: int = 12, search_filter: str = "all") -> dict[str, Any]:
         q = str(query or "").strip()
         if not q:
             return {"ok": False, "error": "Empty query", "results": []}
+        filt = str(search_filter or "all").strip().lower()
+        if filt not in VALID_SEARCH_FILTERS:
+            filt = "all"
+
+        # Entity browse filters (Artists / Albums / Public Playlists) work cookie-free for both Cube & PC
+        if filt in ("artists", "albums", "playlists"):
+            ytm_filt = "community_playlists" if filt == "playlists" else filt
+            try:
+                ytm = self._ytm_factory()
+                rows = ytm.search(q, filter=ytm_filt, limit=max(1, min(25, int(limit or 12))))
+                items: list[dict[str, Any]] = []
+                seen_ids: set[str] = set()
+                for row in rows if isinstance(rows, list) else []:
+                    if not isinstance(row, dict):
+                        continue
+                    bid = str(row.get("browseId") or "").strip()
+                    if not bid or bid in seen_ids:
+                        continue
+                    seen_ids.add(bid)
+                    thumb = _extract_ytm_thumb(row)
+                    if filt == "artists":
+                        name = str(row.get("artist") or row.get("name") or row.get("title") or "").strip()
+                        if not name:
+                            continue
+                        items.append({
+                            "resultType": "artist",
+                            "browseId": bid,
+                            "name": name,
+                            "title": name,
+                            "subscribers": str(row.get("subscribers") or "").strip(),
+                            "thumb": thumb,
+                        })
+                    elif filt == "albums":
+                        title = str(row.get("title") or "").strip()
+                        if not title:
+                            continue
+                        art_name, art_id = _extract_ytm_artists(row.get("artists"))
+                        items.append({
+                            "resultType": "album",
+                            "browseId": bid,
+                            "title": title,
+                            "artist": art_name,
+                            "artistId": art_id,
+                            "year": str(row.get("year") or "").strip(),
+                            "albumType": str(row.get("type") or "Album").strip(),
+                            "thumb": thumb,
+                        })
+                    else:
+                        title = str(row.get("title") or "").strip()
+                        if not title:
+                            continue
+                        pl_id = bid[2:] if bid.startswith("VL") and len(bid) > 4 else bid
+                        items.append({
+                            "resultType": "playlist",
+                            "browseId": bid,
+                            "playlistId": pl_id,
+                            "title": title,
+                            "author": str(row.get("author") or "").strip(),
+                            "itemCount": str(row.get("itemCount") or "").strip(),
+                            "thumb": thumb,
+                        })
+                return {"ok": True, "query": q, "filter": filt, "target": self.get_target(), "results": items[: max(1, int(limit or 12))]}
+            except Exception as exc:
+                return {"ok": False, "query": q, "filter": filt, "target": self.get_target(), "error": str(exc), "results": []}
+
         if self.get_target() == "cube" and self._cube is not None:
             try:
-                cands = self._cube.search(q, limit=limit)
-                ranked = rank_search_results(q, cands, limit=limit, prefer_video=True)
+                try:
+                    cands = self._cube.search(q, limit=limit, search_filter=filt)
+                except TypeError:
+                    cands = self._cube.search(q, limit=limit)
+                if filt == "videos":
+                    v_only = [c for c in cands if str(c.get("kind") or "").lower() == "video"]
+                    if v_only:
+                        cands = v_only
+                elif filt == "songs":
+                    s_only = [c for c in cands if str(c.get("kind") or "").lower() == "song"]
+                    if s_only:
+                        cands = s_only
+                ranked = rank_search_results(q, cands, limit=limit, prefer_video=(filt != "songs"))
                 if hasattr(self._cube, "remember_tracks"):
                     self._cube.remember_tracks(ranked)
-                return {"ok": True, "query": q, "target": "cube", "results": ranked}
+                return {"ok": True, "query": q, "filter": filt, "target": "cube", "results": ranked}
             except Exception as exc:
-                return {"ok": False, "target": "cube", "error": str(exc), "results": []}
+                return {"ok": False, "filter": filt, "target": "cube", "error": str(exc), "results": []}
         try:
             code, raw = self._call("POST", "/api/v1/search", {"query": q}, timeout=8.0)
             if code >= 400:
                 return {"ok": False, "error": f"Search failed (HTTP {code})", "results": []}
             data = json.loads(raw or "{}")
             cands = _extract_search_candidates(data)
-            ranked = rank_search_results(q, cands, limit=limit)
-            return {"ok": True, "query": q, "target": "pc", "results": ranked}
+            if filt == "videos":
+                v_only = [c for c in cands if str(c.get("kind") or "").lower() == "video"]
+                if v_only:
+                    cands = v_only
+            elif filt == "songs":
+                s_only = [c for c in cands if str(c.get("kind") or "").lower() == "song"]
+                if s_only:
+                    cands = s_only
+            ranked = rank_search_results(q, cands, limit=limit, prefer_video=(filt == "videos"))
+            return {"ok": True, "query": q, "filter": filt, "target": "pc", "results": ranked}
         except Exception as exc:
             return {"ok": False, "online": False, "error": str(exc), "results": []}
+
+    def _norm_ytm_track_row(self, row: dict[str, Any], *, default_artist: str = "", default_artist_id: str = "", default_thumb: str = "") -> dict[str, Any] | None:
+        if not isinstance(row, dict):
+            return None
+        vid = str(row.get("videoId") or "").strip()
+        if not vid or not _VIDEO_ID_RE.match(vid):
+            return None
+        title = str(row.get("title") or vid).strip()[:160]
+        art_name, art_id = _extract_ytm_artists(row.get("artists"))
+        if not art_name:
+            art_name = str(row.get("artist") or default_artist or "").strip()
+        if not art_id:
+            art_id = default_artist_id
+        album_node = row.get("album")
+        album_name = str(album_node.get("name") or "").strip() if isinstance(album_node, dict) else ""
+        album_id = str(album_node.get("id") or "").strip() if isinstance(album_node, dict) else ""
+        dur = str(row.get("duration") or "").strip()
+        if not dur and (row.get("duration_seconds") or row.get("songDuration")):
+            dur = _fmt_sec_to_dur(row.get("duration_seconds") or row.get("songDuration"))
+        thumb = _extract_ytm_thumb(row, fallback_vid="") or default_thumb or f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
+        return {
+            "resultType": "track",
+            "videoId": vid,
+            "title": title,
+            "artist": art_name[:120],
+            "artistId": art_id,
+            "album": album_name,
+            "albumId": album_id,
+            "duration": dur,
+            "plays": str(row.get("views") or "").strip(),
+            "thumb": thumb,
+        }
+
+    def get_artist_page(self, ref: str) -> dict[str, Any]:
+        """Fetch an Artist browse page by `UC...` browseId or artist name string."""
+        raw_ref = str(ref or "").strip()
+        if not raw_ref:
+            return {"ok": False, "error": "Artist reference is required"}
+        ckey = f"artist:{raw_ref.lower()}"
+        cached = self._cache_get(ckey, 300.0)
+        if cached is not None:
+            return cached
+        try:
+            ytm = self._ytm_factory()
+            browse_id = raw_ref
+            if not re.match(r"^(?:UC|FE|MP)[A-Za-z0-9_-]{8,}$", browse_id):
+                # Resolve artist name to top channel browseId
+                lookup = ytm.search(raw_ref, filter="artists", limit=3)
+                found_id = ""
+                for a in lookup if isinstance(lookup, list) else []:
+                    if isinstance(a, dict) and a.get("browseId"):
+                        found_id = str(a.get("browseId") or "").strip()
+                        break
+                if not found_id:
+                    return {"ok": False, "error": f"Artist not found: {raw_ref}"}
+                browse_id = found_id
+
+            data = ytm.get_artist(browse_id)
+            if not isinstance(data, dict) or not (data.get("name") or data.get("songs") or data.get("videos")):
+                return {"ok": False, "error": f"Artist not found: {raw_ref}"}
+            artist_name = str(data.get("name") or raw_ref).strip()
+            artist_thumb = _extract_ytm_thumb(data)
+
+            def _norm_tracks(sec_key: str, lim: int) -> list[dict[str, Any]]:
+                sec = data.get(sec_key)
+                rows = sec.get("results") if isinstance(sec, dict) else []
+                out: list[dict[str, Any]] = []
+                seen: set[str] = set()
+                for r in rows if isinstance(rows, list) else []:
+                    nt = self._norm_ytm_track_row(r, default_artist=artist_name, default_artist_id=browse_id)
+                    if nt and nt["videoId"] not in seen:
+                        seen.add(nt["videoId"])
+                        out.append(nt)
+                    if len(out) >= lim:
+                        break
+                return out
+
+            def _norm_releases(sec_key: str, lim: int) -> list[dict[str, Any]]:
+                sec = data.get(sec_key)
+                rows = sec.get("results") if isinstance(sec, dict) else []
+                out: list[dict[str, Any]] = []
+                seen: set[str] = set()
+                for r in rows if isinstance(rows, list) else []:
+                    if not isinstance(r, dict):
+                        continue
+                    bid = str(r.get("browseId") or "").strip()
+                    title = str(r.get("title") or "").strip()
+                    if not bid or not title or bid in seen:
+                        continue
+                    seen.add(bid)
+                    out.append({
+                        "resultType": "album",
+                        "browseId": bid,
+                        "title": title,
+                        "artist": artist_name,
+                        "artistId": browse_id,
+                        "year": str(r.get("year") or "").strip(),
+                        "albumType": str(r.get("type") or ("Single" if sec_key == "singles" else "Album")).strip(),
+                        "thumb": _extract_ytm_thumb(r),
+                    })
+                    if len(out) >= lim:
+                        break
+                return out
+
+            songs = _norm_tracks("songs", 10)
+            videos = _norm_tracks("videos", 12)
+            albums = _norm_releases("albums", 10)
+            singles = _norm_releases("singles", 8)
+
+            related: list[dict[str, Any]] = []
+            rel_sec = data.get("related")
+            rel_rows = rel_sec.get("results") if isinstance(rel_sec, dict) else []
+            for r in rel_rows if isinstance(rel_rows, list) else []:
+                if not isinstance(r, dict):
+                    continue
+                rbid = str(r.get("browseId") or "").strip()
+                rname = str(r.get("title") or r.get("artist") or r.get("name") or "").strip()
+                if rbid and rname:
+                    related.append({
+                        "resultType": "artist",
+                        "browseId": rbid,
+                        "name": rname,
+                        "subscribers": str(r.get("subscribers") or "").strip(),
+                        "thumb": _extract_ytm_thumb(r),
+                    })
+                if len(related) >= 8:
+                    break
+
+            all_tracks = videos + songs if self.get_target() == "cube" else songs + videos
+            shuffle_ids: list[str] = []
+            seen_s: set[str] = set()
+            for t in all_tracks:
+                if t["videoId"] not in seen_s and not self._is_track_banned(t):
+                    seen_s.add(t["videoId"])
+                    shuffle_ids.append(t["videoId"])
+            if all_tracks and self._cube is not None and hasattr(self._cube, "remember_tracks"):
+                try:
+                    self._cube.remember_tracks(all_tracks)
+                except Exception:
+                    pass
+
+            res = {
+                "ok": True,
+                "browseId": browse_id,
+                "name": artist_name,
+                "subscribers": str(data.get("subscribers") or "").strip(),
+                "monthlyListeners": str(data.get("monthlyListeners") or "").strip(),
+                "thumb": artist_thumb,
+                "songs": songs,
+                "videos": videos,
+                "albums": albums,
+                "singles": singles,
+                "related": related,
+                "shuffleVideoIds": shuffle_ids,
+            }
+            self._cache_set(ckey, res)
+            self._cache_set(f"artist:{browse_id.lower()}", res)
+            return res
+        except Exception as exc:
+            return {"ok": False, "error": f"Could not load artist: {exc}"}
+
+    def get_album_page(self, browse_id: str) -> dict[str, Any]:
+        """Fetch an Album / Single tracklist page by `MPRE...` browseId."""
+        bid = str(browse_id or "").strip()
+        if not bid:
+            return {"ok": False, "error": "Album browseId is required"}
+        ckey = f"album:{bid}"
+        cached = self._cache_get(ckey, 300.0)
+        if cached is not None:
+            return cached
+        try:
+            ytm = self._ytm_factory()
+            data = ytm.get_album(bid)
+            if not isinstance(data, dict) or not data.get("title"):
+                return {"ok": False, "error": f"Album not found: {bid}"}
+            title = str(data.get("title") or "").strip()
+            art_name, art_id = _extract_ytm_artists(data.get("artists"))
+            alb_thumb = _extract_ytm_thumb(data)
+            tracks: list[dict[str, Any]] = []
+            seen: set[str] = set()
+            for r in data.get("tracks") or []:
+                nt = self._norm_ytm_track_row(
+                    r,
+                    default_artist=art_name,
+                    default_artist_id=art_id,
+                    default_thumb=alb_thumb,
+                )
+                if nt and nt["videoId"] not in seen:
+                    seen.add(nt["videoId"])
+                    tracks.append(nt)
+                if len(tracks) >= 60:
+                    break
+            if tracks and self._cube is not None and hasattr(self._cube, "remember_tracks"):
+                try:
+                    self._cube.remember_tracks(tracks)
+                except Exception:
+                    pass
+            res = {
+                "ok": True,
+                "browseId": bid,
+                "title": title,
+                "artist": art_name,
+                "artistId": art_id,
+                "year": str(data.get("year") or "").strip(),
+                "albumType": str(data.get("type") or "Album").strip(),
+                "duration": str(data.get("duration") or "").strip(),
+                "trackCount": int(data.get("trackCount") or len(tracks)),
+                "thumb": alb_thumb,
+                "tracks": tracks,
+            }
+            self._cache_set(ckey, res)
+            return res
+        except Exception as exc:
+            return {"ok": False, "error": f"Could not load album: {exc}"}
+
+    def get_public_playlist_page(self, playlist_id: str) -> dict[str, Any]:
+        """Fetch tracks from a public YouTube / YouTube Music playlist without saving it locally."""
+        raw_pid = str(playlist_id or "").strip()
+        if raw_pid.startswith("VL") and len(raw_pid) > 4:
+            raw_pid = raw_pid[2:]
+        pid = extract_youtube_playlist_id(raw_pid)
+        if not pid:
+            return {"ok": False, "error": "Invalid YouTube playlist ID"}
+        ckey = f"pubpl:{pid}"
+        cached = self._cache_get(ckey, 300.0)
+        if cached is not None:
+            return cached
+        try:
+            raw_pl = self._playlist_loader(pid, 50)
+            if not isinstance(raw_pl, dict):
+                return {"ok": False, "error": "Playlist not found"}
+            title = str(raw_pl.get("title") or f"Playlist {pid[:10]}").strip()
+            author_node = raw_pl.get("author")
+            author = str(author_node.get("name") if isinstance(author_node, dict) else author_node or "").strip()
+            pl_thumb = _extract_ytm_thumb(raw_pl)
+            tracks: list[dict[str, Any]] = []
+            seen: set[str] = set()
+            for r in raw_pl.get("tracks") or []:
+                nt = self._norm_ytm_track_row(r)
+                if nt and nt["videoId"] not in seen:
+                    seen.add(nt["videoId"])
+                    tracks.append(nt)
+                if len(tracks) >= 50:
+                    break
+            if tracks and self._cube is not None and hasattr(self._cube, "remember_tracks"):
+                try:
+                    self._cube.remember_tracks(tracks)
+                except Exception:
+                    pass
+            res = {
+                "ok": True,
+                "playlistId": pid,
+                "title": title,
+                "author": author,
+                "thumb": pl_thumb or (tracks[0]["thumb"] if tracks else ""),
+                "tracks": tracks,
+            }
+            self._cache_set(ckey, res)
+            return res
+        except Exception as exc:
+            return {"ok": False, "error": f"Could not load playlist: {exc}"}
+
+    def play_videos(
+        self,
+        video_ids: list[str],
+        *,
+        shuffle: bool = False,
+        tracks: list[dict[str, Any]] | None = None,
+        async_queue: bool = True,
+    ) -> dict[str, Any]:
+        """Play an explicit list of video IDs atomically (used by Artist / Album / Public Playlist Play All & Shuffle)."""
+        clean: list[str] = []
+        seen: set[str] = set()
+        for raw_v in video_ids or []:
+            vid = str(raw_v or "").strip()
+            if vid and _VIDEO_ID_RE.match(vid) and vid not in seen:
+                seen.add(vid)
+                clean.append(vid)
+            if len(clean) >= 50:
+                break
+        if not clean:
+            return {"ok": False, "error": "No valid videoIds supplied"}
+        if tracks and self._cube is not None and hasattr(self._cube, "remember_tracks"):
+            try:
+                norm_t = [nt for t in tracks if isinstance(t, dict) and (nt := self._norm_track(t)) is not None]
+                if norm_t:
+                    self._cube.remember_tracks(norm_t)
+            except Exception:
+                pass
+        ordered = list(clean)
+        if shuffle and len(ordered) > 1:
+            random.shuffle(ordered)
+        if self.get_target() == "cube" and self._cube is not None:
+            res = self._cube.play_playlist(ordered)
+            if not res.get("ok"):
+                return res
+            self._record_opener(ordered[0])
+            return {"ok": True, "started": ordered[0], "total": len(ordered), "shuffle": shuffle, "target": "cube"}
+        first = self.play_video(ordered[0], mode="now")
+        if not first.get("ok"):
+            return first
+        rest = ordered[1:]
+        if rest:
+            if async_queue:
+                threading.Thread(
+                    target=self._queue_remaining_ordered,
+                    args=(rest,),
+                    name="yt-music-play-list",
+                    daemon=True,
+                ).start()
+            else:
+                self._queue_remaining_ordered(rest)
+        return {"ok": True, "started": ordered[0], "total": len(ordered), "shuffle": shuffle, "target": "pc"}
 
     def play_video(self, video_id: str, mode: str = "now") -> dict[str, Any]:
         vid = str(video_id or "").strip()

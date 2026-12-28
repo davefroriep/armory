@@ -171,11 +171,19 @@ def _convert_ytmusicapi_row(row: dict[str, Any], default_kind: str) -> dict[str,
         return None
     artists = row.get("artists")
     artist = ""
+    artist_id = ""
     if isinstance(artists, list):
         names = [str(a.get("name") or "").strip() for a in artists if isinstance(a, dict) and a.get("name")]
         artist = ", ".join(names)
+        for a in artists:
+            if isinstance(a, dict) and a.get("id"):
+                artist_id = str(a.get("id") or "").strip()
+                break
     elif isinstance(artists, str):
         artist = artists.strip()
+    album_node = row.get("album")
+    album_name = str(album_node.get("name") or "").strip() if isinstance(album_node, dict) else ""
+    album_id = str(album_node.get("id") or "").strip() if isinstance(album_node, dict) else ""
     dur_text = str(row.get("duration") or "").strip()
     if not dur_text and row.get("duration_seconds"):
         dur_text = _fmt_dur_sec(row.get("duration_seconds"))
@@ -189,9 +197,13 @@ def _convert_ytmusicapi_row(row: dict[str, Any], default_kind: str) -> dict[str,
         thumb = _yt_thumb(vid)
     views = str(row.get("views") or "").strip()
     return {
+        "resultType": "track",
         "videoId": vid,
         "title": title,
         "artist": artist,
+        "artistId": artist_id,
+        "album": album_name,
+        "albumId": album_id,
         "kind": kind,
         "duration": dur_text,
         "durationSec": _parse_dur_sec(dur_text),
@@ -202,8 +214,8 @@ def _convert_ytmusicapi_row(row: dict[str, Any], default_kind: str) -> dict[str,
     }
 
 
-def search_ytmusic_standalone(query: str, limit: int = 12) -> list[dict[str, Any]]:
-    """Zero-auth YouTube Music search returning both Video and Song candidates."""
+def search_ytmusic_standalone(query: str, limit: int = 12, search_filter: str = "all") -> list[dict[str, Any]]:
+    """Zero-auth YouTube Music search returning Video and/or Song candidates."""
     q = str(query or "").strip()
     if not q:
         return []
@@ -225,7 +237,13 @@ def search_ytmusic_standalone(query: str, limit: int = 12) -> list[dict[str, Any
         except Exception:
             return []
 
+    filt_norm = str(search_filter or "all").strip().lower()
     want = max(8, min(20, int(limit or 12)))
+    if filt_norm == "videos":
+        return _run_filter("videos", want)
+    if filt_norm == "songs":
+        return _run_filter("songs", want)
+
     with ThreadPoolExecutor(max_workers=2, thread_name_prefix="ytm-search") as pool:
         f_vid = pool.submit(_run_filter, "videos", want)
         f_song = pool.submit(_run_filter, "songs", max(6, want - 2))
@@ -910,8 +928,11 @@ class CubeYouTubeClient:
             "queue": queue,
         }
 
-    def search(self, query: str, limit: int = 12) -> list[dict[str, Any]]:
-        cands = self._search_fn(query, limit)
+    def search(self, query: str, limit: int = 12, search_filter: str = "all") -> list[dict[str, Any]]:
+        if self._search_fn is search_ytmusic_standalone:
+            cands = search_ytmusic_standalone(query, limit, search_filter=search_filter)
+        else:
+            cands = self._search_fn(query, limit)
         if cands:
             self.remember_tracks(cands)
         return cands

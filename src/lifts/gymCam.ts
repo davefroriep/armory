@@ -1478,7 +1478,11 @@ class GymCamController {
     cameras?: string | string[],
     force = false,
   ): Promise<VideoMeta[]> {
-    if (!this.online || (!force && !getSettings().gymCamAutoPr) || this.isSaving(set.id)) return [];
+    if ((!force && !getSettings().gymCamAutoPr) || this.isSaving(set.id)) return [];
+    if (!this.online && getSettings().gymCamEnabled) {
+      await this.probe(1500);
+    }
+    if (!this.online) return [];
     const atMs = set.at ?? Date.now();
     const prevLocalAt = this.recentPrevSetAtMs(s, set.id, atMs, 20_000);
     const raw = normalizeCamList(cameras);
@@ -1519,8 +1523,7 @@ class GymCamController {
   ): Promise<VideoMeta[]> {
     this.lastAutoClipReason = null;
     if (
-      !this.online
-      || !getSettings().gymCamAutoClipUnarmed
+      !getSettings().gymCamAutoClipUnarmed
       || set.kind === 'w'
       || set.vids?.length
       || this.isArmed(set.id)
@@ -1528,6 +1531,10 @@ class GymCamController {
     ) {
       return [];
     }
+    if (!this.online && getSettings().gymCamEnabled) {
+      await this.probe(1500);
+    }
+    if (!this.online) return [];
     const ex = lifts.exOrStub(se.exId);
     const policy = resolveTrackPolicy(ex, lifts.row(se.exId));
     if (policy.primary === 'none') return [];

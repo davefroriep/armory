@@ -1898,4 +1898,83 @@ describe('tape linking & scrubbing helpers', () => {
       updateSettings({ gymCamEnabled: origSettings.gymCamEnabled, gymCamUrl: origSettings.gymCamUrl });
     }
   });
+
+  it('autoClipRecent re-probes automatically when gymCam.online dropped during a brief OptiPlex outage', async () => {
+    const origFetch = globalThis.fetch;
+    const origSettings = getSettings();
+    const seenUrls: string[] = [];
+    try {
+      updateSettings({
+        gymCamEnabled: true,
+        gymCamAutoClipUnarmed: true,
+        gymCamUrl: 'http://192.168.1.152:8766',
+      });
+      gymCam.online = false;
+      const set1 = { id: 'st_outage_1', w: 100, r: 8, done: true, at: Date.now(), kind: 'n' as const, vids: [] as string[] };
+      const se = { uid: 'se_outage_1', exId: 'barbell-bench-press', sets: [set1] };
+      const sess = {
+        id: 'sess_outage_1',
+        name: 'Upper 1',
+        routineId: null,
+        eventId: null,
+        startMs: Date.now() - 60_000,
+        endMs: null,
+        status: 'active' as const,
+        exs: [se],
+        rpe: null,
+        bwKg: 88.5,
+      };
+      (lifts.sessions as unknown as Map<string, unknown>).set(sess.id, sess);
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        seenUrls.push(url);
+        if (url.includes('/api/ping')) {
+          return new Response(
+            JSON.stringify({
+              service: 'armory-cam',
+              serverEpochMs: Date.now(),
+              recording: true,
+              paused: false,
+              retentionDays: 14,
+              cameras: ['Rack Cam'],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/api/clip/auto-recent')) {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              lanUrl: '/clips/2026-12-28/outage_recovery.mp4',
+              fileName: 'outage_recovery.mp4',
+              camera: 'Rack Cam',
+              durationSec: 15,
+              startMs: Date.now() - 15_000,
+              endMs: Date.now(),
+              bytes: 320_000,
+              hasAudio: true,
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response('{}', { status: 404 });
+      }) as unknown as typeof fetch;
+
+      const saved = await gymCam.autoClipRecent(sess, se, set1, ['Rack Cam']);
+      expect(gymCam.online).toBe(true);
+      expect(seenUrls.some((u) => u.includes('/api/ping'))).toBe(true);
+      expect(seenUrls.some((u) => u.includes('/api/clip/auto-recent'))).toBe(true);
+      expect(saved).toHaveLength(1);
+      expect(saved[0].fileName).toBe('outage_recovery.mp4');
+    } finally {
+      (lifts.sessions as unknown as Map<string, unknown>).delete('sess_outage_1');
+      gymCam.online = false;
+      globalThis.fetch = origFetch;
+      updateSettings({
+        gymCamEnabled: origSettings.gymCamEnabled,
+        gymCamAutoClipUnarmed: origSettings.gymCamAutoClipUnarmed,
+        gymCamUrl: origSettings.gymCamUrl,
+      });
+    }
+  });
 });
