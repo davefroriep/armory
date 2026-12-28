@@ -609,6 +609,21 @@ class TestLiftLinker(unittest.TestCase):
             self.assertEqual(usage["todayCalls"], 2)
             self.assertGreater(usage["todayUsd"], 0.0)
 
+    def test_enqueue_and_notify_prefers_service_ipc_over_local_voice(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            ipc_notified: list[int] = []
+            local_voice_notified: list[int] = []
+            svc = SimpleNamespace(
+                root=tmp_path,
+                notify_pending_attach=lambda n: ipc_notified.append(int(n)),
+                voice=SimpleNamespace(notify_pending_attach=lambda n: local_voice_notified.append(int(n))),
+            )
+            cnt = ll._enqueue_and_notify(svc, [{"id": "vid_ipc_1", "sessionId": "s1", "setId": "set1", "lanUrl": "/clips/a.mp4"}])
+            self.assertEqual(cnt, 1)
+            self.assertEqual(ipc_notified, [1])
+            self.assertEqual(local_voice_notified, [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -12605,9 +12605,7 @@ class ArmoryCamService:
                     })
                 if pending_entries:
                     enqueue_phone_attachments(self.root, pending_entries)
-                    voice_svc = getattr(self, "voice", None)
-                    if voice_svc is not None and hasattr(voice_svc, "notify_pending_attach"):
-                        voice_svc.notify_pending_attach(len(pending_entries))
+                    self.notify_pending_attach(len(pending_entries))
                     self.log.info(
                         "auto_clip_recent auto-enqueued %d slow clip(s) to pending-attach (elapsed=%.1fs, sid=%s, setId=%s)",
                         len(pending_entries),
@@ -22977,6 +22975,14 @@ def create_app(service: ArmoryCamService) -> Flask:
             f"{sid}|{start_ms // 1000}|{end_ms // 1000}|"
             f"{','.join(sorted(c.lower() for c in cams_list))}|{int(include_audio)}|{int(raw_view)}|{src}"
         )
+        extra_meta: dict[str, Any] = {}
+        if body.get("setId"):
+            extra_meta["setId"] = str(body.get("setId")).strip()
+        if body.get("exId"):
+            extra_meta["exId"] = str(body.get("exId")).strip()
+        if body.get("autoReconcile"):
+            extra_meta["autoReconcile"] = True
+            extra_meta["autoClip"] = True
         service.clear_server_armed_clip()
         clips = service.cut_clips_multi_dedup(
             dedup_key=dedup_key,
@@ -22988,6 +22994,7 @@ def create_app(service: ArmoryCamService) -> Flask:
             include_audio=include_audio,
             source_filter=src,
             raw_view=raw_view,
+            extra_meta=extra_meta or None,
         )
         if not clips:
             err = service._pop_cut_error() or ("no_segments", "No matching video segments found", 404)

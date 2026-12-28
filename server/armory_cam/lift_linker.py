@@ -1407,6 +1407,12 @@ def _enqueue_and_notify(service: Any, entries: list[dict[str, Any]]) -> int:
     if not entries:
         return 0
     bm.enqueue_phone_attachments(Path(service.root), entries)
+    if hasattr(service, "notify_pending_attach"):
+        try:
+            service.notify_pending_attach(len(entries))
+            return len(entries)
+        except Exception:
+            pass
     voice_svc = getattr(service, "voice", None)
     if voice_svc is not None and hasattr(voice_svc, "notify_pending_attach"):
         try:
