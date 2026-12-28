@@ -564,11 +564,15 @@ export const WALLBOARD_HTML = `<!doctype html>
   .mu-qedit-row input { background:#080e1a; color:#fff; border:1px solid var(--line); border-radius:7px; padding:5px 8px; font-size:12px; min-width:0; }
   .mu-ban-chip { display:inline-flex; align-items:center; gap:6px; padding:4px 9px; border-radius:999px; background:rgba(239,68,68,.14); border:1px solid rgba(239,68,68,.38); color:#fecaca; font-size:12px; font-weight:600; }
   .mu-ban-chip button { background:none; border:0; color:#fff; cursor:pointer; font-weight:800; padding:0 2px; }
-  .wb-np { position:fixed; left:14px; bottom:10px; z-index:44; max-width:min(460px,55vw); display:inline-flex; align-items:center; gap:7px; padding:5px 11px; border-radius:999px; border:1px solid rgba(56,189,248,.35); background:rgba(11,18,32,.86); color:#cbd5e1; font-size:12px; font-weight:700; cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .wb-np { position:fixed; left:14px; bottom:10px; z-index:44; max-width:min(540px,64vw); display:inline-flex; align-items:center; gap:7px; padding:5px 11px; border-radius:999px; border:1px solid rgba(56,189,248,.35); background:rgba(11,18,32,.88); color:#cbd5e1; font-size:12px; font-weight:700; cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .wb-np[hidden] { display:none !important; }
   .wb-np:hover { border-color:var(--blue); color:#fff; }
-  .wb-np b { color:#7dd3fc; font-weight:800; }
-  .wb-np span { overflow:hidden; text-overflow:ellipsis; }
+  .wb-np b { color:#7dd3fc; font-weight:800; flex-shrink:0; }
+  .wb-np span { overflow:hidden; text-overflow:ellipsis; min-width:0; }
+  .wb-np-vol { font-style:normal; flex-shrink:0; padding-left:8px; margin-left:2px; border-left:1px solid rgba(148,163,184,.3); color:#e0f2fe; font-weight:800; font-variant-numeric:tabular-nums; }
+  .wb-np-vol.duck { color:#fde68a; }
+  .wb-np-vol.mute { color:#fca5a5; }
+  .wb-np-vol[hidden] { display:none !important; }
   .mu-tabs { display:flex; gap:6px; padding:10px 16px; border-bottom:1px solid var(--line); flex-shrink:0; background:var(--card); }
   .mu-tab-btn { flex:1; padding:8px 10px; border-radius:10px; border:1px solid var(--line); background:var(--card2); color:var(--mut); font-size:13px; font-weight:800; cursor:pointer; white-space:nowrap; }
   .mu-tab-btn.active { background:rgba(56,189,248,.18); border-color:var(--blue); color:#fff; }
@@ -753,7 +757,7 @@ export const WALLBOARD_HTML = `<!doctype html>
   <div class="wb-rep-foot"><span id="wbRepBadge">FORM REPLAY</span></div>
 </div>
 <button class="ptt" id="ptt" hidden type="button">🎤 Voice Relay</button>
-<button class="wb-np" id="wbNpPill" hidden type="button" title="Open Music Queue"><b>♫</b><span id="wbNpTxt"></span></button>
+<button class="wb-np" id="wbNpPill" hidden type="button" title="Open Music Queue"><b>♫</b><span id="wbNpTxt"></span><em class="wb-np-vol" id="wbNpVol" hidden></em></button>
 <div class="wb-ex-menu" id="wbExMenu" hidden></div>
 <div class="wb-modal-bg" id="wbExModalBg" hidden>
   <div class="wb-modal" role="dialog" aria-modal="true" aria-label="Pick Exercise">
@@ -3092,6 +3096,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   const muResetMixesBtn = document.getElementById('muResetMixesBtn');
   const wbNpPill = document.getElementById('wbNpPill');
   const wbNpTxt = document.getElementById('wbNpTxt');
+  const wbNpVol = document.getElementById('wbNpVol');
   const wbReplay = document.getElementById('wbReplay');
 
   if (!muPanel || !muEdge || !muTab || !muBackdrop) return;
@@ -3991,8 +3996,10 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   };
 
   const paintDenonVol = () => {
+    const hasVol = (muDenonVolNum != null && Number.isFinite(muDenonVolNum));
+    const volInt = hasVol ? String(Math.round(muDenonVolNum)) : '--';
     if (muDenonVolVal) {
-      muDenonVolVal.textContent = (muDenonVolNum != null && Number.isFinite(muDenonVolNum)) ? String(Math.round(muDenonVolNum)) : '--';
+      muDenonVolVal.textContent = volInt;
     }
     if (muDenonDuck) {
       muDenonDuck.classList.toggle('pin', !!muDenonSoftDucked);
@@ -4001,6 +4008,19 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     if (muDenonMute) {
       muDenonMute.classList.toggle('dng', !!muDenonMuted);
       muDenonMute.textContent = muDenonMuted ? '🔊' : '🔇';
+    }
+    if (wbNpVol) {
+      if (muDenonMuted) {
+        wbNpVol.textContent = '🔇 MUTE';
+        wbNpVol.className = 'wb-np-vol mute';
+        wbNpVol.hidden = false;
+      } else if (hasVol) {
+        wbNpVol.textContent = (muDenonSoftDucked ? '🔉 ' : '🔊 ') + volInt;
+        wbNpVol.className = 'wb-np-vol' + (muDenonSoftDucked ? ' duck' : '');
+        wbNpVol.hidden = false;
+      } else {
+        wbNpVol.hidden = true;
+      }
     }
   };
 
@@ -4975,8 +4995,9 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
           updateWallboardNpPill(r.data);
         }
       } catch {}
+      fetchDenonVol(false);
     };
-    setTimeout(bgNpPoll, 2500);
+    setTimeout(bgNpPoll, 1500);
     setInterval(bgNpPoll, 10000);
   }
 })();
