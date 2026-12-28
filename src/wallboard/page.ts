@@ -2439,8 +2439,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     kbIdleTimer = setTimeout(() => {
       kbIdleTimer = 0;
       if (!kbEngaged) return;
-      const curRow = findFocusedRow();
-      if (curRow && editBuf !== null) commitPendingEdit(curRow);
+      // Discard any uncommitted typed text on idle timeout (Enter is required to commit)
       kbEngaged = false;
       kbExUid = '';
       kbSetId = '';
@@ -2484,7 +2483,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       if (slots) {
         const b = document.createElement('span');
         b.className = 'wb-edit-badge';
-        b.textContent = (kbField === 'weight' ? 'WT: ' : (exType === 'time' ? 'SEC: ' : 'REPS: ')) + (editBuf === '' ? '—' : editBuf);
+        b.textContent = (kbField === 'weight' ? 'WT: ' : (exType === 'time' ? 'SEC: ' : 'REPS: ')) + (editBuf === '' ? '—' : editBuf) + ' ↵';
         slots.appendChild(b);
       }
     }
@@ -2674,7 +2673,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       const rowEl = target.closest('.s-row[data-ex-uid][data-set-id]');
       if (rowEl) {
         const prevRow = findFocusedRow();
-        if (prevRow && prevRow !== rowEl && editBuf !== null) commitPendingEdit(prevRow);
+        if (prevRow && prevRow !== rowEl && editBuf !== null) editBuf = null;
         kbEngaged = true;
         kbExUid = rowEl.getAttribute('data-ex-uid') || '';
         kbSetId = rowEl.getAttribute('data-set-id') || '';
@@ -2751,7 +2750,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
       ev.preventDefault();
       const curRow = findFocusedRow();
-      if (curRow && editBuf !== null) commitPendingEdit(curRow);
+      if (editBuf !== null) editBuf = null;
       const curIdx = curRow ? rows.indexOf(curRow) : 0;
       const nextIdx = !kbEngaged
         ? Math.max(0, curIdx)
@@ -2766,7 +2765,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     if (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight') {
       ev.preventDefault();
       const curRow = findFocusedRow();
-      if (curRow && editBuf !== null) commitPendingEdit(curRow);
+      if (editBuf !== null) editBuf = null;
       kbEngaged = true;
       if (curRow) {
         kbExUid = curRow.getAttribute('data-ex-uid') || '';
@@ -2779,22 +2778,27 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       bumpKbIdle();
       return;
     }
-    if (ev.key === ' ' || ev.key === 'Enter') {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      const curRow = findFocusedRow();
+      if (!curRow) return;
+      if (editBuf !== null) {
+        commitPendingEdit(curRow);
+        bumpKbIdle();
+      }
+      return;
+    }
+    if (ev.key === ' ') {
       ev.preventDefault();
       const curRow = findFocusedRow();
       if (!curRow) return;
       kbEngaged = true;
       kbExUid = curRow.getAttribute('data-ex-uid') || '';
       kbSetId = curRow.getAttribute('data-set-id') || '';
-      const payload = { exUid: kbExUid, setId: kbSetId };
-      if (editBuf !== null && editBuf !== '') {
-        if (kbField === 'weight') payload.weight = Number(editBuf);
-        else payload.reps = Math.round(Number(editBuf));
-        editBuf = null;
-      }
+      editBuf = null;
       repaintKb();
       bumpKbIdle();
-      sendRemoteCmd('toggle_set', payload);
+      sendRemoteCmd('toggle_set', { exUid: kbExUid, setId: kbSetId });
       return;
     }
     if (/^[0-9]$/.test(ev.key) || (ev.key === '.' && kbField === 'weight')) {
