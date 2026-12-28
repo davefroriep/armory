@@ -9,6 +9,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -244,7 +245,7 @@ public class WallboardActivity extends Activity {
         }
     }
 
-    private static String mapMediaKeyAction(int keyCode) {
+    static String mapMediaKeyAction(int keyCode) {
         switch (keyCode) {
             case KeyEvent.KEYCODE_F3:
             case KeyEvent.KEYCODE_SEARCH:
@@ -284,6 +285,32 @@ public class WallboardActivity extends Activity {
         }
     }
 
+    static int remapNumpadKeyCode(int keyCode) {
+        if (keyCode >= KeyEvent.KEYCODE_NUMPAD_0 && keyCode <= KeyEvent.KEYCODE_NUMPAD_9) {
+            return KeyEvent.KEYCODE_0 + (keyCode - KeyEvent.KEYCODE_NUMPAD_0);
+        }
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_NUMPAD_DOT:
+                return KeyEvent.KEYCODE_PERIOD;
+            case KeyEvent.KEYCODE_NUMPAD_ENTER:
+                return KeyEvent.KEYCODE_ENTER;
+            case KeyEvent.KEYCODE_NUMPAD_ADD:
+                return KeyEvent.KEYCODE_PLUS;
+            case KeyEvent.KEYCODE_NUMPAD_SUBTRACT:
+                return KeyEvent.KEYCODE_MINUS;
+            case KeyEvent.KEYCODE_NUMPAD_MULTIPLY:
+                return KeyEvent.KEYCODE_STAR;
+            case KeyEvent.KEYCODE_NUMPAD_DIVIDE:
+                return KeyEvent.KEYCODE_SLASH;
+            case KeyEvent.KEYCODE_NUMPAD_EQUALS:
+                return KeyEvent.KEYCODE_EQUALS;
+            case KeyEvent.KEYCODE_NUMPAD_COMMA:
+                return KeyEvent.KEYCODE_COMMA;
+            default:
+                return KeyEvent.KEYCODE_UNKNOWN;
+        }
+    }
+
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         if (event != null && webView != null) {
@@ -296,6 +323,24 @@ public class WallboardActivity extends Activity {
                         hideSoftKeyboard();
                         webView.evaluateJavascript("window.__armoryMediaKey && window.__armoryMediaKey('" + mediaAct + "');", null);
                     }
+                }
+                return true;
+            }
+            int remapped = remapNumpadKeyCode(kc);
+            if (remapped != KeyEvent.KEYCODE_UNKNOWN) {
+                if (event.getAction() == KeyEvent.ACTION_DOWN || event.getAction() == KeyEvent.ACTION_UP) {
+                    KeyEvent mapped = new KeyEvent(
+                            event.getDownTime(),
+                            event.getEventTime(),
+                            event.getAction(),
+                            remapped,
+                            event.getRepeatCount(),
+                            event.getMetaState() & ~KeyEvent.META_NUM_LOCK_ON,
+                            KeyCharacterMap.VIRTUAL_KEYBOARD,
+                            0,
+                            event.getFlags(),
+                            event.getSource());
+                    webView.dispatchKeyEvent(mapped);
                 }
                 return true;
             }

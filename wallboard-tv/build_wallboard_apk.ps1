@@ -30,18 +30,32 @@ if (-not (Test-Path $keystore)) { throw "Missing debug keystore at $keystore" }
 $buildDir = Join-Path $root 'build'
 $classesDir = Join-Path $buildDir 'classes'
 $dexDir = Join-Path $buildDir 'dex'
+$resCompiledDir = Join-Path $buildDir 'res_compiled'
 if (Test-Path $buildDir) { Remove-Item -Recurse -Force $buildDir }
-New-Item -ItemType Directory -Force -Path $classesDir, $dexDir | Out-Null
+New-Item -ItemType Directory -Force -Path $classesDir, $dexDir, $resCompiledDir | Out-Null
 
 $unsignedApk = Join-Path $buildDir 'unsigned.apk'
 $alignedApk = Join-Path $buildDir 'aligned.apk'
 $outApk = Join-Path $buildDir 'armory-wallboard-tv.apk'
 
-& $aapt2 link -o $unsignedApk -I $androidJar --manifest (Join-Path $root 'AndroidManifest.xml') --min-sdk-version 24 --target-sdk-version 28
+$flatFiles = @()
+$resDir = Join-Path $root 'res'
+if (Test-Path $resDir) {
+  $resFiles = Get-ChildItem -Recurse -File $resDir | Select-Object -ExpandProperty FullName
+  if ($resFiles.Count -gt 0) {
+    & $aapt2 compile -o $resCompiledDir $resFiles
+    if ($LASTEXITCODE) { throw 'aapt2 compile failed' }
+    $flatFiles = Get-ChildItem -File $resCompiledDir -Filter '*.flat' | Select-Object -ExpandProperty FullName
+  }
+}
+
+$linkArgs = @('link', '-o', $unsignedApk, '-I', $androidJar, '--manifest', (Join-Path $root 'AndroidManifest.xml'), '--min-sdk-version', '24', '--target-sdk-version', '28')
+if ($flatFiles.Count -gt 0) { $linkArgs += $flatFiles }
+& $aapt2 @linkArgs
 if ($LASTEXITCODE) { throw 'aapt2 link failed' }
 
-$javaSrc = Join-Path $root 'src\com\froriep\armorywallboard\WallboardActivity.java'
-& $javac --release 8 -cp $androidJar -d $classesDir $javaSrc
+$javaSrcs = Get-ChildItem -Recurse -Filter '*.java' (Join-Path $root 'src') | Select-Object -ExpandProperty FullName
+& $javac --release 8 -cp $androidJar -d $classesDir $javaSrcs
 if ($LASTEXITCODE) { throw 'javac failed' }
 
 $classFiles = Get-ChildItem -Recurse -Filter '*.class' $classesDir | Select-Object -ExpandProperty FullName
