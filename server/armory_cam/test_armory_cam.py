@@ -3294,6 +3294,29 @@ class ArmoryCamTests(unittest.TestCase):
         self.assertEqual(r5["reason"], "denon_standby")
         self.assertEqual(sim["posts"], ["1", "AUTO", "1"])
 
+        # 6. Steady PowerOn periodic recheck must NEVER blindly fire VSMONIAUTO if d_video.asp fails
+        sim["denon_power"] = "ON"
+        ctrl._spin_last_power_on = True
+        ctrl.last_denon_monitor_out = "AUTO"
+        ctrl._spin_last_sync_mono = 0.0
+        direct_cmds: list[str] = []
+        orig_send = ctrl.denon.send_command
+        ctrl.denon.send_command = lambda cmd: (direct_cmds.append(cmd) or {"ok": True})  # type: ignore[method-assign]
+        orig_get = ctrl._http_get
+        def _flaky_get(url: str, to: float) -> tuple[int, bytes]:
+            if "d_video.asp" in url or "r_video.asp" in url:
+                raise TimeoutError("Denon HTTP busy")
+            return orig_get(url, to)
+        ctrl._http_get = _flaky_get
+        try:
+            r6 = ctrl.poll_spin_power_sync(force_recheck_sec=0.0)
+            self.assertFalse(r6["ok"])
+            self.assertEqual(r6["denon"]["via"], "read_failed_skipped")
+            self.assertEqual(direct_cmds, [])
+        finally:
+            ctrl.denon.send_command = orig_send  # type: ignore[method-assign]
+            ctrl._http_get = orig_get
+
     def test_display_idle_autosleep_main_tv_and_smartspin(self) -> None:
         # 1. Config defaults, clamping, and zero-disable
         self.assertEqual(dc.GymDisplaysConfig().idle_sleep_sec, 3600)

@@ -313,6 +313,12 @@
 - ✅ **D010** (2026-12-12) **Raw re-cut A/B on Dec 11 Upper 1** — Re-cut bench+row masters from raw tapes with p7 CQ15; bench master bitrate barely changed (11.24->11.33 Mbps), row 13.2->16.2 Mbps => masters are camera-source-limited, raw re-cut gives small gain. Old-master/new-peek share removed; new-master peek upper-1-peek-newmaster-c04d vs old upper-1-2026-12-11-peek-js6r-9616.
   - Evidence: POST /api/clip with sessionId+startMs/endMs from index.jsonl; temp duplicate masters deleted via /api/clip/delete
 
+## displays
+
+- ✅ **D172** (2026-12-28) **Prevent Denon VSMONI* blind fallback HDMI blackouts on Spin TV** — Never blindly fire VSMONIAUTO/VSMONI1 over Telnet when Denon d_video.asp HTTP read transiently fails during startup or steady-state SmartSpin polling (only allow blind fallback on an actual observed Spin TV OFF<->ON transition); raise steady-state recheck interval from 60s to 300s and return read_failed_skipped cleanly.
+  - Evidence: hub.log proved 11 consecutive 'SmartSpin TV power ON -> synced Denon Monitor Out to AUTO' events every 60-150s whenever BridgeCo HTTP d_video.asp collided with status polls, triggering Denon AVR-3313CI HDMI re-handshakes (Spin TV blackouts + audio clips). Regression test added in test_spin_remote_power_watcher_syncs_denon_monitor_out (3/3 pass).
+  - Files: server/armory_cam/display_control.py, server/armory_cam/armory_cam_server.py, server/armory_cam/test_armory_cam.py
+
 ## hardware
 
 - ♻️ **D141** (2026-12-24) **Armory 4-Mic Hub v1.0 hybrid solid-S3 + open-window RJ45 3DPCB** — Use hybrid Method 1/2 hub (80.4x82.4x21.8 mm body + joist ears): 1.20 mm solid floor + 4 piers under right-side-up headered ESP32-S3-DevKitC-1 (B0FPLSL9Z5, 8.5 mm headers intact, USB left / COM right), 4 top-exit Honbay vertical RJ45 jacks (B078SQPJHB, Z_seat=4.50 mm recessing 4.40 mm pins to Z=+0.10 mm, 17.60 mm pitch, flange-clearing Lid cutouts), Z=0 bare 24 AWG traces + ruler-straight right-side GND spine, and 12 topside 24 AWG silicone leads off S3 Left Header J1 only

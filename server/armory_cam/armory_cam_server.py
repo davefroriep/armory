@@ -5507,12 +5507,12 @@ class ArmoryCamService:
         last_idle_check_mono = 0.0
         while not self._stop_event.is_set():
             try:
-                sync_res = self.displays.poll_spin_power_sync(force_recheck_sec=60.0)
+                sync_res = self.displays.poll_spin_power_sync(force_recheck_sec=300.0)
                 den_res = sync_res.get("denon") if isinstance(sync_res, dict) else None
                 if (
                     isinstance(den_res, dict)
                     and sync_res.get("ok")
-                    and den_res.get("via") not in (None, "noop_already_set")
+                    and den_res.get("via") not in (None, "noop_already_set", "read_failed_skipped")
                 ):
                     self.log.info(
                         "SmartSpin TV power %s -> synced Denon Monitor Out to %s",

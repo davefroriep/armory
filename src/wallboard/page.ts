@@ -4191,7 +4191,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       wbNpPill.hidden = true;
       return;
     }
-    const txt = (song.artist ? (song.artist + ' — ') : '') + song.title;
+    const txt = String(song.title || '').trim();
     if (txt !== muLastNpTxt) {
       muLastNpTxt = txt;
       wbNpTxt.textContent = txt;

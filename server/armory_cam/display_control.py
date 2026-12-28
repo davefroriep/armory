@@ -1746,7 +1746,7 @@ class GymDisplayController:
             return ""
         return clean if ":" in clean else f"{clean}:{int(port)}"
 
-    def set_denon_monitor_out(self, mode: str) -> dict[str, Any]:
+    def set_denon_monitor_out(self, mode: str, *, allow_blind_fallback: bool = True) -> dict[str, Any]:
         """Switch Denon AVR-3313CI HDMI Monitor Out (`AUTO`, `1`, or `2`) safely via read-before-write."""
         m = str(mode or "").strip().upper()
         if m not in ("AUTO", "1", "2"):
@@ -1782,13 +1782,24 @@ class GymDisplayController:
         except Exception:
             pass
 
+        if not allow_blind_fallback:
+            # Never blindly blast VSMONI* over Telnet on a transient HTTP read hiccup during
+            # steady-state polling — Denon AVR-3313CI re-handshakes HDMI (blacking out Spin TV
+            # and briefly clipping audio) whenever VSMONI* is sent redundantly.
+            return {"ok": False, "monitorOut": m, "via": "read_failed_skipped", "skipped": True}
+
         cmd = "VSMONIAUTO" if m == "AUTO" else f"VSMONI{m}"
         res = self.denon.send_command(cmd)
         if res.get("ok"):
             self.last_denon_monitor_out = m
         return {**res, "monitorOut": m, "via": "direct"}
 
-    def sync_denon_monitor_for_spin(self, *, spin_expected_on: bool | None = None) -> dict[str, Any]:
+    def sync_denon_monitor_for_spin(
+        self,
+        *,
+        spin_expected_on: bool | None = None,
+        allow_blind_fallback: bool = True,
+    ) -> dict[str, Any]:
         """Keep Denon on single sink when TCL SmartSpin is OFF so Hisense never blacks out."""
         cfg = self.get_config().spin
         if not cfg.auto_denon_dual or self.denon is None:
@@ -1801,9 +1812,9 @@ class GymDisplayController:
         else:
             spin_on = False
         target = "AUTO" if spin_on else (cfg.primary_denon_monitor if cfg.primary_denon_monitor in ("1", "2") else "1")
-        return self.set_denon_monitor_out(target)
+        return self.set_denon_monitor_out(target, allow_blind_fallback=allow_blind_fallback)
 
-    def poll_spin_power_sync(self, *, force_recheck_sec: float = 60.0) -> dict[str, Any]:
+    def poll_spin_power_sync(self, *, force_recheck_sec: float = 300.0) -> dict[str, Any]:
         """Watch TCL SmartSpin Roku power state so physical-remote ON/OFF keeps Denon Monitor Out synced."""
         cfg = self.get_config().spin
         if not cfg.enabled or not cfg.host or not cfg.auto_denon_dual or self.denon is None:
@@ -1812,16 +1823,20 @@ class GymDisplayController:
         if not info.get("ok"):
             return {"ok": False, "skipped": True, "reason": "roku_unreachable"}
         spin_on = info.get("powerMode") == "PowerOn"
+        target = "AUTO" if spin_on else (cfg.primary_denon_monitor if cfg.primary_denon_monitor in ("1", "2") else "1")
         now_m = time.monotonic()
         with self._lock:
             prev = self._spin_last_power_on
             last_sync = self._spin_last_sync_mono
             self._spin_last_power_on = spin_on
-        if prev is not None and prev == spin_on and (now_m - last_sync) < float(force_recheck_sec):
+        state_changed = (prev is None or prev != spin_on)
+        if not state_changed and (now_m - last_sync) < float(force_recheck_sec):
             return {"ok": True, "changed": False, "spinOn": spin_on}
 
         st = self.denon.get_status()
         if not st.get("ok") or st.get("power") != "ON":
+            with self._lock:
+                self.last_denon_monitor_out = ""
             return {
                 "ok": True,
                 "changed": (prev is not None and prev != spin_on),
@@ -1830,8 +1845,11 @@ class GymDisplayController:
                 "skipped": True,
                 "reason": "denon_standby",
             }
-        res = self.sync_denon_monitor_for_spin(spin_expected_on=spin_on)
-        if res.get("ok"):
+        # Only allow blind VSMONI* fallback on an actual observed Spin TV power transition
+        # (OFF <-> ON), never on startup or steady-state background rechecks.
+        allow_blind = (prev is not None and prev != spin_on) and (self.last_denon_monitor_out != target)
+        res = self.sync_denon_monitor_for_spin(spin_expected_on=spin_on, allow_blind_fallback=allow_blind)
+        if res.get("ok") or res.get("via") == "read_failed_skipped":
             with self._lock:
                 self._spin_last_sync_mono = now_m
         return {
