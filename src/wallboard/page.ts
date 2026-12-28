@@ -517,8 +517,8 @@ export const WALLBOARD_HTML = `<!doctype html>
   .mu-seg { display:inline-flex; border:1px solid var(--line); border-radius:8px; overflow:hidden; background:var(--card2); }
   .mu-seg button { background:transparent; border:0; color:var(--mut); padding:4px 9px; font-size:12px; font-weight:700; cursor:pointer; white-space:nowrap; }
   .mu-seg button.act { background:rgba(56,189,248,.22); color:#e0f2fe; }
-  .mu-qgrid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
-  .mu-qcard { background:var(--card2); border:1px solid var(--line); border-radius:10px; padding:9px 10px; text-align:left; cursor:pointer; display:flex; align-items:center; gap:9px; color:var(--txt); min-width:0; }
+  .mu-qgrid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:7px; }
+  .mu-qcard { background:var(--card2); border:1px solid var(--line); border-radius:10px; padding:8px 9px; text-align:left; cursor:pointer; display:flex; align-items:center; gap:8px; color:var(--txt); min-width:0; }
   .mu-qcard:hover { border-color:var(--blue); background:#192840; }
   .mu-qcard:disabled { opacity:.55; cursor:default; }
   .mu-qico { font-size:20px; line-height:1; flex-shrink:0; }
@@ -581,6 +581,7 @@ export const WALLBOARD_HTML = `<!doctype html>
     .mu-hdr { padding:10px 12px; }
     .mu-now { padding:10px 12px; }
     .mu-body { padding:10px 12px; }
+    .mu-qgrid { grid-template-columns:repeat(2,minmax(0,1fr)); }
     .mu-tab { width:24px; height:52px; font-size:16px; }
   }
 </style>
@@ -652,34 +653,34 @@ export const WALLBOARD_HTML = `<!doctype html>
   </div>
   <div class="mu-picker" id="muPicker" hidden></div>
   <div class="mu-tabs">
-    <button class="mu-tab-btn active" data-mu-tab="quick" type="button">Quick Mixes</button>
-    <button class="mu-tab-btn" data-mu-tab="search" type="button">Search &amp; AI</button>
+    <button class="mu-tab-btn active" data-mu-tab="search" type="button">Search</button>
     <button class="mu-tab-btn" data-mu-tab="playlists" type="button">Playlists</button>
     <button class="mu-tab-btn" data-mu-tab="queue" id="muTabQueueBtn" type="button">Queue</button>
   </div>
   <div class="mu-body" id="muBody">
-    <div id="muTabQuick">
+    <div id="muTabSearch">
       <div class="mu-box">
+        <div class="mu-box-lbl">Search YouTube</div>
+        <div class="mu-row-in">
+          <input class="mu-in" id="muSearchIn" type="text" placeholder="Song, artist, or Big Bootie Mix...">
+          <button class="mu-btn pri" id="muSearchBtn" type="button">Search</button>
+          <button class="mu-btn" id="muSearchClear" type="button" hidden>Clear</button>
+        </div>
+        <div class="mu-msg" id="muSearchMsg" hidden></div>
+        <div class="mu-list" id="muSearchRes" hidden></div>
+      </div>
+      <div class="mu-box" style="margin-top:10px">
         <div class="mu-box-lbl">1-Tap Gym Mixes</div>
         <div class="mu-msg" id="muQuickMsg" hidden></div>
         <div class="mu-qgrid" id="muQuickGrid"></div>
       </div>
-      <div class="mu-box" style="margin-top:12px">
+      <div class="mu-box" style="margin-top:10px">
         <div class="mu-box-lbl">Recently Played</div>
-        <div class="mu-list" id="muRecentList"><div class="mu-empty">Nothing played yet — tap any Quick Mix above</div></div>
+        <div class="mu-list" id="muRecentList"><div class="mu-empty">Nothing played yet — search above or tap a Quick Mix</div></div>
       </div>
     </div>
-    <div id="muTabSearch" hidden>
+    <div id="muTabPlaylists" hidden>
       <div class="mu-box">
-        <div class="mu-box-lbl">Search YouTube Music</div>
-        <div class="mu-row-in">
-          <input class="mu-in" id="muSearchIn" type="text" placeholder="Song, artist, or Big Bootie Mix...">
-          <button class="mu-btn pri" id="muSearchBtn" type="button">Search</button>
-        </div>
-        <div class="mu-msg" id="muSearchMsg" hidden></div>
-        <div class="mu-list" id="muSearchRes"><div class="mu-empty">Type a song or mix and press Enter</div></div>
-      </div>
-      <div class="mu-box" style="margin-top:12px">
         <div class="mu-box-lbl">✨ AI Playlist Builder</div>
         <div class="mu-row-in">
           <input class="mu-in" id="muAiIn" type="text" placeholder="80s rock workout, 90s hip hop...">
@@ -687,9 +688,7 @@ export const WALLBOARD_HTML = `<!doctype html>
         </div>
         <div class="mu-msg" id="muAiMsg" hidden></div>
       </div>
-    </div>
-    <div id="muTabPlaylists" hidden>
-      <div class="mu-box">
+      <div class="mu-box" style="margin-top:10px">
         <div class="mu-box-lbl">Create Playlist</div>
         <div class="mu-row-in">
           <input class="mu-in" id="muNewPlIn" type="text" placeholder="New playlist name...">
@@ -697,7 +696,7 @@ export const WALLBOARD_HTML = `<!doctype html>
         </div>
         <div class="mu-msg" id="muPlMsg" hidden></div>
       </div>
-      <div class="mu-list" id="muPlList" style="margin-top:12px"><div class="mu-empty">No playlists yet</div></div>
+      <div class="mu-list" id="muPlList" style="margin-top:10px"><div class="mu-empty">No playlists yet</div></div>
     </div>
     <div id="muTabQueue" hidden>
       <div class="mu-box">
@@ -1960,6 +1959,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   const muPicker = document.getElementById('muPicker');
   const muSearchIn = document.getElementById('muSearchIn');
   const muSearchBtn = document.getElementById('muSearchBtn');
+  const muSearchClear = document.getElementById('muSearchClear');
   const muSearchMsg = document.getElementById('muSearchMsg');
   const muSearchRes = document.getElementById('muSearchRes');
   const muQuickGrid = document.getElementById('muQuickGrid');
@@ -1991,7 +1991,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   let muQuickBusy = false;
   let muExpandedPl = {};
   let muPickerTrack = null;
-  let muActiveTab = 'quick';
+  let muActiveTab = 'search';
   let muVolDrag = false;
   let muVolDebounce = null;
 
@@ -2059,11 +2059,9 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     document.querySelectorAll('.mu-tab-btn').forEach((b) => {
       b.classList.toggle('active', b.getAttribute('data-mu-tab') === tab);
     });
-    const tqk = document.getElementById('muTabQuick');
     const ts = document.getElementById('muTabSearch');
     const tp = document.getElementById('muTabPlaylists');
     const tq = document.getElementById('muTabQueue');
-    if (tqk) tqk.hidden = tab !== 'quick';
     if (ts) ts.hidden = tab !== 'search';
     if (tp) tp.hidden = tab !== 'playlists';
     if (tq) tq.hidden = tab !== 'queue';
@@ -2335,6 +2333,8 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   const renderSearchResults = (items) => {
     if (!muSearchRes) return;
     muSearchItems = Array.isArray(items) ? items : [];
+    muSearchRes.hidden = false;
+    if (muSearchClear) muSearchClear.hidden = false;
     if (!muSearchItems.length) {
       muSearchRes.innerHTML = '<div class="mu-empty">No matches found</div>';
       return;
@@ -2489,12 +2489,23 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     }
   }
 
+  const clearSearch = () => {
+    muSearchItems = [];
+    if (muSearchIn) muSearchIn.value = '';
+    if (muSearchRes) { muSearchRes.innerHTML = ''; muSearchRes.hidden = true; }
+    if (muSearchClear) muSearchClear.hidden = true;
+    setMsg(muSearchMsg, '');
+    if (muSearchIn) { try { muSearchIn.focus(); } catch {} }
+    resetAutoHide();
+  };
+
   const doSearch = async () => {
     const q = (muSearchIn && muSearchIn.value || '').trim();
-    if (!q) return;
+    if (!q) { clearSearch(); return; }
     resetAutoHide();
     if (muSearchBtn) muSearchBtn.disabled = true;
-    if (muSearchRes) muSearchRes.innerHTML = '<div class="mu-empty">Searching...</div>';
+    if (muSearchClear) muSearchClear.hidden = false;
+    if (muSearchRes) { muSearchRes.hidden = false; muSearchRes.innerHTML = '<div class="mu-empty">Searching...</div>'; }
     try {
       const r = await apiReq('POST', '/search', { query: q, limit: 12 });
       if (r.ok) { setErr(''); renderSearchResults(r.data.results); }
@@ -2557,6 +2568,9 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     muTab.hidden = true;
     updateTimerUi();
     fetchState();
+    if (muActiveTab === 'search' && muSearchIn) {
+      setTimeout(() => { try { muSearchIn.focus(); } catch {} }, 40);
+    }
     muPollTimer = setInterval(() => {
       if (wbReplay && !wbReplay.hidden) { closeMusic(); return; }
       fetchState();
@@ -2714,7 +2728,11 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     }
   });
   muSearchBtn.addEventListener('click', doSearch);
+  if (muSearchClear) muSearchClear.addEventListener('click', clearSearch);
   muSearchIn.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') doSearch(); });
+  muSearchIn.addEventListener('input', () => {
+    if (muSearchClear) muSearchClear.hidden = !(muSearchIn.value || '').trim() && !muSearchItems.length;
+  });
   muAiBtn.addEventListener('click', doAiBuild);
   muAiIn.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') doAiBuild(); });
   muNewPlBtn.addEventListener('click', doCreatePl);
