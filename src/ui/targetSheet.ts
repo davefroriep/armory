@@ -3,8 +3,8 @@ import { recoveryLimitBpm } from '../domain/gate';
 import { fmtPace } from '../domain/gps';
 import {
   PHASE_COLOR, applyProgramPhaseOverrides, clampEdgeDuration, clampPhaseTarget, clampProgramTarget,
-  clampTreadIncline, defaultPhaseSetpoint, effectiveProgramTarget, fmtDur, fmtRpm, formatProgramTarget,
-  isEdgeDurationPhase, isPrimaryPhase, programPhaseOverridesEqual, pruneProgramPhaseOverrides,
+  clampTreadIncline, defaultPhaseSetpoint, effectiveProgramTarget, fmtDur, fmtMiles, fmtRpm, formatProgramTarget,
+  isEdgeDurationPhase, isPrimaryPhase, plannedDistanceMiles, programPhaseOverridesEqual, pruneProgramPhaseOverrides,
   summarizeProgramPhases, totalSeconds, workSeconds,
   type PhaseKind, type PhaseSetpointOverride, type Program, type ProgramPhaseOverrides,
 } from '../domain/programs';
@@ -211,7 +211,9 @@ export function openProgramTargetsSheet(opts: ProgramTargetSheetOpts): () => voi
     const subEl = el.querySelector<HTMLElement>('#tgtSub')!;
     const total = totalSeconds(preview);
     const work = workSeconds(preview);
+    const distMi = plannedDistanceMiles(preview);
     const subParts = [
+      distMi > 0 ? fmtMiles(distMi, true) : '',
       total ? `${fmtDur(total)} total` : '',
       work ? `${fmtDur(work)} work` : '',
       shapeProgram.segments.some((g) => g.gate)

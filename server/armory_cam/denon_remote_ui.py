@@ -524,6 +524,11 @@ function renderState(st) {
     });
   }
 
+  document.querySelectorAll('[data-tvin]').forEach(btn => {
+    const tvin = String(st.mainTvInput || '').toLowerCase();
+    btn.classList.toggle('active', !!tvin && btn.dataset.tvin === tvin);
+  });
+
   document.querySelectorAll('[data-mon]').forEach(btn => {
     const act = btn.dataset.mon;
     const mon = String(st.monitorOut || '').toUpperCase();
@@ -583,6 +588,9 @@ async function applyPreset(presetId, label) {
     if (r.ok) {
       if (r.state && myGen === cmdGen) renderState(r.state);
       toast(r.message || label);
+      if (presetId === 'music_5ch') {
+        setTimeout(() => { if (!document.hidden) pollLive(); }, 1800);
+      }
     } else {
       toast('Error: ' + (r.error || 'Failed'));
     }
@@ -755,6 +763,7 @@ wireTwoTap($('standbyBtn'), 'Standby', 'Tap again: Standby', () => {
 document.querySelectorAll('[data-tvin]').forEach(btn => {
   onTap(btn, async () => {
     const action = btn.dataset.tvin;
+    const prevActive = live ? String(live.mainTvInput || '').toLowerCase() : '';
     document.querySelectorAll('[data-tvin]').forEach(b => b.classList.toggle('active', b === btn));
     toast(`Hisense → ${btn.textContent.trim()}…`);
     try {
@@ -763,8 +772,16 @@ document.querySelectorAll('[data-tvin]').forEach(btn => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ target: 'tv', action }),
       }).then(x => x.json());
-      toast(r.ok ? (r.message || `Hisense: ${btn.textContent.trim()}`) : (r.error || 'Failed'));
+      if (r.ok) {
+        if (live) live.mainTvInput = action;
+        toast(r.message || `Hisense: ${btn.textContent.trim()}`);
+      } else {
+        document.querySelectorAll('[data-tvin]').forEach(b => b.classList.toggle('active', !!prevActive && b.dataset.tvin === prevActive));
+        toast(r.error || 'Failed');
+      }
+      await pollLive();
     } catch {
+      document.querySelectorAll('[data-tvin]').forEach(b => b.classList.toggle('active', !!prevActive && b.dataset.tvin === prevActive));
       toast('Request failed');
     }
   });

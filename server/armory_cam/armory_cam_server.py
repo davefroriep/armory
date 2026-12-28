@@ -4353,6 +4353,7 @@ class ArmoryCamService:
         self._session_last_activity_mono: float = 0.0
         self._last_denon_workout_key: str | None = None
         self._inflight_denon_workout_key: str | None = None
+        self._last_treadmill_hisense_key: str | None = None
         self._active_denon_workout_preset: str | None = None
         self.server_armed_clip: dict[str, Any] | None = None
 
@@ -7038,6 +7039,7 @@ class ArmoryCamService:
             prev_preset = self._active_denon_workout_preset
             self._last_denon_workout_key = None
             self._active_denon_workout_preset = None
+            self._last_treadmill_hisense_key = None
         if revert_cardio and self._voice_autostart and prev_preset in ("treadmill", "tv_movie"):
             self._revert_denon_post_workout_async(prev_preset)
 
@@ -7148,7 +7150,15 @@ class ArmoryCamService:
                 self._inflight_denon_workout_key = clean_key
         try:
             if target == "treadmill":
-                self._sync_hisense_for_treadmill_start_sync()
+                should_push_hisense = True
+                if clean_key:
+                    with self.lock:
+                        if self._last_treadmill_hisense_key == clean_key:
+                            should_push_hisense = False
+                        else:
+                            self._last_treadmill_hisense_key = clean_key
+                if should_push_hisense:
+                    self._sync_hisense_for_treadmill_start_sync()
             try:
                 st = self.house_audio.denon.get_live_remote_state(force=True)
             except Exception as exc:
@@ -7284,6 +7294,7 @@ class ArmoryCamService:
             self._persist_active_session_locked()
             self._last_denon_workout_key = None
             self._active_denon_workout_preset = None
+            self._last_treadmill_hisense_key = None
 
     @staticmethod
     def _normalize_source_filter(raw: str | None) -> str:
@@ -16370,11 +16381,13 @@ class ArmoryCamService:
         return None
 
     def _enrich_denon_monitor_out(self, st: dict[str, Any]) -> dict[str, Any]:
-        if isinstance(st, dict) and st.get("ok") and not st.get("monitorOut"):
-            mon = str(getattr(self.displays, "last_denon_monitor_out", "") or "").strip().upper()
-            st["monitorOut"] = mon or (
-                "AUTO" if bool((self.displays.last_spin_info or {}).get("powerMode") == "PowerOn") else "1"
-            )
+        if isinstance(st, dict) and st.get("ok"):
+            if not st.get("monitorOut"):
+                mon = str(getattr(self.displays, "last_denon_monitor_out", "") or "").strip().upper()
+                st["monitorOut"] = mon or (
+                    "AUTO" if bool((self.displays.last_spin_info or {}).get("powerMode") == "PowerOn") else "1"
+                )
+            st["mainTvInput"] = str(getattr(self.displays, "last_primary_input", "") or "")
         return st
 
     def get_room_state(self, *, force: bool = False, matter_max_age: float = 2.0) -> dict[str, Any]:
@@ -17038,6 +17051,9 @@ class ArmoryCamService:
                 self.house_audio.invalidate_probe_cache()
                 if parsed["action"] in ("music_mode", "mch_stereo", "input_cube"):
                     self._sync_hisense_for_music_mode_async()
+            elif parsed["target"] == "music" and res.get("ok") and str(parsed["action"] or "").lower().startswith("play"):
+                self.house_audio.invalidate_probe_cache()
+                self._sync_hisense_for_music_mode_async()
             if parsed["target"] in ("open_gym", "close_gym"):
                 failed = list(res.get("failedTargets") or [])
                 if not failed and isinstance(res.get("results"), dict):
@@ -21376,6 +21392,11 @@ def create_app(service: ArmoryCamService) -> Flask:
         res = service.displays.execute(target, action)
         if target in ("avr", "cube", "gym", "open_gym", "close_gym", "spin", "music"):
             service.house_audio.invalidate_probe_cache()
+        if res.get("ok") and (
+            (target == "avr" and action.lower() in ("music_mode", "mch_stereo", "input_cube"))
+            or (target == "music" and action.lower().startswith("play"))
+        ):
+            service._sync_hisense_for_music_mode_async()
         return jsonify(res), (200 if res.get("ok") else 400)
 
     @app.post("/api/displays/discover-roku")

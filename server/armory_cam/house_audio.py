@@ -1753,18 +1753,9 @@ class DenonAvrClient:
             cur_surround = ""
             cur_vol_abs: float | None = None
             if pid == "music_5ch":
-                now_m = time.monotonic()
-                if (
-                    self._live_state_cache is not None
-                    and (now_m - self._live_state_mono) < 5.0
-                    and self._live_state_cache.get("ok")
-                ):
-                    cur_power = str(self._live_state_cache.get("power") or "").upper()
-                    cur_input = str(self._live_state_cache.get("input") or "").upper()
-                    cur_surround = str(self._live_state_cache.get("surround") or "").upper()
-                    raw_v = self._live_state_cache.get("volumeAbs")
-                    cur_vol_abs = float(raw_v) if raw_v is not None else None
-                else:
+                # Prefer live persistent Telnet daemon push state first so instant input transitions
+                # (e.g. Matt connecting AirPlay) are never masked by a <5 s _live_state_cache snapshot.
+                if self._telnet_exec is None:
                     with self._daemon_lock:
                         if self._daemon_connected and self._daemon_hydrated:
                             cur_power = str(self._daemon_state.get("power") or "").upper()
@@ -1772,20 +1763,33 @@ class DenonAvrClient:
                             cur_surround = str(self._daemon_state.get("surround") or "").upper()
                             raw_v = self._daemon_state.get("volumeAbs")
                             cur_vol_abs = float(raw_v) if raw_v is not None else None
-                    if not cur_power or not cur_input or (blast_guard and cur_vol_abs is None):
-                        pre_q = self._telnet_session(cfg, ["PW?", "SI?", "MV?", "MS?"], is_query=True)
-                        if pre_q.get("ok"):
-                            pre_p = _parse_denon_live_remote_responses(
-                                pre_q.get("responses") or {},
-                                default_mvmax_abs=self._mvmax_abs,
-                            )
-                            if pre_p.get("volumeMaxAbs"):
-                                self._mvmax_abs = float(pre_p["volumeMaxAbs"])
-                            cur_power = str(pre_p.get("power") or "").upper()
-                            cur_input = str(pre_p.get("input") or "").upper()
-                            cur_surround = str(pre_p.get("surround") or "").upper()
-                            raw_v = pre_p.get("volumeAbs")
+                if not cur_power or not cur_input or (blast_guard and cur_vol_abs is None):
+                    now_m = time.monotonic()
+                    if (
+                        self._live_state_cache is not None
+                        and (now_m - self._live_state_mono) < 5.0
+                        and self._live_state_cache.get("ok")
+                    ):
+                        cur_power = cur_power or str(self._live_state_cache.get("power") or "").upper()
+                        cur_input = cur_input or str(self._live_state_cache.get("input") or "").upper()
+                        cur_surround = cur_surround or str(self._live_state_cache.get("surround") or "").upper()
+                        if cur_vol_abs is None:
+                            raw_v = self._live_state_cache.get("volumeAbs")
                             cur_vol_abs = float(raw_v) if raw_v is not None else None
+                if not cur_power or not cur_input or (blast_guard and cur_vol_abs is None):
+                    pre_q = self._telnet_session(cfg, ["PW?", "SI?", "MV?", "MS?"], is_query=True)
+                    if pre_q.get("ok"):
+                        pre_p = _parse_denon_live_remote_responses(
+                            pre_q.get("responses") or {},
+                            default_mvmax_abs=self._mvmax_abs,
+                        )
+                        if pre_p.get("volumeMaxAbs"):
+                            self._mvmax_abs = float(pre_p["volumeMaxAbs"])
+                        cur_power = str(pre_p.get("power") or "").upper()
+                        cur_input = str(pre_p.get("input") or "").upper()
+                        cur_surround = str(pre_p.get("surround") or "").upper()
+                        raw_v = pre_p.get("volumeAbs")
+                        cur_vol_abs = float(raw_v) if raw_v is not None else None
 
             blast_guarded = False
             guarded_abs: float | None = None

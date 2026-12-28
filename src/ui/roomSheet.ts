@@ -93,6 +93,7 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
   };
 
   let pollTimer: ReturnType<typeof setInterval> | null = null;
+  let followUpRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   let offStore = (): void => {};
 
   const sh = openSheet('<div id="roomBody"></div>', {
@@ -102,6 +103,7 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
       dead = true;
       clearPwrArm();
       if (pollTimer) clearInterval(pollTimer);
+      if (followUpRefreshTimer) clearTimeout(followUpRefreshTimer);
       offStore();
       activeRoomSheet = null;
     },
@@ -379,6 +381,13 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
       host.querySelectorAll<HTMLElement>('[data-preset]').forEach((b) => b.classList.toggle('on', b === pBtn));
       void roomStore.send({ domain: 'audio', action: 'preset', preset: pid, blastGuard: true }).then((r) => {
         toast(r.ok ? (r.message || pid) : (r.error || 'Preset failed'));
+        if (r.ok && pid === 'music_5ch' && !dead) {
+          if (followUpRefreshTimer) clearTimeout(followUpRefreshTimer);
+          followUpRefreshTimer = setTimeout(() => {
+            followUpRefreshTimer = null;
+            if (!dead && !document.hidden) void roomStore.refresh(false);
+          }, 1800);
+        }
       });
       return;
     }
@@ -423,6 +432,8 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
         | 'tv_home'
         | 'wallboard_on'
         | 'wallboard_off';
+      const prevHdmi = roomStore.state?.displays?.hdmiOut;
+      const prevTvInput = roomStore.state?.displays?.mainTv?.input;
       if (act === 'monitor1' || act === 'monitor2' || act === 'monitor_auto') {
         if (roomStore.state?.displays) {
           roomStore.state.displays.hdmiOut = act === 'monitor1' ? '1' : act === 'monitor2' ? '2' : 'AUTO';
@@ -435,6 +446,13 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
         paint();
       }
       void roomStore.send({ domain: 'displays', action: act }).then((r) => {
+        if (!r.ok && !r.room && roomStore.state?.displays) {
+          if (prevHdmi !== undefined) roomStore.state.displays.hdmiOut = prevHdmi;
+          if (roomStore.state.displays.mainTv && prevTvInput !== undefined) {
+            roomStore.state.displays.mainTv.input = prevTvInput;
+          }
+          paint();
+        }
         toast(r.ok ? (r.message || act) : (r.error || 'Display action failed'));
       });
       return;

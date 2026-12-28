@@ -608,13 +608,54 @@ class TestCubeYouTubeIntegration(unittest.TestCase):
         c._play_state = -1
         self.assertIsNone(mgr.control_cube_transport("next"))
 
-        # Stopped YouTube (e.g. Netflix/Prime/Spotify) disconnects stale Lounge and returns None (never auto-launches)
+        # Stopped YouTube (e.g. Netflix/Prime/Spotify) disconnects stale Lounge IMMEDIATELY
+        # without needing any cache expiry (force=True DIAL probe), and clears stale video/play state!
         c._video_id = "_1oO4wzPCmE"
         c._play_state = 1
+        c._queue_ids = ["_1oO4wzPCmE"]
         dial_state["running"] = False
-        c._dial_cache = (0.0, {})
+        # Do NOT wipe c._dial_cache — verify fresh force=True probe catches the transition within 2s!
         self.assertIsNone(mgr.control_cube_transport("pause"))
         self.assertFalse(c._connected)
+        self.assertEqual(c._video_id, "")
+        self.assertEqual(c._play_state, -1)
+        self.assertEqual(c._queue_ids, [])
+
+        # Cold connect on idle YouTube browse screen (DIAL running + screenId, but no active video)
+        # must NOT hijack ADB fallback!
+        dial_state["running"] = True
+        c._connected = False
+        c._api = None
+        ctrl_calls.clear()
+
+        def fake_ensure_idle(*, auto_launch: bool = False) -> dict[str, Any]:
+            self.assertFalse(auto_launch)
+            c._connected = True
+            c._api = _FakeApi()
+            # Idle browse screen: no videoId, play_state = -1
+            return {"ok": True, "screenId": "scr123"}
+
+        c.ensure_connected = fake_ensure_idle  # type: ignore[method-assign]
+        self.assertIsNone(mgr.control_cube_transport("pause"))
+        self.assertEqual(ctrl_calls, [])
+
+        # Cold connect when YouTube actually HAS an active video succeeds via youtube_lounge
+        c._connected = False
+        c._api = None
+
+        def fake_ensure_playing(*, auto_launch: bool = False) -> dict[str, Any]:
+            self.assertFalse(auto_launch)
+            c._connected = True
+            c._api = _FakeApi()
+            c._video_id = "_1oO4wzPCmE"
+            c._play_state = 1
+            return {"ok": True, "screenId": "scr123"}
+
+        c.ensure_connected = fake_ensure_playing  # type: ignore[method-assign]
+        r_cold = mgr.control_cube_transport("next")
+        self.assertIsNotNone(r_cold)
+        self.assertEqual(r_cold["via"], "youtube_lounge")
+        self.assertEqual(ctrl_calls[-1], ("next", None))
 
 
 if __name__ == "__main__":

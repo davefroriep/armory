@@ -2,7 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { ALERT_SPECS, synthesizeBellPcm } from '../src/audio/audio';
 import { TrackAccumulator } from '../src/domain/gps';
 import { PHASE1_DISNEY_10K_PLAN } from '../src/domain/plan';
-import { applyProgramTarget, programById, totalSeconds } from '../src/domain/programs';
+import {
+  applyProgramTarget, effectivePlannedDistanceMiles, fmtMiles, formatProgramOverview,
+  plannedDistanceMiles, programById, totalSeconds,
+} from '../src/domain/programs';
+import { renderCompletedCardioSlot, renderPlannedSlot, todayCompletedItems, type ZoomLookup } from '../src/ui/dayZoom';
 import {
   DEFAULT_FREESTYLE_TREAD_PREFS,
   adjustFreestyleIncline,
@@ -379,5 +383,77 @@ describe('Hardened Pause environment & GPS re-anchor on resume', () => {
     tr.ingest({ lat: 28.3753, lon: -81.5494, alt: 30, acc: 5, ms: 129_000, spdMs: 2.4 });
     expect(tr.distM).toBeGreaterThan(distBeforePause + 8);
     expect(tr.distM).toBeLessThan(distBeforePause + 18);
+  });
+
+  it('computes planned treadmill distance and overview text accurately across defaults, overrides, and non-treadmill', () => {
+    // Galloway 3:1 (30m): 180s @ 3.0 + 6*(180s @ 5.5 + 60s @ 3.3) + 180s @ 2.5 = 8118 / 3600 = 2.255 mi
+    const g30 = programById('tread-galloway-3-1-30')!;
+    const mi = plannedDistanceMiles(g30);
+    expect(mi).toBeCloseTo(2.255, 3);
+    expect(fmtMiles(mi, true)).toBe('~2.26 mi');
+    expect(formatProgramOverview(g30)).toBe('~2.26 mi · 30:00 · 18:00 work');
+
+    // Raising jog speed increases effectivePlannedDistanceMiles
+    const fasterMi = effectivePlannedDistanceMiles('tread-galloway-3-1-30', { 'tread-galloway-3-1-30': 6.0 });
+    expect(fasterMi).toBeGreaterThan(mi);
+    expect(fasterMi).toBeCloseTo(2.405, 3);
+
+    // Freestyle treadmill and AirBike return 0 planned distance; AirBike overview stays duration-only
+    expect(plannedDistanceMiles(programById('tread-free')!)).toBe(0);
+    const n4x4 = programById('n4x4')!;
+    expect(plannedDistanceMiles(n4x4)).toBe(0);
+    expect(formatProgramOverview(n4x4)).toContain('total');
+    expect(formatProgramOverview(n4x4)).not.toContain(' mi');
+  });
+
+  it('renders total distance on Today/DayZoom planned and completed treadmill cards', () => {
+    const emptyLookup: ZoomLookup = {
+      exOf: () => undefined,
+      rowOf: () => undefined,
+      prevOf: () => null,
+      routines: [],
+      prs: new Map(),
+      unit: 'lb',
+    };
+    const plannedHtml = renderPlannedSlot({
+      name: 'Galloway 3:1 (30m)',
+      equipment: 'treadmill',
+      programId: 'tread-galloway-3-1-30',
+      intervalsType: 'VirtualRun',
+      seconds: 1800,
+      description: '3:1 consolidation',
+    }, 'pending', emptyLookup, 's35:0', 6);
+    expect(plannedHtml).toContain('~2.26 mi');
+    expect(plannedHtml).toContain('Run · ~2.26 mi · 30 min');
+
+    const doneMeta = {
+      id: 'run-1',
+      name: 'Galloway 3:1 (30m)',
+      equipment: 'treadmill' as const,
+      programId: 'tread-galloway-3-1-30',
+      startEpochMs: Date.now(),
+      seconds: 1800,
+      distanceM: 3782, // 2.35 mi
+      avgW: 0,
+      maxW: 0,
+      avgHr: 145,
+      maxHr: 160,
+      kj: 0,
+      rpe: null,
+      eventId: null,
+      patched: false,
+      activityId: null,
+      lastError: null,
+      status: 'saved' as const,
+      upload: 'done' as const,
+    };
+    const doneHtml = renderCompletedCardioSlot(doneMeta);
+    expect(doneHtml).toContain('Run · 2.35 mi · 30 min');
+    expect(doneHtml).toContain('<i>2.35 mi</i>');
+
+    const todayDone = todayCompletedItems({ lifts: [], cardio: [doneMeta] }, emptyLookup);
+    expect(todayDone).toHaveLength(1);
+    expect(todayDone[0].compactSub).toBe('2.35 mi');
+    expect(todayDone[0].sub).toContain('2.35 mi');
   });
 });

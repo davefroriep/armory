@@ -22318,6 +22318,129 @@ console.log('CUBE_OK');
                 self.assertTrue(j_act["ok"], msg=act_name)
                 self.assertEqual(j_act["room"]["displays"]["mainTv"]["input"], exp_in, msg=act_name)
                 self.assertTrue(any(c[-3:] == ["input", "keyevent", exp_kc] for c in adb_cmds), msg=act_name)
+
+            # 8. Review regression tests:
+            # 8a. Backstack PassthroughPlayerActivity while on Fire TV Home must NOT be misread as HDMI passthrough
+            backstack_dump = (
+                "---PWR---\nmWakefulness=Awake\nDisplay Power: state=ON\n"
+                "---TVIN---\ncom.mediatek.tis/.HdmiInputService/HW2\ncom.mediatek.tis/.HdmiInputService/HW3\n"
+                "  inputId: com.mediatek.tis/.HdmiInputService/HW3\n"
+                "---ACT---\n"
+                "  mResumedActivity: ActivityRecord{abc u0 com.amazon.tv.launcher/.ui.HomeActivity}\n"
+                "  Hist #1: ActivityRecord{def u0 com.amazon.tv.inputpreference.service/.PassthroughPlayerActivity}\n"
+                "---MS---\n---AUD---\n"
+            )
+            parsed_bs = dc.parse_adb_activity_dump(backstack_dump)
+            self.assertTrue(parsed_bs["activity_known"])
+            self.assertFalse(parsed_bs["passthrough_active"])
+            self.assertEqual(svc.displays._infer_primary_input(parsed_bs), "home")
+
+            # 8b. Fail-safe OptiPlex protection: empty ACT or unrecognized HDMI passthrough must NEVER switch to HDMI 2
+            empty_act_dump = (
+                "---PWR---\nmWakefulness=Awake\nDisplay Power: state=ON\n"
+                "---TVIN---\ncom.mediatek.tis/.HdmiInputService/HW2\n"
+                "  inputId: com.mediatek.tis/.HdmiInputService/HW2\n"
+                "---ACT---\n\n---MS---\n---AUD---\n"
+            )
+            parsed_empty = dc.parse_adb_activity_dump(empty_act_dump)
+            self.assertFalse(parsed_empty["activity_known"])
+            self.assertEqual(svc.displays._infer_primary_input(parsed_empty), "")
+
+            unknown_hdmi_dump = (
+                "---PWR---\nmWakefulness=Awake\nDisplay Power: state=ON\n"
+                "---TVIN---\n  inputId: com.mediatek.tis/.HdmiInputService/HW9\n"
+                "---ACT---\n  mResumedActivity: ActivityRecord{def u0 com.amazon.tv.inputpreference.service/.PassthroughPlayerActivity}\n"
+                "---MS---\n---AUD---\n"
+            )
+            parsed_unk = dc.parse_adb_activity_dump(unknown_hdmi_dump)
+            self.assertTrue(parsed_unk["passthrough_active"])
+            self.assertEqual(svc.displays._infer_primary_input(parsed_unk), "")
+            orig_probe = svc.displays._probe_primary_activity
+            adb_cmds.clear()
+            svc.displays._probe_primary_activity = lambda: {"ok": True, **parsed_unk}  # type: ignore[method-assign]
+            try:
+                r_unk = svc.displays.switch_primary_to_cube_if_not_pc()
+                self.assertTrue(r_unk["skipped"])
+                self.assertEqual(r_unk["reason"], "unknown_primary_input")
+                self.assertFalse(any("keyevent" in " ".join(c) for c in adb_cmds))
+            finally:
+                svc.displays._probe_primary_activity = orig_probe  # type: ignore[method-assign]
+
+            # 8c. Treadmill start must NOT spam KEYCODE_HOME on repeated retries when Denon is unreachable!
+            svc._clear_denon_workout_audio_key()
+            orig_telnet = svc.house_audio.denon._telnet_exec
+            svc.house_audio.denon._telnet_exec = lambda _h, _c, _q: {"ok": False, "error": "Denon offline"}
+            try:
+                adb_cmds.clear()
+                r_fail1 = svc._ensure_denon_workout_preset_sync("cardio:treadmill:OfflineTest", "treadmill")
+                self.assertFalse(r_fail1["ok"])
+                home_hits_1 = sum(1 for c in adb_cmds if c[-3:] == ["input", "keyevent", "3"])
+                self.assertEqual(home_hits_1, 1)
+                # Second heartbeat for the same treadmill session while Denon is still offline: 0 additional KEYCODE_HOME!
+                r_fail2 = svc._ensure_denon_workout_preset_sync("cardio:treadmill:OfflineTest", "treadmill")
+                self.assertFalse(r_fail2["ok"])
+                home_hits_2 = sum(1 for c in adb_cmds if c[-3:] == ["input", "keyevent", "3"])
+                self.assertEqual(home_hits_2, 1)
+            finally:
+                svc.house_audio.denon._telnet_exec = orig_telnet
+
+            # 8d. Voice AirPlay-exit phrases + Whisper phonetic "high sense home" + Whisper prompt hints
+            for ap_phrase in (
+                "Hey Jarvis, exit AirPlay",
+                "Hey Jarvis, stop air play",
+                "Hey Jarvis, turn off AirPlay",
+                "Hey Jarvis, switch from AirPlay",
+            ):
+                p_ap = dc.parse_display_voice_command(ap_phrase, wake_word="hey jarvis")
+                self.assertEqual((p_ap["target"], p_ap["action"]), ("avr", "input_cube"), msg=ap_phrase)
+            p_hs = dc.parse_display_voice_command("Hey Jarvis, high sense home", wake_word="hey jarvis")
+            self.assertEqual((p_hs["target"], p_hs["action"]), ("tv", "home"))
+            from server.armory_cam import room_voice as rv
+            idle_prompt, idle_hw = rv.build_whisper_prompt("hey jarvis", workout_active=False)
+            self.assertIn("Hisense", idle_prompt)
+            self.assertIn("back to Cube", idle_prompt)
+            self.assertIn("AirPlay", idle_hw)
+
+            # 8e. Denon live daemon state beats stale <5s _live_state_cache for SIMPLAY return
+            d_live = ha.DenonAvrClient(
+                get_cfg=lambda: ha.HouseAudioConfig(denon_enabled=True, denon_host="192.168.1.15"),
+                allow_network=False,
+            )
+            daemon_batches: list[list[str]] = []
+            d_live._daemon_connected = True
+            d_live._daemon_hydrated = True
+            d_live._daemon_state["power"] = "ON"
+            d_live._daemon_state["input"] = "AIRPLAY"
+            d_live._daemon_state["surround"] = "MSSTEREO"
+            d_live._daemon_state["volumeAbs"] = 60.0
+            d_live._live_state_cache = {
+                "ok": True, "power": "ON", "input": "MPLAY", "surround": "MSMCH STEREO", "volumeAbs": 60.0,
+            }
+            d_live._live_state_mono = time.monotonic()  # fresh (<5s) stale cache!
+            d_live._telnet_session = lambda _cfg, cmds, **_kw: (daemon_batches.append(list(cmds)), {"ok": True, "responses": {"PW?": "PWON", "SI?": "SIMPLAY", "MS?": "MSMCH STEREO", "MV?": "MV60"}})[1]  # type: ignore[method-assign]
+            r_daemon = d_live.apply_audio_preset("music_5ch", blast_guard=True)
+            self.assertTrue(r_daemon["ok"])
+            self.assertTrue(r_daemon["switchedInput"])
+            self.assertIn("SIMPLAY", daemon_batches[0])
+
+            # 8f. /api/audio/denon/live exposes mainTvInput & /denon HTML wires it in renderState
+            svc.displays.last_primary_input = "hdmi1"
+            live_resp = client.get("/api/audio/denon/live").get_json()
+            self.assertEqual(live_resp.get("mainTvInput"), "hdmi1")
+            denon_html = client.get("/denon").get_data(as_text=True)
+            self.assertIn("st.mainTvInput", denon_html)
+
+            # 8g. avr:input_cube over Telnet switches cleanly from AIRPLAY -> MPLAY without bogus PWON
+            avr_state["power"] = "ON"
+            avr_state["input"] = "AIRPLAY"
+            avr_state["surround"] = "MSSTEREO"
+            sent_batches.clear()
+            r_ic = svc.displays.execute("avr", "input_cube")
+            self.assertTrue(r_ic["ok"])
+            self.assertTrue(r_ic.get("switchedInput"))
+            self.assertEqual(avr_state["input"], "MPLAY")
+            self.assertIn("SIMPLAY", sent_batches[-1])
+            self.assertNotIn("PWON", sent_batches[-1])
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

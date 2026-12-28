@@ -2,7 +2,7 @@ import { $, ICON, esc, hms } from './dom';
 import { chipView, linkStatus, type ChipKind } from '../ble/sources';
 import { bikeFrame, hrBeat, hrFresh, live } from '../ble/telemetry';
 import { fmtWeekSpan, isRuckItem, modalityOf, nextEquipmentSlot, parseExtraKey, parseYmd, projectPlan, sortStripModalities, type StripModality, type WeekDayCell } from '../domain/plan';
-import { programById } from '../domain/programs';
+import { effectivePlannedDistanceMiles, fmtMiles, programById } from '../domain/programs';
 import { addDays, calendar, localDate, type TodayItem } from '../intervals/calendar';
 import { active } from '../lifts/active';
 import { gymCam } from '../lifts/gymCam';
@@ -355,6 +355,10 @@ function calItemRow(it: TodayItem, actionMode: 'link' | 'strength' = 'link', com
   const eq = modalityOf(it);
   const r = eq === 'strength' && !it.items ? matchRoutineByTitle(it.slot.name, lifts.sortedRoutines()) : undefined;
   const title = compact ? (r ? r.name : it.slot.name) : it.slot.name;
+  const st = eq === 'treadmill' ? getSettings() : null;
+  const treadDistMi = eq === 'treadmill'
+    ? effectivePlannedDistanceMiles(it.programId, st?.programTargets, st?.programPhaseOverrides)
+    : 0;
   let sub = '';
   if (!compact) {
     const mins = it.slot.seconds ? Math.round(it.slot.seconds / 60) : 0;
@@ -362,10 +366,13 @@ function calItemRow(it: TodayItem, actionMode: 'link' | 'strength' = 'link', com
       eq === 'strength'
         ? `Strength${it.items ? ` · ${it.items.length} exercises` : r ? ` · ${r.name}` : ''}`
         : (eq === 'ruck' ? 'Ruck' : EQUIPMENT_LABEL[eq]) + ((eq === 'airbike' || eq === 'spin' || eq === 'treadmill') && !it.programId ? ' · pick a program' : ''),
+      treadDistMi > 0 ? fmtMiles(treadDistMi, true) : '',
       mins ? `${mins} min` : '',
       it.carried ? 'carry-over' : '',
     ].filter(Boolean);
     sub = `<small>${esc(subParts.join(' · '))}</small>`;
+  } else if (treadDistMi > 0) {
+    sub = `<small class="cal-dist">${esc(fmtMiles(treadDistMi, true))}</small>`;
   }
   const inner = `<span class="cal-ico ${compact ? 'sm ' : ''}${eq}">${ICON[eq]}</span>
     <span class="cal-txt"><b>${esc(title)}</b>${sub}</span>`;
@@ -450,7 +457,7 @@ export function programHeroCard(items: TodayItem[], completedToday: TodayComplet
   const completedRows = completedToday.map((c) => `<button class="cal-item cal-compact cal-done-btn" type="button" data-today-zoom>
     <span class="cal-link">
       <span class="cal-ico sm done ${c.equipment}">${ICON[c.equipment]}</span>
-      <span class="cal-txt"><b>${esc(c.name)}</b></span>
+      <span class="cal-txt"><b>${esc(c.name)}</b>${c.compactSub ? `<small class="cal-dist">${esc(c.compactSub)}</small>` : ''}</span>
     </span>
     <span class="p-badge ok">✓ Done</span>
   </button>`).join('');

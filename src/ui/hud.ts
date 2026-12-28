@@ -21,8 +21,8 @@ import { repNote, repStats, type RepStat } from '../domain/reps';
 import {
   PHASE_COLOR, adjustProgramReps, applyProgramPhaseOverrides, applyProgramTarget, canAdjustProgramReps,
   clampProgramTarget, countWorkReps, effectiveProgramTarget, evaluateCardioProgression,
-  extractProgramPhaseOverrides, fmtDur, fmtRpm, formatHudRepLabel, formatHudTrimLabel,
-  programById, repBounds, targetWatts, totalSeconds, workSeconds,
+  extractProgramPhaseOverrides, fmtDur, fmtMiles, fmtRpm, formatHudRepLabel, formatHudTrimLabel,
+  formatProgramOverview, programById, repBounds, targetWatts, totalSeconds,
   type Program, type ProgramPhaseOverrides, type Segment,
 } from '../domain/programs';
 import {
@@ -486,7 +486,7 @@ class Hud {
         ? `<div class="tl" id="tl">${initFreeSegs.map((g, i) => this.profileSeg(g, i)).join('')}<span class="tl-head" id="tlHead"></span></div>`
         : `<div class="tl plain" id="tl"><span class="tl-fill" id="tlFill"></span></div>`;
     const overview = segs.length
-      ? `${fmtDur(total)} total${workSeconds(p) ? ` · ${fmtDur(workSeconds(p))} work` : ''}`
+      ? formatProgramOverview(p)
       : isTreadFree
         ? 'FREESTYLE · OPEN'
         : p.goal ? '' : 'No program';
@@ -812,9 +812,10 @@ class Hud {
       return { sec: g.seconds, h: Number(b.h.toFixed(3)), color: b.color };
     });
     if (this.el.ovText) {
+      const distMi = (this.rec?.lastDist ?? 0) / 1609.344;
       this.el.ovText.textContent = ready
         ? 'FREESTYLE · OPEN'
-        : `FREESTYLE · ${this.freestyle.runCount} ${this.freestyle.runCount === 1 ? 'RUN' : 'RUNS'}`;
+        : `FREESTYLE · ${this.freestyle.runCount} ${this.freestyle.runCount === 1 ? 'RUN' : 'RUNS'}${distMi >= 0.005 ? ` · ${fmtMiles(distMi)}` : ''}`;
     }
   }
 
@@ -845,9 +846,7 @@ class Hud {
           : `${g.label} · ${rpmTxt(g)} RPM${g.allOut ? ' · all out' : ` · ${segWatts(g)} · ${Math.round(b.pct)}% FTP`}`;
     });
     if (this.el.ovText && this.p.segments.length) {
-      const total = totalSeconds(this.p);
-      const work = workSeconds(this.p);
-      this.el.ovText.textContent = `${fmtDur(total)} total${work ? ` · ${fmtDur(work)} work` : ''}`;
+      this.el.ovText.textContent = formatProgramOverview(this.p);
     }
     this.rebuildWallboardProfileSegs();
   }
@@ -2275,6 +2274,10 @@ class Hud {
     } else if (isTreadFree) {
       this.refreshFreestyleTimeline(false, elapsed);
       (e.tlHead as HTMLElement).style.left = `${this.freestyleHeadPct(elapsed, ready)}%`;
+      const freeDistMi = (this.rec?.lastDist ?? 0) / 1609.344;
+      if (!ready && e.ovText) {
+        e.ovText.textContent = `FREESTYLE · ${this.freestyle.runCount} ${this.freestyle.runCount === 1 ? 'RUN' : 'RUNS'}${freeDistMi >= 0.005 ? ` · ${fmtMiles(freeDistMi)}` : ''}`;
+      }
       e.ovRight.textContent = mmss(elapsed);
     } else if (p.goal?.type === 'time') {
       (e.tlFill as HTMLElement).style.width = `${Math.min(100, (elapsed / (this.goal * 60)) * 100)}%`;
@@ -2490,7 +2493,7 @@ class Hud {
               ? `NEXT: ${next.label}${next.mph != null ? ` · ${next.mph.toFixed(1)} mph${next.incline != null ? ` · ${next.incline.toFixed(1)}%` : ''}` : next.watts != null ? ` · ${Math.round(next.watts)} W` : next.rpm != null ? ` · ${rpmTxt(next)} RPM${next.allOut ? '' : ` · ${targetWatts(next)} W`}` : ' · full rest'}`
               : 'LAST BLOCK';
       const overviewLeft = p.segments.length
-        ? `${fmtDur(totalPlan)} total${workSeconds(p) ? ` · ${fmtDur(workSeconds(p))} work` : ''}`
+        ? formatProgramOverview(p)
         : isTreadFree
           ? (e.ovText?.textContent || 'FREESTYLE · OPEN')
           : p.goal ? `Goal: ${this.goal} ${p.goal.unit}` : isTread ? 'Free Run / Walk' : 'Free Ride';

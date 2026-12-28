@@ -2,7 +2,9 @@ import {
   PHASE1_PLAN, dayOfWeek, extraKey, isLiftItem, isRuckItem, modalityOf, parseYmd, shiftYmd, slotKey,
   type ExtraWorkout, type PlanSlot, type ProjectedStep, type SlotState, type StripModality,
 } from '../domain/plan';
+import { effectivePlannedDistanceMiles, fmtMiles } from '../domain/programs';
 import { ruckTargetLabel } from '../domain/ruckTarget';
+import { getSettings } from '../store/settings';
 import { sessionStats, type ExOf, type PRHit } from '../lifts/calc';
 import { labels } from '../lifts/logic';
 import { resolvePrescription } from '../lifts/prescriptions';
@@ -15,10 +17,18 @@ import { ICON, esc, hms } from './dom';
 
 const modalityLabel = (mod: StripModality): string => (mod === 'ruck' ? 'Ruck' : EQUIPMENT_LABEL[mod]);
 
+function plannedTreadDistLabel(programId?: string | null): string {
+  if (!programId) return '';
+  const st = getSettings();
+  const mi = effectivePlannedDistanceMiles(programId, st.programTargets, st.programPhaseOverrides);
+  return mi > 0 ? fmtMiles(mi, true) : '';
+}
+
 export interface TodayCompletedItem {
   equipment: StripModality;
   name: string;
   sub: string;
+  compactSub?: string;
 }
 
 export interface DayLogs {
@@ -120,13 +130,15 @@ export function todayCompletedItems(
     const mod = modalityOf(m);
     if (m.planSlot) donePlanSlots.add(m.planSlot);
     else untaggedEqs.add(mod);
+    const distMi = (mod === 'treadmill' || mod === 'ruck') && m.distanceM ? fmtMiles(m.distanceM / 1609.344) : '';
     const sub = [
       modalityLabel(mod),
+      distMi,
       `${Math.max(1, Math.round(m.seconds / 60))} min`,
       m.avgW > 0 ? `${m.avgW} W` : '',
       m.avgHr > 0 ? `${m.avgHr} bpm` : '',
     ].filter(Boolean).join(' · ');
-    out.push({ equipment: mod, name: m.name, sub });
+    out.push({ equipment: mod, name: m.name, sub, ...(mod === 'treadmill' && distMi ? { compactSub: distMi } : {}) });
   }
   if (opts?.today) {
     for (const p of opts.proj ?? []) {
@@ -134,10 +146,13 @@ export function todayCompletedItems(
         const k = slotKey(p.step.index, si);
         const onToday = p.slotDates[si] === opts.today || (p.slotDates[si] == null && p.date === opts.today);
         if (p.slotStates[si] === 'done' && onToday && !donePlanSlots.has(k) && !untaggedEqs.has(modalityOf(slot))) {
+          const mod = modalityOf(slot);
+          const planDist = mod === 'treadmill' ? plannedTreadDistLabel(slot.programId) : '';
           out.push({
             equipment: slot.equipment,
             name: slot.name,
-            sub: `${modalityLabel(modalityOf(slot))} · ${Math.max(1, Math.round(slot.seconds / 60))} min`,
+            sub: [modalityLabel(mod), planDist, `${Math.max(1, Math.round(slot.seconds / 60))} min`].filter(Boolean).join(' · '),
+            ...(planDist ? { compactSub: planDist } : {}),
           });
         }
       });
@@ -148,10 +163,13 @@ export function todayCompletedItems(
         const hasLocal = liftsDone.some((ls) => ls.planSlot === k || ls.name === x.name)
           || cardioDone.some((cm) => cm.planSlot === k || cm.name === x.name);
         if (!hasLocal) {
+          const mod = modalityOf(x);
+          const planDist = mod === 'treadmill' ? plannedTreadDistLabel(x.programId) : '';
           out.push({
             equipment: x.equipment,
             name: x.name,
-            sub: `${modalityLabel(modalityOf(x))} · ${Math.max(1, Math.round(x.seconds / 60))} min`,
+            sub: [modalityLabel(mod), planDist, `${Math.max(1, Math.round(x.seconds / 60))} min`].filter(Boolean).join(' · '),
+            ...(planDist ? { compactSub: planDist } : {}),
           });
         }
       }
@@ -206,7 +224,7 @@ export function renderCompletedCardioSlot(m: WorkoutMeta): string {
   const avgHr = Math.round(m.avgHr);
   const maxHr = Math.round(m.maxHr);
   const kj = Math.round(m.kj);
-  const distMi = mod === 'treadmill' && m.distanceM ? `${(m.distanceM / 1609.344).toFixed(2)} mi` : '';
+  const distMi = (mod === 'treadmill' || mod === 'ruck') && m.distanceM ? fmtMiles(m.distanceM / 1609.344) : '';
   const pills = [
     hms(m.seconds),
     distMi,
@@ -219,7 +237,7 @@ export function renderCompletedCardioSlot(m: WorkoutMeta): string {
   return `<div class="sh-slot done">
     <div class="sh-slot-h">
       <span class="cal-ico ${mod}">${ICON[mod]}</span>
-      <span><b>${esc(m.name)}</b><small>${modalityLabel(mod)} · ${mins} min</small></span>
+      <span><b>${esc(m.name)}</b><small>${modalityLabel(mod)}${distMi ? ` · ${distMi}` : ''} · ${mins} min</small></span>
       <span class="p-badge ok">✓ Done</span>
     </div>
     ${pills.length ? `<div class="dz-stats">${pills.map((x) => `<i>${esc(x)}</i>`).join('')}</div>` : ''}
@@ -284,10 +302,13 @@ export function renderPlannedSlot(
     </div>`;
   }
   const ruck = isRuckItem(slot);
+  const mod = modalityOf(slot);
+  const planDist = mod === 'treadmill' ? plannedTreadDistLabel(slot.programId) : '';
+  const metaSub = ruck ? esc(ruckTargetLabel()) : `${planDist ? `${esc(planDist)} · ` : ''}${mins} min`;
   return `<div class="sh-slot${cls}">
     <div class="sh-slot-h">
-      <span class="cal-ico ${modalityOf(slot)}">${ICON[modalityOf(slot)]}</span>
-      <span><b>${esc(slot.name)}</b><small>${modalityLabel(modalityOf(slot))} · ${ruck ? esc(ruckTargetLabel()) : `${mins} min`}</small></span>
+      <span class="cal-ico ${mod}">${ICON[mod]}</span>
+      <span><b>${esc(slot.name)}</b><small>${modalityLabel(mod)} · ${metaSub}</small></span>
       ${badge}
     </div>
     ${ruck ? '' : `<p class="sh-text">${esc(slot.description)}</p>`}
@@ -304,10 +325,12 @@ function renderExtraSlot(x: ExtraWorkout, state: SlotState, lookup: ZoomLookup, 
   const doBtn = state === 'pending' && planSlot
     ? `<button class="btn primary sh-do-btn" type="button" data-zact="do-slot" data-slot="${esc(planSlot)}">Do this workout</button>`
     : '';
+  const mod = modalityOf(x);
+  const planDist = mod === 'treadmill' ? plannedTreadDistLabel(x.programId) : '';
   return `<div class="sh-slot${cls}">
     <div class="sh-slot-h">
-      <span class="cal-ico ${modalityOf(x)}">${ICON[modalityOf(x)]}</span>
-      <span><b>${esc(x.name)}</b><small>${modalityLabel(modalityOf(x))} · Carry-over · ${mins} min</small></span>
+      <span class="cal-ico ${mod}">${ICON[mod]}</span>
+      <span><b>${esc(x.name)}</b><small>${modalityLabel(mod)} · Carry-over${planDist ? ` · ${esc(planDist)}` : ''} · ${mins} min</small></span>
       ${badge || '<span class="p-badge cur">Carry-over</span>'}
     </div>
     ${detail}

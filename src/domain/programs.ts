@@ -890,6 +890,48 @@ export const totalSeconds = (p: Program): number => p.segments.reduce((a, g) => 
 export const workSeconds = (p: Program): number =>
   p.segments.filter((g) => g.kind === 'work').reduce((a, g) => a + g.seconds, 0);
 
+/** Planned total distance in miles from segment speeds & durations (0 for non-treadmill or open freestyle). */
+export function plannedDistanceMiles(p: Pick<Program, 'segments'>): number {
+  let mi = 0;
+  for (const g of p.segments) {
+    if (g.mph != null && g.mph > 0 && g.seconds > 0) {
+      mi += (g.seconds * g.mph) / 3600;
+    }
+  }
+  return mi;
+}
+
+export function fmtMiles(mi: number, approx = false): string {
+  return `${approx ? '~' : ''}${mi.toFixed(2)} mi`;
+}
+
+/** Planned distance in miles for a program ID after applying saved user targets & phase overrides. */
+export function effectivePlannedDistanceMiles(
+  programId: string | null | undefined,
+  storedTargets?: Record<string, number>,
+  storedPhaseOverrides?: Record<string, ProgramPhaseOverrides>,
+): number {
+  const raw = programById(programId);
+  if (!raw || raw.segments.length === 0) return 0;
+  const resolved = applyProgramPhaseOverrides(
+    raw,
+    effectiveProgramTarget(raw, storedTargets),
+    storedPhaseOverrides?.[raw.id],
+  );
+  return plannedDistanceMiles(resolved);
+}
+
+/** Single-line overview header shared by Phone HUD and TV Cardio Wallboard. */
+export function formatProgramOverview(p: Program): string {
+  const total = totalSeconds(p);
+  const work = workSeconds(p);
+  const distMi = plannedDistanceMiles(p);
+  if (distMi > 0) {
+    return `${fmtMiles(distMi, true)} · ${fmtDur(total)}${work ? ` · ${fmtDur(work)} work` : ''}`;
+  }
+  return `${fmtDur(total)} total${work ? ` · ${fmtDur(work)} work` : ''}`;
+}
+
 export const targetWatts = (g: Segment): number | null => {
   if (g.watts != null) return Math.round(g.watts);
   return g.rpm == null ? null : Math.round(wattsForRpm(g.rpm));

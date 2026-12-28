@@ -666,6 +666,24 @@ def _split_adb_sections(raw: str) -> dict[str, str]:
     return sections
 
 
+def _parse_resumed_passthrough(act: str) -> tuple[bool, bool]:
+    """Determine `(activity_known, passthrough_active)` from `dumpsys activity activities` output.
+
+    Only inspects `mResumedActivity` / `topResumedActivity` lines when present so paused/stopped
+    `PassthroughPlayerActivity` tasks lingering in the Fire TV backstack are never misread as active HDMI.
+    """
+    text = str(act or "").strip()
+    if not text:
+        return False, False
+    resumed_lines = [
+        ln for ln in text.splitlines()
+        if "mResumedActivity" in ln or "topResumedActivity" in ln
+    ]
+    if resumed_lines:
+        return True, any("PassthroughPlayerActivity" in ln for ln in resumed_lines)
+    return True, ("PassthroughPlayerActivity" in text)
+
+
 def parse_adb_activity_dump(raw: str) -> dict[str, Any]:
     """Parse combined `dumpsys power/tv_input/activity/media_session/audio` output."""
     sec = _split_adb_sections(raw)
@@ -695,7 +713,7 @@ def parse_adb_activity_dump(raw: str) -> dict[str, Any]:
         set(re.findall(r"com\.mediatek\.tis/\.HdmiInputService/HW\d+", tvin)),
         key=_hw_num,
     )
-    passthrough_active = "PassthroughPlayerActivity" in act
+    activity_known, passthrough_active = _parse_resumed_passthrough(act)
 
     playing = False
     in_active_session = False
@@ -723,6 +741,7 @@ def parse_adb_activity_dump(raw: str) -> dict[str, Any]:
         "user_idle_sec": user_idle_sec,
         "active_input": active_input,
         "hdmi_inputs": hdmi_inputs,
+        "activity_known": activity_known,
         "passthrough_active": passthrough_active,
         "playing": playing,
     }
@@ -892,6 +911,9 @@ def parse_display_voice_command(
     cmd = _strip_wake_prefix(transcript, wake_word=wake_word)
     if not cmd:
         return None
+    # Normalize common Whisper phonetic splits of brand name "Hisense" / "AirPlay"
+    cmd = re.sub(r"\b(?:high|hi)\s+sense\b", "hisense", cmd)
+    cmd = re.sub(r"\bair\s+play\b", "airplay", cmd)
 
     # 1. Open / Close Gym macros
     if re.search(
@@ -1104,9 +1126,9 @@ def parse_display_voice_command(
         if re.search(pat, cmd):
             return {"target": "cube", "targets": ["cube"], "action": f"app:{app_key}", "speech": f"Opening {app_label}"}
 
-    # Ignore lifting/cardio cues outright if there are no display/TV/AVR/HDMI words
+    # Ignore lifting/cardio cues outright if there are no display/TV/AVR/HDMI/AirPlay words
     if not re.search(
-        r"\b(display|tv|tvs|screen|screens|hisense|primary|spin|smartspin|smart\s+spin|tcl|roku|bike|wallboard|wall\s+board|toshiba|denon|avr|stereo|receiver|speakers|hdmi|optiplex|pc|computer|desktop|fire\s*tv|cube|everything)\b",
+        r"\b(display|tv|tvs|screen|screens|hisense|primary|spin|smartspin|smart\s+spin|tcl|roku|bike|wallboard|wall\s+board|toshiba|denon|avr|stereo|receiver|speakers|hdmi|optiplex|pc|computer|desktop|fire\s*tv|cube|airplay|everything)\b",
         cmd,
     ):
         return None
@@ -1116,7 +1138,10 @@ def parse_display_voice_command(
         if re.search(
             r"\b(?:denon|avr|receiver)\s+(?:(?:back\s+)?to\s+(?:the\s+)?)?(?:(?:fire\s*tv\s+)?cube|media\s+player|mplay)\b"
             r"|\b(?:switch|put|set|change|go)\s+(?:the\s+)?(?:denon|avr|receiver|audio|stereo|speakers|sound|input)\s+(?:back\s+)?to\s+(?:the\s+)?(?:(?:fire\s*tv\s+)?cube|media\s+player|mplay)\b"
-            r"|\b(?:switch\s+|go\s+)?back\s+to\s+(?:the\s+)?(?:fire\s*tv\s+)?cube\b",
+            r"|\b(?:switch\s+|go\s+)?back\s+to\s+(?:the\s+)?(?:fire\s*tv\s+)?cube\b"
+            r"|\b(?:exit|stop|end|leave|kill|turn\s+off|switch\s+off|get\s+off|back\s+from)\s+(?:the\s+)?airplay\b"
+            r"|\bairplay\s+off\b"
+            r"|\bswitch\s+(?:(?:the\s+)?(?:denon|avr|receiver|audio)\s+)?from\s+airplay\b",
             cmd,
         ):
             return {"target": "avr", "targets": ["avr"], "action": "input_cube", "speech": "Denon on Cube"}
@@ -2110,9 +2135,9 @@ class GymDisplayController:
             port_idx = {"243": 0, "244": 1, "245": 2, "246": 3}.get(keycode, 1)
             target_hw = hdmi_ids[port_idx] if port_idx < len(hdmi_ids) else ""
 
-            act_dump = _sh("dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity|PassthroughPlayerActivity'")
-            has_act_info = bool(re.search(r"mResumedActivity|topResumedActivity", act_dump))
-            in_passthrough = (not has_act_info) or ("PassthroughPlayerActivity" in act_dump)
+            act_dump = _sh("dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity'")
+            act_known, passthrough = _parse_resumed_passthrough(act_dump)
+            in_passthrough = (not act_known) or passthrough
 
             if display_power == "ON" and target_hw and active_input == target_hw and in_passthrough:
                 with self._lock:
@@ -2556,6 +2581,8 @@ class GymDisplayController:
 
     def _infer_primary_input(self, p_act: dict[str, Any]) -> str:
         cfg = self.get_config().primary
+        if p_act.get("activity_known") is False:
+            return ""
         if not p_act.get("passthrough_active"):
             return "home"
         active_input = str(p_act.get("active_input") or "")
@@ -2588,6 +2615,9 @@ class GymDisplayController:
             return {"ok": True, "skipped": True, "reason": "on_optiplex_hdmi1", "input": "hdmi1"}
         if cur == "hdmi2":
             return {"ok": True, "skipped": True, "reason": "already_hdmi2", "input": "hdmi2"}
+        if cur != "home":
+            # Fail-safe: never switch away from an active/unconfirmed HDMI passthrough (may be OptiPlex HDMI 1)
+            return {"ok": True, "skipped": True, "reason": "unknown_primary_input", "input": ""}
         return self._control_primary("hdmi2")
 
     def _control_music(self, action: str) -> dict[str, Any]:
@@ -2902,17 +2932,33 @@ class GymDisplayController:
             )
             return {**r1, "target": "avr", "action": "off", "message": msg}
         if action == "input_cube":
-            st = self.denon.get_status() if hasattr(self.denon, "get_status") else {}
+            st: dict[str, Any] = {}
+            if hasattr(self.denon, "get_live_remote_state"):
+                try:
+                    st = self.denon.get_live_remote_state(force=False) or {}
+                except Exception:
+                    st = {}
+            if not (isinstance(st, dict) and st.get("ok")) and hasattr(self.denon, "get_status"):
+                st = self.denon.get_status() or {}
             if not (isinstance(st, dict) and st.get("ok") and str(st.get("power") or "").upper() == "ON"):
-                r_on = self.denon.send_command("PWON")
+                r_on = (
+                    self.denon.send_remote_commands(["PWON"])
+                    if hasattr(self.denon, "send_remote_commands")
+                    else self.denon.send_command("PWON")
+                )
+                if not r_on.get("ok"):
+                    r_on = self.denon.send_command("PWON")
                 if not r_on.get("ok"):
                     return {**r_on, "target": "avr", "action": "input_cube", "message": f"Denon Cube switch failed: {r_on.get('error', 'unreachable')}"}
-                self._sleep(0.25)
+                self._sleep(0.35)
             r1 = self._apply_music_5ch(blast_guard=True)
-            if not r1.get("switchedInput"):
+            if r1.get("ok") and not r1.get("switchedInput"):
                 cur_in = str(((r1.get("state") or {}) if isinstance(r1.get("state"), dict) else {}).get("input") or "").upper()
                 if cur_in not in ("MPLAY", "MEDIA PLAYER"):
+                    # Only hits if _apply_music_5ch fell back to HTTP send_command (no state dict)
                     self.denon.send_command("SIMPLAY")
+                    self._sleep(0.4)
+                    self.denon.send_command("MSMCH STEREO")
             return {
                 **r1,
                 "target": "avr",
@@ -3232,7 +3278,7 @@ class GymDisplayController:
             cmd = (
                 "echo '---PWR---'; dumpsys power; "
                 "echo '---TVIN---'; dumpsys tv_input; "
-                "echo '---ACT---'; dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity|PassthroughPlayerActivity'; "
+                "echo '---ACT---'; dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity'; "
                 "echo '---MS---'; dumpsys media_session; "
                 "echo '---AUD---'; dumpsys audio"
             )

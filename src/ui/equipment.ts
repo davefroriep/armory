@@ -7,7 +7,7 @@ import { fmtPace } from '../domain/gps';
 import { arrange, moveProgram, restoreOrder, toggleHidden } from '../domain/library';
 import {
   applyProgramPhaseOverrides, clampProgramTarget, defaultProgramTarget, effectiveProgramTarget,
-  fmtDur, fmtRpm, formatProgramTarget, programsForEquipment, targetWatts, totalSeconds, workSeconds,
+  fmtDur, fmtMiles, fmtRpm, formatProgramTarget, plannedDistanceMiles, programsForEquipment, targetWatts, totalSeconds, workSeconds,
   type Program, type ProgramPhaseOverrides,
 } from '../domain/programs';
 import { allMeta } from '../store/db';
@@ -47,6 +47,8 @@ function programCard(
     chips.push(`${fmtRpm(w.rpm)}${w.allOut ? '+' : ''} RPM${w.allOut ? '' : ` · ${targetWatts(w)} W`}`);
   }
   if (work && p.zone === 'Z5') chips.push(`${fmtDur(work)} Z5`);
+  const plannedMi = eq === 'treadmill' ? plannedDistanceMiles(p) : 0;
+  if (plannedMi > 0) chips.push(fmtMiles(plannedMi, true));
   if (total) chips.push(fmtDur(total));
   if (!guest && gated && p.segments.some((g) => g.gate)) chips.push('HR-gated rest');
   if (p.goal) chips.push(`${p.goal.def} ${p.goal.unit}`);

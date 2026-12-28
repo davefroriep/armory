@@ -1,5 +1,14 @@
 [
   {
+    "tag": "v0.263",
+    "date": "2026-12-28",
+    "title": "Total Run Distance on Today Cards & Treadmill Workout HUD",
+    "changes": [
+      "Added planned total run distance (~X.XX mi) and completed run distance (X.XX mi) directly onto the Today hero bar, Day Zoom cards (planned, carry-over, and completed), Run bay program cards, and the Targets & Setpoints sheet — automatically respecting any custom speed or warm-up/cool-down setpoints.",
+      "Added planned total distance (~X.XX mi) to the top overview bar of every planned Treadmill workout (and TV Cardio Wallboard) so it updates live whenever you adjust speed, block duration, reps, or Galloway ratio (2:1 / 3:1 / 4:1), plus live distance on the Freestyle overview bar alongside the bottom DIST MI readout."
+    ]
+  },
+  {
     "tag": "v0.262",
     "date": "2026-12-28",
     "title": "Room Pill Hisense Selector, Cube YouTube Lounge Voice Control & AirPlay Return",

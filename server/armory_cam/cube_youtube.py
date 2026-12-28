@@ -568,6 +568,13 @@ class CubeYouTubeClient:
             self._connected = False
             self._connecting = False
             self._ad_playing = False
+            self._video_id = ""
+            self._list_id = ""
+            self._queue_ids = []
+            self._play_state = -1
+            self._base_time_sec = 0.0
+            self._base_time_ts = 0.0
+            self._duration_sec = 0.0
 
     async def _idle_watchdog_async(self) -> None:
         try:
@@ -612,6 +619,13 @@ class CubeYouTubeClient:
             self._connected = False
             self._connecting = False
             self._ad_playing = False
+            self._video_id = ""
+            self._list_id = ""
+            self._queue_ids = []
+            self._play_state = -1
+            self._base_time_sec = 0.0
+            self._base_time_ts = 0.0
+            self._duration_sec = 0.0
         return {"ok": True, "disconnected": True, "target": "cube"}
 
     async def _connect_with_screen_id_async(self, screen_id: str) -> bool:
@@ -934,7 +948,9 @@ class CubeYouTubeClient:
         can_probe_dial = bool(self._allow_network or self._dial_req is not _default_dial_req)
         if already_conn:
             if can_probe_dial:
-                dial = self.probe_dial(force=False)
+                # Fresh LAN DIAL check (~15 ms) so switching from YouTube to Netflix/Prime/Spotify
+                # is caught immediately instead of hitting the 2 s DIAL cache.
+                dial = self.probe_dial(force=True)
                 if dial.get("ok") and not dial.get("running"):
                     self.disconnect()
                     return None
@@ -946,6 +962,22 @@ class CubeYouTubeClient:
                 return None
             dial = self.probe_dial(force=True)
             if not (dial.get("running") and dial.get("screenId")):
+                return None
+            conn = self.ensure_connected(auto_launch=False)
+            if not conn.get("ok"):
+                return None
+            # Wait briefly for initial nowPlaying event after cold connect before deciding YouTube is active
+            if self._loop is not None and self._loop.is_running():
+                deadline = time.monotonic() + 0.45
+                while time.monotonic() < deadline:
+                    with self._lock:
+                        if self._video_id or self._play_state in (1, 2, 3):
+                            break
+                    time.sleep(0.05)
+            with self._lock:
+                has_video = bool(self._video_id)
+                play_state = int(self._play_state)
+            if not has_video and play_state not in (1, 2, 3):
                 return None
 
         act_name, payload = mapped

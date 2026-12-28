@@ -653,6 +653,9 @@ def build_whisper_prompt(
     room_idle_only = [
         "SmartSpin TV",
         "Fire TV Cube",
+        "Hisense home",
+        "back to Cube",
+        "exit AirPlay",
         "wallboard",
         "next track",
         "skip song",
@@ -679,6 +682,7 @@ def build_whisper_prompt(
             "music mode", "movie mode", "TV mode", "treadmill mode", "night mode", "normal mode",
             "play music", "pause music", "next song", "next track", "skip song",
             "volume up", "volume down", "set volume", "mute", "unmute", "Denon",
+            "Hisense", "Hisense home", "back to Cube", "AirPlay",
             "launch remote", "lights", "PR", "stop show",
             *replay_hotwords,
         ])
@@ -725,7 +729,8 @@ def build_whisper_prompt(
         "go to exercise", "add set", "undo", "uncheck", "clear", "cancel", "nevermind",
         "back", "rack", "smith", "replay", *replay_hotwords, "switch views", "play music",
         "next song", "volume up", "volume down", "mute", "unmute",
-        "Denon", "music mode", "movie mode", "treadmill mode", "night mode", "launch remote",
+        "Denon", "Hisense", "back to Cube", "AirPlay",
+        "music mode", "movie mode", "treadmill mode", "night mode", "launch remote",
         "lights", "PR", "open the gym", "open gym", "close the gym", "close gym", "shut down", "stop show",
         *extras[:6],
     ])
