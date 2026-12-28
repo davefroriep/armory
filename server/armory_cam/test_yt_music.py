@@ -1570,6 +1570,54 @@ class TestTrackAMusicEngineAndVoice(unittest.TestCase):
         self.assertEqual(tracks[0]["plays"], "1.2B")
         self.assertEqual(tracks[0]["year"], "2002")
 
+        # Mainstream Korean / K-pop hits (>= 1M views, Top Result, or official Song) stay top-ranked
+        kpop_cands = [
+            {"videoId": "R2ZEMAH2qog", "title": "blackpink (블랙핑크) 'Ddu-du Ddu-du' Color Coded Lyrics", "artist": "MITZBLOUR", "kind": "Video", "plays": "1.5M"},
+            {"videoId": "IPzouyj7FLA", "title": "뚜두뚜두(DDU-DU DDU-DU)", "artist": "BLACKPINK", "kind": "Song", "album": "SQUARE UP", "plays": "", "isTopCard": True},
+            {"videoId": "a5gUds01aXY", "title": "뚜두뚜두(DDU-DU DDU-DU)", "artist": "BLACKPINK", "kind": "Video", "plays": "57M"},
+        ]
+        kp_ranked = ytm.rank_search_results("BLACKPINK DDU-DU", kpop_cands, limit=3, prefer_video=True)
+        self.assertEqual(kp_ranked[0]["videoId"], "IPzouyj7FLA")
+        self.assertEqual(kp_ranked[1]["videoId"], "a5gUds01aXY")
+        self.assertEqual(kp_ranked[-1]["videoId"], "R2ZEMAH2qog")
+
+        # Mainstream Korean tracks also pass Watch Radio filter (>= 1M views or official ATV)
+        class _KpopRadioYtm:
+            def get_watch_playlist(self, videoId: str, limit: int = 60, radio: bool = True) -> dict[str, Any]:
+                return {
+                    "tracks": [
+                        {"videoId": "a5gUds01aXY", "title": "뚜두뚜두(DDU-DU DDU-DU)", "artists": [{"name": "BLACKPINK"}], "length": "3:36", "views": "57M"},
+                        {"videoId": "ekr2nIex040", "title": "APT.", "artists": [{"name": "ROSÉ"}, {"name": "Bruno Mars"}], "length": "2:53", "views": "2.8B"},
+                        {"videoId": "huAxCNf3ugc", "title": "[한화 구마유시 삽입곡] Kanye West - Stronger", "artists": [{"name": "낚시꾼"}], "length": "5:12", "views": "50K"},
+                    ]
+                }
+
+        mgr_kp = ytm.YtMusicManager(
+            root_dir=self.tmp,
+            cube_client=self.cube,
+            default_target="cube",
+            allow_network=False,
+            ytm_factory=lambda: _KpopRadioYtm(),
+        )
+        # Even when an unrelated 20-track gangster-rap queue is already loaded,
+        # play_video(..., mode="now") replaces it with a fresh radio auto-playlist matching the new song!
+        self.cube.cur_vid = "RAP_TRACK_01"
+        self.cube.queue = [f"RAP_TRACK_{i:02d}" for i in range(20)]
+        p_res = mgr_kp.play_video("TAYLOR_VID_1", mode="now")
+        self.assertTrue(p_res["ok"])
+        self.assertEqual(self.cube.queue[0], "TAYLOR_VID_1")
+        self.assertIn("a5gUds01aXY", self.cube.queue)
+        self.assertIn("ekr2nIex040", self.cube.queue)
+        self.assertNotIn("huAxCNf3ugc", self.cube.queue)
+        self.assertNotIn("RAP_TRACK_01", self.cube.queue)
+
+        # Whereas mode="next" keeps the existing queue intact and inserts next
+        prev_q = list(self.cube.queue)
+        p_next = mgr_kp.play_video("NEXT_TRACK_1", mode="next")
+        self.assertTrue(p_next["ok"])
+        self.assertEqual(self.cube.queue[0], prev_q[0])
+        self.assertEqual(self.cube.queue[1], "NEXT_TRACK_1")
+
 
 if __name__ == "__main__":
     unittest.main()

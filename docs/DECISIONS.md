@@ -567,6 +567,9 @@
 - ✅ **D170** (2026-12-28) **Toshiba Fire TV numpad channel hijack & Accessibility lockout** — Remap non-hijacked numpad keys (Enter, Dot, Add, Multiply, Divide) in WallboardActivity.dispatchKeyEvent; do not attempt app-layer or AccessibilityService interception of NUMPAD_0..9/NUMPAD_SUBTRACT on Toshiba Fire OS 6 (.204).
   - Evidence: Live dumpsys window policy + logcat on .204 (AFTBAMR311) proved PhoneWindowManager.mKeyMapping routes KEYCODE_NUMPAD_0..9 and KEYCODE_NUMPAD_SUBTRACT directly to com.amazon.tv.quicksettings/.GlobalKeyHandler before Activity dispatch, and Fire OS 6 SettingsProvider silently drops ADB enabled_accessibility_services writes.
   - Files: wallboard-tv/src/com/froriep/armorywallboard/WallboardActivity.java, docs/context/strength_ui.md
+- ✅ **D171** (2026-12-28) **Music Play Now fresh radio & mainstream K-pop hygiene** — Playing a new track (mode=now) always seeds a fresh 50-track YouTube Music Watch Radio auto-playlist (replacing prior unrelated genre queues), while +Next keeps the active queue and Up Next Play jumps in place. Non-Latin script filter only penalizes/skips low-view unofficial fan rips (<1M views, non-Top-Result, non-official Song) plus explicit subtitle/rip markers and stylized Unicode spam, preserving mainstream K-pop/international hits.
+  - Evidence: Live ytmusicapi search verified #1-#3 official hits for Bruno Mars APT (2.8B/4.5B), KPop Demon Hunters Golden/How It's Done/Soda Pop (3.3B/1B/1.5B), BLACKPINK 뚜두뚜두 (3.7B/427M/57M), PSY 강남스타일 (6.1B/9B/86M), Kanye West Stronger (567M/776M) with zero fan rips; 24/24 test_yt_music.py pass.
+  - Files: server/armory_cam/yt_music.py, server/armory_cam/cube_youtube.py, server/armory_cam/test_yt_music.py
 
 ## wallboard_music
 

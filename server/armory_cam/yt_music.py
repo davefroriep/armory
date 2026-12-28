@@ -38,12 +38,14 @@ _MIX_QUERY_RE = re.compile(r"\b(?:mix|bootie|live|concert|set|remix|mashup|full 
 _NOVELTY_RE = re.compile(r"\b(?:instrumental|soundfont|karaoke|clean version|mario|8[- ]?bit|midi|slowed|reverb|sped up|nightcore|reaction|review|podcast|bootleg)\b", re.I)
 _PROMO_RE = re.compile(r"\b(?:concert\s+premiere|is\s+coming|teaser|trailer|rejects?\s+from|news|announcement)\b", re.I)
 _FAN_JUNK_RE = re.compile(
-    r"(?:\b(?:legendado|subtitulad[ao]|tradu[çc][ãa]o|sub\s+espa[ñn]ol|letra|lyrics?|lyric\s+video|8d\s+audio|10d\s+audio|amv|sample\s+chops?|music\s*reaction|ai\s*cover|bardcore|studio\s+remake|vocal\s+version|backing\s+track|originally\s+performed\s+by|as\s+made\s+famous\s+by|car\s+music|dance\s*challenge|bass\s+boosted)\b|#shorts\b|#musicreaction\b|#aicover\b|한글자막|가사|和訳|на\s+русском)",
+    r"(?:\b(?:legendado|subtitulad[ao]|tradu[çc][ãa]o|sub\s+espa[ñn]ol|letra|lyrics?|lyric\s+video|color\s+coded|dance\s+practice|mirrored|8d\s+audio|10d\s+audio|amv|sample\s+chops?|music\s*reaction|ai\s*cover|bardcore|studio\s+remake|vocal\s+version|backing\s+track|originally\s+performed\s+by|as\s+made\s+famous\s+by|car\s+music|dance\s*challenge|bass\s+boosted)\b|#shorts\b|#musicreaction\b|#aicover\b|삽입곡|한글자막|가사|해석|번역|和訳|歌詞|на\s+русском|перевод)",
     re.I,
 )
-# Non-Latin scripts (Hangul, CJK, Kana, Cyrillic, Arabic, Hebrew, Thai, Devanagari, Math stylized Unicode)
+# Stylized fake bold/italic Unicode fonts used by spam uploaders (e.g. '𝐄𝐦𝐢𝐧𝐞𝐦')
+_STYLIZED_SPAM_RE = re.compile(r"[\U0001D400-\U0001D7FF]")
+# Real non-Latin scripts (Hangul, CJK, Kana, Cyrillic, Arabic, Hebrew, Thai, Devanagari)
 _NON_LATIN_RE = re.compile(
-    r"[\u0400-\u04FF\u0590-\u05FF\u0600-\u06FF\u0900-\u097F\u0E00-\u0E7F\u1100-\u11FF\u3040-\u30FF\u3130-\u318F\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\U0001D400-\U0001D7FF]"
+    r"[\u0400-\u04FF\u0590-\u05FF\u0600-\u06FF\u0900-\u097F\u0E00-\u0E7F\u1100-\u11FF\u3040-\u30FF\u3130-\u318F\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF]"
 )
 _VIBE_QUERY_RE = re.compile(
     r"\b(?:workout|gym|lifting|cardio|pump(?:\s*up)?|hype|energy|energetic|throwback|party|hits|rock|metal|hip\s*hop|rap|edm|electronic|dance|pop|country|80s|90s|2000s|00s|classic|modern|upbeat|mix\s+of)\b",
@@ -528,16 +530,34 @@ def _extract_search_candidates(data: Any) -> list[dict[str, Any]]:
     return out
 
 
-def is_foreign_or_fan_junk(title: str, artist: str = "", *, query: str = "") -> tuple[bool, bool]:
-    """Return (has_non_latin_script, has_fan_reupload_junk) for English-query hygiene filtering."""
+def is_foreign_or_fan_junk(
+    title: str,
+    artist: str = "",
+    *,
+    query: str = "",
+    views: int = 0,
+    is_top_card: bool = False,
+    is_official_song: bool = False,
+) -> tuple[bool, bool]:
+    """Return (has_unverified_foreign_rip, has_fan_reupload_junk).
+
+    Mainstream K-pop / international hits (e.g. ROSÉ & Bruno Mars, BLACKPINK, PSY,
+    KPop Demon Hunters) with >= 1M views, Top Result status, or official label Song
+    metadata are NEVER penalized for Korean/non-Latin characters — only low-view
+    fan rips, subtitle uploads, and stylized spam fonts are flagged.
+    """
     q = str(query or "").strip()
     t = str(title or "")
     a = str(artist or "")
     q_has_non_latin = bool(q and _NON_LATIN_RE.search(q))
-    has_foreign = (not q_has_non_latin) and bool(_NON_LATIN_RE.search(t) or _NON_LATIN_RE.search(a))
+    has_stylized_spam = bool(_STYLIZED_SPAM_RE.search(t) or _STYLIZED_SPAM_RE.search(a))
     user_wants_junk = bool(q and (_FAN_JUNK_RE.search(q) or _NOVELTY_RE.search(q)))
-    has_junk = (not user_wants_junk) and bool(_FAN_JUNK_RE.search(t) or _NOVELTY_RE.search(t))
-    return has_foreign, has_junk
+    has_junk = has_stylized_spam or ((not user_wants_junk) and bool(_FAN_JUNK_RE.search(t) or _NOVELTY_RE.search(t)))
+
+    has_non_latin = bool(_NON_LATIN_RE.search(t) or _NON_LATIN_RE.search(a))
+    mainstream_legit = is_top_card or views >= 1_000_000 or is_official_song
+    has_foreign_rip = (not q_has_non_latin) and has_non_latin and (not mainstream_legit)
+    return has_foreign_rip, has_junk
 
 
 def rank_search_results(
@@ -554,7 +574,6 @@ def rank_search_results(
     user_wants_novelty = bool(_NOVELTY_RE.search(q_low))
     user_wants_promo = bool(_PROMO_RE.search(q_low))
     user_wants_junk = bool(_FAN_JUNK_RE.search(q_low))
-    q_has_non_latin = bool(_NON_LATIN_RE.search(str(query or "")))
 
     dedup: dict[str, dict[str, Any]] = {}
     for idx, raw in enumerate(candidates):
@@ -563,16 +582,20 @@ def rank_search_results(
             continue
         title = str(raw.get("title") or "").strip()
         artist = str(raw.get("artist") or "").strip()
+        album = str(raw.get("album") or "").strip()
         kind = str(raw.get("kind") or "Song").strip()
         raw_sub = str(raw.get("_rawSub") or "").lower()
         kl = kind.lower()
+        is_top = bool(raw.get("isTopCard"))
+        views = parse_view_count(str(raw.get("plays") or ""))
+        is_official_song = (kl == "song" and bool(album or raw.get("albumId")))
 
         if kl in ("episode", "podcast"):
             score = -40.0
         else:
             score = 0.0
 
-        if raw.get("isTopCard"):
+        if is_top:
             score += 14.0
 
         if prefer_video:
@@ -586,8 +609,8 @@ def rank_search_results(
             elif kl == "video":
                 score += 9.0 if want_mix else 2.0
 
-        hay = f"{title} {artist} {raw_sub}".lower()
-        title_artist_low = f"{title} {artist}".lower()
+        hay = f"{title} {artist} {album} {raw_sub}".lower()
+        title_artist_low = f"{title} {artist} {album}".lower()
         if q_tokens:
             hit_ta = sum(1 for t in q_tokens if t in title_artist_low)
             hit_any = sum(1 for t in q_tokens if t in hay)
@@ -595,7 +618,9 @@ def rank_search_results(
             if hit_ta == len(q_tokens):
                 score += 10.0
             elif hit_ta * 2 < len(q_tokens):
-                score -= 12.0
+                # Soundtrack/franchise queries (e.g. "KPop Demon Hunters" -> "Golden" 3.3B)
+                # return massive official YouTube Music hits whose title omits the movie name.
+                score -= 3.0 if (views >= 50_000_000 and idx < 10) else 12.0
 
         if not user_wants_novelty and _NOVELTY_RE.search(title):
             score -= 22.0
@@ -603,7 +628,17 @@ def rank_search_results(
             score -= 14.0
         if not user_wants_junk and _FAN_JUNK_RE.search(title):
             score -= 24.0
-        if not q_has_non_latin and (_NON_LATIN_RE.search(title) or _NON_LATIN_RE.search(artist)):
+        if _STYLIZED_SPAM_RE.search(title) or _STYLIZED_SPAM_RE.search(artist):
+            score -= 24.0
+        has_foreign_rip, _ = is_foreign_or_fan_junk(
+            title,
+            artist,
+            query=query,
+            views=views,
+            is_top_card=is_top,
+            is_official_song=is_official_song,
+        )
+        if has_foreign_rip:
             score -= 32.0
         if title.count("#") >= 2:
             score -= 10.0
@@ -614,7 +649,6 @@ def rank_search_results(
             score -= 8.0
 
         # Strong logarithmic view-count ranking among matching results (official 50M-1B tracks rise cleanly)
-        views = parse_view_count(str(raw.get("plays") or ""))
         if views >= 1_000:
             score += min(14.0, 2.2 * max(0.0, math.log10(float(views)) - 3.0))
         elif 0 < views < 5_000:
@@ -2123,8 +2157,15 @@ class YtMusicManager:
             }
             if self._is_track_banned(cand):
                 continue
-            has_foreign, has_junk = is_foreign_or_fan_junk(title, art_name)
-            if has_foreign or has_junk:
+            r_views = parse_view_count(cand["plays"])
+            vtype = str(r.get("videoType") or "").upper()
+            has_foreign_rip, has_junk = is_foreign_or_fan_junk(
+                title,
+                art_name,
+                views=r_views,
+                is_official_song=(vtype == "MUSIC_VIDEO_TYPE_ATV"),
+            )
+            if has_foreign_rip or has_junk:
                 continue
             seen.add(vid)
             out.append(cand)
@@ -2228,17 +2269,14 @@ class YtMusicManager:
         if self.get_target() == "cube" and self._cube is not None:
             if m == "now" and self._can_radio_autofill():
                 try:
-                    cur_st = self._cube.get_state()
-                    q_list = cur_st.get("queue") if isinstance(cur_st, dict) else []
-                    sel_i = next((i for i, it in enumerate(q_list or []) if isinstance(it, dict) and it.get("selected")), 0)
-                    rem = max(0, len(q_list or []) - sel_i)
-                    if rem < 12:
-                        radio = self._fetch_radio_tracks(vid, limit=48, exclude={vid})
-                        if radio:
-                            vids = [vid] + [t["videoId"] for t in radio[:49]]
-                            res = self._cube.play_playlist(vids)
-                            if res.get("ok"):
-                                return {**res, "videoId": vid, "mode": m, "radioPadded": len(vids) - 1}
+                    # Playing a new song always generates a fresh Watch Radio auto-playlist
+                    # matching THAT song (replacing any previous unrelated playlist/genre).
+                    radio = self._fetch_radio_tracks(vid, limit=49, exclude={vid})
+                    if radio:
+                        vids = [vid] + [t["videoId"] for t in radio[:49]]
+                        res = self._cube.play_playlist(vids)
+                        if res.get("ok"):
+                            return {**res, "videoId": vid, "mode": m, "radioPadded": len(vids) - 1}
                 except Exception:
                     pass
             return self._cube.play_video(vid, mode=m)

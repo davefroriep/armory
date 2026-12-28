@@ -1148,21 +1148,7 @@ class CubeYouTubeClient:
                     ok = bool(self._run_coro(self._send_cmd_async("setPlaylist", {"videoId": vid, "videoIds": vid, "currentIndex": "0"}), timeout=6.0))
                 return {"ok": ok, "videoId": vid, "mode": m, "target": "cube"}
 
-            # mode == "now": keep existing queue intact if multi-track, inserting right after current
-            if len(q_ids) > 1 and cur_vid in q_ids:
-                cur_idx = q_ids.index(cur_vid)
-                new_q = [x for x in q_ids if x != vid]
-                ins_idx = min(len(new_q), cur_idx + (0 if cur_vid == vid else 1))
-                new_q.insert(ins_idx, vid)
-                ok = bool(self._run_coro(
-                    self._send_cmd_async(
-                        "setPlaylist",
-                        {"videoId": vid, "videoIds": ",".join(new_q[:MAX_PLAYLIST_SEND]), "currentIndex": str(ins_idx)},
-                    ),
-                    timeout=6.0,
-                ))
-                return {"ok": ok, "videoId": vid, "mode": m, "index": ins_idx, "target": "cube"}
-
+            # mode == "now": start fresh on the requested track (replacing any prior unrelated queue)
             ok = bool(self._run_coro(
                 self._send_cmd_async("setPlaylist", {"videoId": vid, "videoIds": vid, "currentIndex": "0"}),
                 timeout=6.0,
