@@ -571,7 +571,7 @@ export function computeTreadHudModel(args: {
   } else if (nextStage === 'prep') {
     nextKicker = `UP IN ${secLeft}s · ${fmtDur(next.seconds)}`;
   } else {
-    nextKicker = `${ready ? 'THEN' : 'UP NEXT'} · ${fmtDur(next.seconds)}`;
+    nextKicker = `NEXT · ${fmtDur(next.seconds)}`;
   }
 
   const nextMphText = next.mph != null ? next.mph.toFixed(1) : '';

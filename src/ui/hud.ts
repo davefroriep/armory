@@ -485,10 +485,10 @@ class Hud {
       : isTreadFree
         ? `<div class="tl" id="tl">${initFreeSegs.map((g, i) => this.profileSeg(g, i)).join('')}<span class="tl-head" id="tlHead"></span></div>`
         : `<div class="tl plain" id="tl"><span class="tl-fill" id="tlFill"></span></div>`;
-    const overview = segs.length
-      ? formatProgramOverview(p)
-      : isTreadFree
-        ? 'FREESTYLE · OPEN'
+    const overview = isTread
+      ? 'avg --:-- /mi'
+      : segs.length
+        ? formatProgramOverview(p)
         : p.goal ? '' : 'No program';
     const goalCtl = p.goal
       ? `<div class="goal" id="goalCtl"><button data-goal="-1" aria-label="Less">−</button><div><b id="goalVal">${this.goal}</b> <small>${p.goal.unit}</small></div><button data-goal="1" aria-label="More">+</button></div>`
@@ -544,7 +544,11 @@ class Hud {
       : isTreadFree && this.freestyle.mode === 'rest' && this.freestyle.restCountdownSec != null
         ? mmss(this.freestyle.restCountdownSec)
         : '0:00';
-    const initCdLbl = segs.length ? 'FIRST BLOCK' : isTreadFree && this.freestyle.mode === 'rest' ? 'REST TIMER' : 'OPEN RUN';
+    const initCdLbl = segs.length
+      ? `/ ${mmss(segs[0].seconds)}`
+      : isTreadFree && this.freestyle.mode === 'rest' && this.freestyle.restCountdownSec != null
+        ? `/ ${mmss(this.freestyle.restCountdownSec)}`
+        : '';
 
     const treadCockpitHtml = isTreadCockpit
       ? `<div class="tread-now" id="banner">
@@ -576,7 +580,7 @@ class Hud {
             <button type="button" class="tn-tbtn" id="tnTimeDec" data-ttime="-${TREAD_TIME_STEP}" aria-label="Subtract 15 seconds">−15s</button>
             <div class="tn-clock">
               <b class="cd" id="cd">${initCd}</b>
-              <small id="cdLabel">${initCdLbl}</small>
+              <small id="cdLabel"${initCdLbl.startsWith('/') ? ' class="cd-tot"' : ''}>${initCdLbl}</small>
               ${isTreadFree ? '<button type="button" class="tn-inf" id="tnInf" aria-label="Toggle open-ended rest">∞</button>' : ''}
             </div>
             <button type="button" class="tn-tbtn" id="tnTimeInc" data-ttime="${TREAD_TIME_STEP}" aria-label="Add 15 seconds">+15s</button>
@@ -626,18 +630,18 @@ class Hud {
     const stripHtml = isTread
       ? `<div class="strip-2col">
           <div class="st2-card">
-            <small>TIME</small>
             <div class="st2-pair">
               <span class="st2-up" id="sEl">0:00</span>
-              ${segs.length ? `<span class="st2-sep">·</span><span class="st2-down" id="sLeft">−${hms(total)}</span>` : ''}
+              ${segs.length ? `<span class="st2-sep">/</span><span class="st2-down" id="sTot">${hms(total)}</span>` : ''}
             </div>
+            ${segs.length ? `<span class="st2-sub"><b id="sLeft">−${hms(total)}</b> left</span>` : ''}
           </div>
           <div class="st2-card">
-            <small>DISTANCE</small>
             <div class="st2-pair">
-              <span class="st2-up"><span id="sCal">0.00</span><span class="st2-unit">mi</span></span>
-              ${segs.length ? `<span class="st2-sep">·</span><span class="st2-down"><span id="sDistLeft">−${initPlanMi.toFixed(2)}</span><span class="st2-unit">mi</span></span>` : ''}
+              <span class="st2-up"><span id="sCal">0.00</span>${segs.length ? '' : '<span class="st2-unit">mi</span>'}</span>
+              ${segs.length ? `<span class="st2-sep">/</span><span class="st2-down"><span id="sDistTot">${initPlanMi.toFixed(2)}</span><span class="st2-unit">mi</span></span>` : ''}
             </div>
+            ${segs.length ? `<span class="st2-sub"><b id="sDistLeft">−${initPlanMi.toFixed(2)} mi</b> left</span>` : ''}
           </div>
         </div>`
       : `<div class="strip">
@@ -705,7 +709,9 @@ class Hud {
     for (const id of baseIds) this.el[id] = q(id);
     if (isTread) {
       if (segs.length) {
+        this.el.sTot = q('sTot');
         this.el.sLeft = q('sLeft');
+        this.el.sDistTot = q('sDistTot');
         this.el.sDistLeft = q('sDistLeft');
       }
     } else {
@@ -829,7 +835,7 @@ class Hud {
       const b = profileBar(g, ftp);
       return { sec: g.seconds, h: Number(b.h.toFixed(3)), color: b.color };
     });
-    if (this.el.ovText) {
+    if (this.el.ovText && !this.isFreeTread) {
       const distMi = (this.rec?.lastDist ?? 0) / 1609.344;
       this.el.ovText.textContent = ready
         ? 'FREESTYLE · OPEN'
@@ -863,7 +869,7 @@ class Hud {
           ? `${g.label} · full rest`
           : `${g.label} · ${rpmTxt(g)} RPM${g.allOut ? ' · all out' : ` · ${segWatts(g)} · ${Math.round(b.pct)}% FTP`}`;
     });
-    if (this.el.ovText && this.p.segments.length) {
+    if (this.el.ovText && this.p.segments.length && this.eq !== 'treadmill') {
       this.el.ovText.textContent = formatProgramOverview(this.p);
     }
     this.rebuildWallboardProfileSegs();
@@ -2132,13 +2138,15 @@ class Hud {
         const isRestMode = this.freestyle.mode === 'rest';
         e.tnClockCtl.classList.toggle('open-clock', !isRestMode);
         if (!isRestMode) {
-          e.cdLabel.textContent = ready ? 'OPEN RUN' : 'IN RUN';
+          e.cdLabel.textContent = '';
+          e.cdLabel.classList.remove('cd-tot');
           e.cd.textContent = ready ? '0:00' : mmss(Math.floor(into));
           e.cd.classList.remove('hot');
           (e.tnTimeDec as HTMLButtonElement).disabled = true;
           (e.tnTimeInc as HTMLButtonElement).disabled = true;
         } else if (isFreeRestTimed) {
-          e.cdLabel.textContent = ready ? 'REST TIMER' : 'REST LEFT';
+          e.cdLabel.textContent = `/ ${mmss(this.freestyle.restCountdownSec!)}`;
+          e.cdLabel.classList.add('cd-tot');
           e.cd.textContent = mmss(Math.ceil(freeShownLeft));
           e.cd.classList.toggle('hot', !ready && running && freeShownLeft <= 5);
           const minRest = ready ? TREAD_REST_TIME_MIN : Math.max(TREAD_REST_TIME_MIN, Math.ceil(into) + 5);
@@ -2147,6 +2155,7 @@ class Hud {
           e.tnInf?.classList.remove('on');
         } else {
           e.cdLabel.textContent = 'OPEN REST';
+          e.cdLabel.classList.remove('cd-tot');
           e.cd.textContent = ready ? '0:00' : mmss(Math.floor(into));
           e.cd.classList.remove('hot');
           (e.tnTimeDec as HTMLButtonElement).disabled = false;
@@ -2154,7 +2163,9 @@ class Hud {
           e.tnInf?.classList.add('on');
         }
       } else {
-        e.cdLabel.textContent = hrWait ? `HR ≤ ${gs!.hrLimit}` : waitingOnHr ? 'MIN REST' : ready ? 'FIRST BLOCK' : 'LEFT IN BLOCK';
+        const showTot = !hrWait && !waitingOnHr;
+        e.cdLabel.textContent = hrWait ? `HR ≤ ${gs!.hrLimit}` : waitingOnHr ? 'MIN REST' : `/ ${mmss(segSeconds)}`;
+        e.cdLabel.classList.toggle('cd-tot', showTot);
         e.cd.textContent = ready ? mmss(p.segments[0].seconds) : hrWait ? `+${mmss(Math.floor(gs!.into - gs!.minSec))}` : mmss(Math.ceil(shownLeft));
         e.cd.classList.toggle('hot', !ready && shownLeft <= 5 && running && !hrWait && !waitingOnHr);
         const minDur = ready ? TREAD_PLANNED_TIME_MIN : Math.max(TREAD_PLANNED_TIME_MIN, Math.ceil(into) + 5);
@@ -2294,10 +2305,6 @@ class Hud {
     } else if (isTreadFree) {
       this.refreshFreestyleTimeline(false, elapsed);
       (e.tlHead as HTMLElement).style.left = `${this.freestyleHeadPct(elapsed, ready)}%`;
-      const freeDistMi = (this.rec?.lastDist ?? 0) / 1609.344;
-      if (!ready && e.ovText) {
-        e.ovText.textContent = `FREESTYLE · ${this.freestyle.runCount} ${this.freestyle.runCount === 1 ? 'RUN' : 'RUNS'}${freeDistMi >= 0.005 ? ` · ${fmtMiles(freeDistMi)}` : ''}`;
-      }
       e.ovRight.textContent = `${Math.round(this.rec?.lastKcal ?? 0)} kcal`;
     } else if (p.goal?.type === 'time') {
       (e.tlFill as HTMLElement).style.width = `${Math.min(100, (elapsed / (this.goal * 60)) * 100)}%`;
@@ -2384,7 +2391,7 @@ class Hud {
     if (e.repLbl) {
       const bounds = repBounds(p, this.defaultReps, ready ? -1 : index, ready);
       if (this.ratioBtns.length) {
-        e.repLbl.textContent = `${bounds.curReps}R`;
+        e.repLbl.innerHTML = `<b>${bounds.curReps}</b><small>${bounds.curReps === 1 ? 'REP' : 'REPS'}</small>`;
         const curRatio = detectGallowayRatio(p.segments, ready ? 0 : Math.max(0, index));
         const inCooldown = !ready && seg?.kind === 'cooldown';
         for (const btn of this.ratioBtns) {
@@ -2410,12 +2417,17 @@ class Hud {
     // strip
     e.sEl.textContent = hms(elapsed);
     if (isTread) {
+      if (e.ovText) e.ovText.textContent = distM >= 16 ? `avg ${paceStr} /mi` : 'avg --:-- /mi';
       e.sCal.textContent = (distM / 1609.344).toFixed(2);
       if (p.segments.length) {
-        const remSec = ready ? totalSeconds(p) : complete ? 0 : this.engine.remainingNominal(Date.now());
+        const totSec = totalSeconds(p);
+        const remSec = ready ? totSec : complete ? 0 : this.engine.remainingNominal(Date.now());
+        if (e.sTot) e.sTot.textContent = hms(totSec);
         if (e.sLeft) e.sLeft.textContent = `−${hms(remSec)}`;
-        const remMi = ready ? plannedDistanceMiles(p) : complete ? 0 : remainingDistanceMiles(p.segments, index, into);
-        if (e.sDistLeft) e.sDistLeft.textContent = `−${remMi.toFixed(2)}`;
+        const planMi = plannedDistanceMiles(p);
+        const remMi = ready ? planMi : complete ? 0 : remainingDistanceMiles(p.segments, index, into);
+        if (e.sDistTot) e.sDistTot.textContent = planMi.toFixed(2);
+        if (e.sDistLeft) e.sDistLeft.textContent = `−${remMi.toFixed(2)} mi`;
       }
     } else {
       e.sLeft.textContent = p.segments.length ? mmss(this.engine.remainingNominal(Date.now())) : String(Math.round(this.rec?.meta.maxW ?? 0));

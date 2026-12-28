@@ -500,7 +500,7 @@ describe('treadmill cockpit model', () => {
     expect(model.statusLevel).toBe('idle');
     expect(model.blockProgressPct).toBe(0);
     expect(model.nextStage).toBe('idle');
-    expect(model.nextKicker).toBe('THEN · 0:30');
+    expect(model.nextKicker).toBe('NEXT · 0:30');
     expect(model.nextLabel).toBe('JOG');
     expect(model.nextMphText).toBe('5.0');
     expect(model.nextDir).toBe('up');
@@ -567,7 +567,7 @@ describe('treadmill cockpit model', () => {
       bikeFresh: true,
     });
     expect(idle.nextStage).toBe('idle');
-    expect(idle.nextKicker).toBe('UP NEXT · 0:30');
+    expect(idle.nextKicker).toBe('NEXT · 0:30');
 
     const prep = computeTreadHudModel({
       shown: walkSeg,

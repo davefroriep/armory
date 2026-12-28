@@ -1,5 +1,14 @@
 [
   {
+    "tag": "v0.272",
+    "date": "2026-12-28",
+    "title": "Ultra-Clean Treadmill Run HUD (Pure-Number Tiles, Symmetrical Time/Distance & Live Avg Pace)",
+    "changes": [
+      "Decluttered the Treadmill workout HUD: stripped redundant tile and card headers so the 3 middle tiles show pure, symmetrical 1-line numbers (zone-colored HR, live speed, and grade/elevation) and the bottom 2 cards mirror each other cleanly (elapsed / total on top with negative remaining underneath for both Time and Distance).",
+      "Moved blended overall average pace (avg X:XX /mi) into the top-left overview bar alongside live kcal on the right, changed the cockpit block timer from REMAINING to remaining / block length (e.g. 1:30 / 3:00), updated the rep pill to stacked count over REPS, and simplified the upcoming block kicker to NEXT."
+    ]
+  },
+  {
     "tag": "v0.271",
     "date": "2026-12-28",
     "title": "Cleaner 2-Column Time & Distance Strip + Top-Right Kcal on Treadmill HUD",
