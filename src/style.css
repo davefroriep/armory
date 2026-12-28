@@ -335,6 +335,25 @@ a.cal-empty { color: var(--blue); }
 .strip small { display: block; color: var(--mut); font-size: .55rem; font-weight: 800; letter-spacing: .1em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .strip b { display: block; font-size: 1.05rem; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
+.strip-2col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding: 10px 16px 0; }
+.st2-card { min-width: 0; background: var(--card); border-radius: 14px; padding: 8px 10px 9px; text-align: center; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .06); }
+.st2-card small { display: block; color: var(--mut); font-size: .62rem; font-weight: 800; letter-spacing: .14em; margin-bottom: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.st2-pair { display: flex; align-items: baseline; justify-content: center; gap: 6px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; }
+.st2-up { font-size: 1.24rem; font-weight: 800; color: #fff; letter-spacing: -.02em; line-height: 1.1; }
+.st2-sep { color: #3b4656; font-size: .92rem; font-weight: 700; }
+.st2-down { font-size: 1.1rem; font-weight: 700; color: #94a3b8; letter-spacing: -.02em; line-height: 1.1; }
+.st2-unit { font-size: .7rem; font-weight: 700; color: var(--mut); margin-left: 1px; }
+@media (max-width: 375px) {
+  .st2-card { padding: 7px 6px 8px; }
+  .st2-pair { gap: 4px; }
+  .st2-up { font-size: 1.1rem; }
+  .st2-down { font-size: .98rem; }
+}
+@media (max-height: 780px) {
+  .strip-2col { padding-top: 6px; }
+  .st2-card { padding: 6px 8px 7px; }
+}
+
 .ctrl { display: flex; gap: 10px; padding: 14px 16px 0; margin-top: auto; }
 .metro { flex: 1; display: flex; align-items: center; justify-content: center; gap: 8px; border-radius: 18px; background: var(--card2); color: var(--mut); font-weight: 800; font-size: .7rem; letter-spacing: .06em; padding: 0 8px; height: 62px; min-height: 62px; max-height: 62px; line-height: 1.15; overflow: hidden; text-align: center; }
 .metro svg { width: 22px; height: 22px; flex: none; }

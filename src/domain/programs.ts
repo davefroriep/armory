@@ -979,6 +979,26 @@ export function plannedDistanceMiles(p: Pick<Program, 'segments'>): number {
   return mi;
 }
 
+/** Remaining planned distance in miles from the active segment index and elapsed seconds into that segment. */
+export function remainingDistanceMiles(segs: Segment[], activeIndex: number, intoSec: number): number {
+  if (!segs.length) return 0;
+  if (activeIndex < 0) return plannedDistanceMiles({ segments: segs });
+  if (activeIndex >= segs.length) return 0;
+  let mi = 0;
+  const cur = segs[activeIndex];
+  if (cur.mph != null && cur.mph > 0 && cur.seconds > 0) {
+    const remSec = Math.max(0, cur.seconds - Math.max(0, intoSec));
+    mi += (remSec * cur.mph) / 3600;
+  }
+  for (let i = activeIndex + 1; i < segs.length; i++) {
+    const g = segs[i];
+    if (g.mph != null && g.mph > 0 && g.seconds > 0) {
+      mi += (g.seconds * g.mph) / 3600;
+    }
+  }
+  return mi;
+}
+
 export function fmtMiles(mi: number, approx = false): string {
   return `${approx ? '~' : ''}${mi.toFixed(2)} mi`;
 }

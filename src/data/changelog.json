@@ -1,5 +1,14 @@
 [
   {
+    "tag": "v0.271",
+    "date": "2026-12-28",
+    "title": "Cleaner 2-Column Time & Distance Strip + Top-Right Kcal on Treadmill HUD",
+    "changes": [
+      "Replaced the crowded 5-column bottom strip on Treadmill runs with 2 clean side-by-side cards — TIME (counting up · negative remaining) and DISTANCE (miles covered · negative miles remaining) — so elapsed and remaining stay easy to read at a glance while moving.",
+      "Replaced the redundant top-right elapsed/total timer on Treadmill runs with live kcal so calories stay visible without cluttering the bottom strip."
+    ]
+  },
+  {
     "tag": "v0.270",
     "date": "2026-12-28",
     "title": "Wallboard Finish Workout, RPE Questionnaire, Intervals.icu Upload & Close Gym",

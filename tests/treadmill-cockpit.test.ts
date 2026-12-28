@@ -4,7 +4,7 @@ import { TrackAccumulator } from '../src/domain/gps';
 import { PHASE1_DISNEY_10K_PLAN } from '../src/domain/plan';
 import {
   applyProgramTarget, effectivePlannedDistanceMiles, fmtMiles, formatProgramOverview,
-  plannedDistanceMiles, programById, totalSeconds,
+  plannedDistanceMiles, programById, remainingDistanceMiles, totalSeconds,
 } from '../src/domain/programs';
 import { renderCompletedCardioSlot, renderPlannedSlot, todayCompletedItems, type ZoomLookup } from '../src/ui/dayZoom';
 import {
@@ -400,10 +400,20 @@ describe('Hardened Pause environment & GPS re-anchor on resume', () => {
 
     // Freestyle treadmill and AirBike return 0 planned distance; AirBike overview stays duration-only
     expect(plannedDistanceMiles(programById('tread-free')!)).toBe(0);
+    expect(remainingDistanceMiles(programById('tread-free')!.segments, 0, 0)).toBe(0);
     const n4x4 = programById('n4x4')!;
     expect(plannedDistanceMiles(n4x4)).toBe(0);
     expect(formatProgramOverview(n4x4)).toContain('total');
     expect(formatProgramOverview(n4x4)).not.toContain(' mi');
+
+    // Remaining planned distance: full before start, decreases cleanly mid-block, 0 after end
+    expect(remainingDistanceMiles(g30.segments, -1, 0)).toBeCloseTo(mi, 4);
+    // 90s into warm-up (180s @ 3.0 mph): 0.075 mi elapsed -> 2.255 - 0.075 = 2.180 mi remaining
+    expect(remainingDistanceMiles(g30.segments, 0, 90)).toBeCloseTo(mi - 0.075, 4);
+    // Past end of schedule -> 0 (never negative)
+    expect(remainingDistanceMiles(g30.segments, g30.segments.length, 0)).toBe(0);
+    // Over-running active block seconds clamps active remaining to 0 (never negative)
+    expect(remainingDistanceMiles(g30.segments, g30.segments.length - 1, 999)).toBe(0);
   });
 
   it('renders total distance on Today/DayZoom planned and completed treadmill cards', () => {

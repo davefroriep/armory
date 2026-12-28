@@ -22,7 +22,7 @@ import {
   PHASE_COLOR, adjustProgramReps, applyProgramPhaseOverrides, applyProgramTarget, canAdjustProgramReps,
   clampProgramTarget, countWorkReps, effectiveProgramTarget, evaluateCardioProgression,
   extractProgramPhaseOverrides, fmtDur, fmtMiles, fmtRpm, formatHudRepLabel, formatHudTrimLabel,
-  formatProgramOverview, programById, repBounds, targetWatts, totalSeconds,
+  formatProgramOverview, plannedDistanceMiles, programById, remainingDistanceMiles, repBounds, targetWatts, totalSeconds,
   type Program, type ProgramPhaseOverrides, type Segment,
 } from '../domain/programs';
 import {
@@ -622,13 +622,23 @@ class Hud {
         <div class="cue" id="cue">&nbsp;</div>
         <div class="gauge" id="gauge"><span class="g-zone" id="gZone"></span><span class="g-hizone" id="gHiZone"></span><span class="g-mid"></span><span class="g-mark lo" id="gLo"><em id="gLoLbl"></em></span><span class="g-mark hi" id="gHi"><em id="gHiLbl"></em></span><span class="g-needle" id="gNeedle"></span></div>`;
 
+    const initPlanMi = isTread ? plannedDistanceMiles(p) : 0;
     const stripHtml = isTread
-      ? `<div class="strip">
-          <div><small>DIST MI</small><b id="sCal">0.00</b></div>
-          <div><small>ELAPSED</small><b id="sEl">0:00</b></div>
-          <div><small>${segs.length ? 'LEFT' : 'PACE /MI'}</small><b id="sLeft">${segs.length ? mmss(total) : '--:--'}</b></div>
-          <div><small>AVG MPH</small><b id="sAvg">0.0</b></div>
-          <div><small>${p.zone === 'Z5' ? 'Z5 BANK' : 'KCAL'}</small><b id="sX">${p.zone === 'Z5' ? '0:00' : '0'}</b></div>
+      ? `<div class="strip-2col">
+          <div class="st2-card">
+            <small>TIME</small>
+            <div class="st2-pair">
+              <span class="st2-up" id="sEl">0:00</span>
+              ${segs.length ? `<span class="st2-sep">·</span><span class="st2-down" id="sLeft">−${hms(total)}</span>` : ''}
+            </div>
+          </div>
+          <div class="st2-card">
+            <small>DISTANCE</small>
+            <div class="st2-pair">
+              <span class="st2-up"><span id="sCal">0.00</span><span class="st2-unit">mi</span></span>
+              ${segs.length ? `<span class="st2-sep">·</span><span class="st2-down"><span id="sDistLeft">−${initPlanMi.toFixed(2)}</span><span class="st2-unit">mi</span></span>` : ''}
+            </div>
+          </div>
         </div>`
       : `<div class="strip">
           <div><small>ELAPSED</small><b id="sEl">0:00</b></div>
@@ -690,9 +700,17 @@ class Hud {
     const q = (id: string) => this.root.querySelector<HTMLElement>('#' + id)!;
     this.el = {} as Record<string, HTMLElement>;
     const baseIds = ['banner', 'ph', 'tag', 'cdLabel', 'cd', 'mHr', 'mW', 'mCad',
-      'hr', 'hrSub', 'w', 'wSub', 'cad', 'cadSub', 'sEl', 'sLeft', 'sAvg', 'sCal', 'sX', 'metro', 'metroTxt', 'go', 'pauseModal',
+      'hr', 'hrSub', 'w', 'wSub', 'cad', 'cadSub', 'sEl', 'sCal', 'metro', 'metroTxt', 'go', 'pauseModal',
       'pauseTitle', 'pauseSub', 'resume', 'resumeAlt', 'doneModal', 'ovText', 'ovRight', 'tl', 'sigNote', 'skip', 'hudWash', 'hudBeacon'];
     for (const id of baseIds) this.el[id] = q(id);
+    if (isTread) {
+      if (segs.length) {
+        this.el.sLeft = q('sLeft');
+        this.el.sDistLeft = q('sDistLeft');
+      }
+    } else {
+      for (const id of ['sLeft', 'sAvg', 'sX']) this.el[id] = q(id);
+    }
     this.beaconCells = [...this.el.hudBeacon.querySelectorAll<HTMLElement>('i[data-idx]')];
     if (isTreadCockpit) {
       for (const id of ['tnStatus', 'tnMph', 'tnPace', 'tnGrade', 'tnGradeWrap', 'tnAuto', 'tnClockCtl', 'tnTimeDec', 'tnTimeInc', 'tnProgFill', 'treadNext', 'txKicker', 'txPhase', 'txMeta', 'txRight', 'txArrow', 'txMph']) {
@@ -2270,7 +2288,9 @@ class Hud {
           s.classList.toggle('cur', !ready && i === index);
         });
       }
-      e.ovRight.textContent = `${mmss(elapsed)} / ${mmss(total)}`;
+      e.ovRight.textContent = isTread
+        ? `${Math.round(this.rec?.lastKcal ?? 0)} kcal`
+        : `${mmss(elapsed)} / ${mmss(total)}`;
     } else if (isTreadFree) {
       this.refreshFreestyleTimeline(false, elapsed);
       (e.tlHead as HTMLElement).style.left = `${this.freestyleHeadPct(elapsed, ready)}%`;
@@ -2278,7 +2298,7 @@ class Hud {
       if (!ready && e.ovText) {
         e.ovText.textContent = `FREESTYLE · ${this.freestyle.runCount} ${this.freestyle.runCount === 1 ? 'RUN' : 'RUNS'}${freeDistMi >= 0.005 ? ` · ${fmtMiles(freeDistMi)}` : ''}`;
       }
-      e.ovRight.textContent = mmss(elapsed);
+      e.ovRight.textContent = `${Math.round(this.rec?.lastKcal ?? 0)} kcal`;
     } else if (p.goal?.type === 'time') {
       (e.tlFill as HTMLElement).style.width = `${Math.min(100, (elapsed / (this.goal * 60)) * 100)}%`;
       e.ovRight.textContent = `${mmss(elapsed)} / ${mmss(this.goal * 60)}`;
@@ -2390,10 +2410,13 @@ class Hud {
     // strip
     e.sEl.textContent = hms(elapsed);
     if (isTread) {
-      e.sLeft.textContent = p.segments.length ? mmss(this.engine.remainingNominal(Date.now())) : paceStr;
-      e.sAvg.textContent = avgMph > 0 ? avgMph.toFixed(1) : '0.0';
       e.sCal.textContent = (distM / 1609.344).toFixed(2);
-      e.sX.textContent = p.zone === 'Z5' ? mmss(this.rec?.z5Seconds ?? 0) : String(Math.round(this.rec?.lastKcal ?? 0));
+      if (p.segments.length) {
+        const remSec = ready ? totalSeconds(p) : complete ? 0 : this.engine.remainingNominal(Date.now());
+        if (e.sLeft) e.sLeft.textContent = `−${hms(remSec)}`;
+        const remMi = ready ? plannedDistanceMiles(p) : complete ? 0 : remainingDistanceMiles(p.segments, index, into);
+        if (e.sDistLeft) e.sDistLeft.textContent = `−${remMi.toFixed(2)}`;
+      }
     } else {
       e.sLeft.textContent = p.segments.length ? mmss(this.engine.remainingNominal(Date.now())) : String(Math.round(this.rec?.meta.maxW ?? 0));
       e.sAvg.textContent = String(Math.round(this.rec?.avgW ?? 0));
