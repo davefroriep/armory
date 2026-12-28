@@ -309,7 +309,11 @@ class TestYtMusicManager(unittest.TestCase):
     def test_wallboard_page_ts_extracts_music_ui_cleanly(self) -> None:
         html = ac.extract_wallboard_html_from_ts(Path("src/wallboard/page.ts"))
         self.assertIsNotNone(html)
-        for marker in ("muEdge", "muTab", "muPanel", "muTargetSeg", "muSkipAd", "muTimer", "muSearchIn", "muAiIn", "muPlList", "muQueueList"):
+        for marker in (
+            "muEdge", "muTab", "muPanel", "muTargetSeg", "muSkipAd", "muTimer",
+            "muSearchIn", "muAiIn", "muPlList", "muQueueList",
+            "muQuickGrid", "muRecentList", "muTabQueueBtn", "__armoryCloseOverlays",
+        ):
             self.assertIn(marker, html)
 
 
@@ -656,6 +660,140 @@ class TestCubeYouTubeIntegration(unittest.TestCase):
         self.assertIsNotNone(r_cold)
         self.assertEqual(r_cold["via"], "youtube_lounge")
         self.assertEqual(ctrl_calls[-1], ("next", None))
+
+    def test_quick_mix_smart_play_dedup_and_atomic_playlist(self) -> None:
+        # 1) Quick Mix presets: rock_metal triggers AI mix (atomic play_playlist, zero play_video(end) spam)
+        self.cube.calls.clear()
+        r_rock = self.mgr.play_quick_mix("rock_metal")
+        self.assertTrue(r_rock["ok"])
+        self.assertEqual(r_rock["mode"], "ai_mix")
+        pl_calls = [c for c in self.cube.calls if c[0] == "play_playlist"]
+        end_calls = [c for c in self.cube.calls if c[0] == "play_video" and c[1][1] == "end"]
+        self.assertEqual(len(pl_calls), 1)
+        self.assertEqual(end_calls, [])
+
+        # Unknown preset returns ok=False
+        self.assertFalse(self.mgr.play_quick_mix("does_not_exist")["ok"])
+
+        # 2) play_gym_mix 20s dedup on automatic empty triggers, bypassed by force=True
+        self.mgr._last_mix_ts = 0.0
+        self.mgr._last_mix_res = None
+        self.cube.calls.clear()
+        r1 = self.mgr.play_gym_mix("", count=4)
+        self.assertTrue(r1["ok"])
+        self.assertFalse(r1.get("deduped", False))
+        r2 = self.mgr.play_gym_mix("", count=4)
+        self.assertTrue(r2["ok"])
+        self.assertTrue(r2.get("deduped", False))
+        self.assertEqual(len([c for c in self.cube.calls if c[0] == "play_playlist"]), 1)
+        r3 = self.mgr.play_gym_mix("", count=4, force=True)
+        self.assertTrue(r3["ok"])
+        self.assertFalse(r3.get("deduped", False))
+        self.assertEqual(len([c for c in self.cube.calls if c[0] == "play_playlist"]), 2)
+
+        # 3) Smart Play/Toggle on idle Cube (song=None) auto-starts play_gym_mix
+        self.cube.cur_vid = ""
+        self.cube.calls.clear()
+        r_smart = self.mgr.control("toggle")
+        self.assertTrue(r_smart["ok"])
+        self.assertEqual(r_smart.get("provider"), "youtube_cube")
+        self.assertEqual(len([c for c in self.cube.calls if c[0] == "play_playlist"]), 1)
+
+        # 4) Flask /api/music/quick-mix + /api/music/state exposes quickMixes & recent
+        svc = ac.ArmoryCamService(root_dir=self.tmp, voice_autostart=False)
+        svc.yt_music = self.mgr
+        app = ac.create_app(svc)
+        client = app.test_client()
+
+        r_st = client.get("/api/music/state")
+        self.assertEqual(r_st.status_code, 200)
+        st_json = r_st.get_json()
+        self.assertEqual(len(st_json["quickMixes"]), 6)
+        self.assertIsInstance(st_json["recent"], list)
+
+        r_qm = client.post("/api/music/quick-mix", json={"id": "surprise"})
+        self.assertEqual(r_qm.status_code, 200)
+        self.assertTrue(r_qm.get_json()["ok"])
+
+        r_qm_bad = client.post("/api/music/quick-mix", json={"id": "bogus"})
+        self.assertEqual(r_qm_bad.status_code, 400)
+
+    def test_cube_close_never_sends_terminate_and_recent_history_persists(self) -> None:
+        import asyncio
+        from server.armory_cam import cube_youtube as cy
+
+        hist_file = self.tmp / "music_recent_history.json"
+        c = cy.CubeYouTubeClient(
+            host_fn=lambda: "192.168.1.151",
+            history_path=hist_file,
+            allow_network=False,
+        )
+        c.remember_tracks([
+            {"videoId": "_1oO4wzPCmE", "title": "Numb / Encore", "artist": "Linkin Park"},
+            {"videoId": "FkOpwodhROI", "title": "Lose Control", "artist": "Teddy Swims"},
+        ])
+        c._handle_lounge_event("nowPlaying", [{"videoId": "_1oO4wzPCmE", "state": "1"}])
+        c._handle_lounge_event("nowPlaying", [{"videoId": "FkOpwodhROI", "state": "1"}])
+        rec = c.get_recent_history()
+        self.assertEqual([r["videoId"] for r in rec], ["FkOpwodhROI", "_1oO4wzPCmE"])
+        self.assertTrue(hist_file.is_file())
+
+        # Reload from disk and verify persistence
+        c2 = cy.CubeYouTubeClient(
+            host_fn=lambda: "192.168.1.151",
+            history_path=hist_file,
+            allow_network=False,
+        )
+        self.assertEqual([r["videoId"] for r in c2.get_recent_history()], ["FkOpwodhROI", "_1oO4wzPCmE"])
+
+        # _close_api_async MUST call api.close() and NEVER api.disconnect() (TYPE=terminate)
+        events: list[str] = []
+
+        class _SpyApi:
+            def connected(self) -> bool:
+                return True
+
+            async def disconnect(self) -> None:
+                events.append("disconnect")
+
+            async def close(self) -> None:
+                events.append("close")
+
+        c._api = _SpyApi()
+        c._connected = True
+        asyncio.run(c._close_api_async())
+        self.assertEqual(events, ["close"])
+        self.assertNotIn("disconnect", events)
+        self.assertIsNone(c._api)
+
+    def test_ipc_mesh_post_does_not_retry_on_timeout_while_get_retries(self) -> None:
+        from unittest import mock
+        from server.armory_cam import ipc_mesh
+
+        mesh = ipc_mesh.LoopbackMeshClient()
+        post_attempts = 0
+        get_attempts = 0
+
+        class _FakeConn:
+            def __init__(self, _host: str, _port: int, timeout: float = 5.0) -> None:
+                self.timeout = timeout
+
+            def request(self, method: str, _path: str, body: bytes | None = None, headers: dict[str, str] | None = None) -> None:
+                nonlocal post_attempts, get_attempts
+                if method == "POST":
+                    post_attempts += 1
+                    raise TimeoutError("simulated slow open_gym")
+                get_attempts += 1
+                raise TimeoutError("simulated get timeout")
+
+            def close(self) -> None:
+                pass
+
+        with mock.patch("http.client.HTTPConnection", _FakeConn):
+            self.assertIsNone(mesh.post_json("hub", "/internal/hub/voice-local-cmd", {"text": "open gym"}, timeout=1.0))
+            self.assertIsNone(mesh.get_json("hub", "/internal/hub/health", timeout=1.0))
+        self.assertEqual(post_attempts, 1)
+        self.assertEqual(get_attempts, 2)
 
 
 if __name__ == "__main__":

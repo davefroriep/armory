@@ -249,6 +249,7 @@ class CubeYouTubeClient:
         *,
         host_fn: Callable[[], str],
         cache_path: Path | None = None,
+        history_path: Path | None = None,
         device_name: str = DEFAULT_DEVICE_NAME,
         idle_disconnect_sec: float = DEFAULT_IDLE_DISCONNECT_SEC,
         keep_alive_fn: Callable[[], bool] | None = None,
@@ -259,6 +260,7 @@ class CubeYouTubeClient:
     ) -> None:
         self._host_fn = host_fn
         self._cache_path = cache_path
+        self._history_path = history_path
         self._device_name = str(device_name or DEFAULT_DEVICE_NAME)
         self._idle_disconnect_sec = max(30.0, float(idle_disconnect_sec))
         self._keep_alive_fn = keep_alive_fn
@@ -269,8 +271,10 @@ class CubeYouTubeClient:
 
         self._lock = threading.RLock()
         self._meta_cache: dict[str, dict[str, Any]] = {}
+        self._recent_history: list[dict[str, Any]] = []
         self._oembed_inflight: set[str] = set()
         self._load_meta_cache()
+        self._load_recent_history()
 
         # Live DIAL & Lounge snapshot
         self._dial_cache: tuple[float, dict[str, Any]] = (0.0, {})
@@ -322,6 +326,64 @@ class CubeYouTubeClient:
                             self._meta_cache[k] = dict(v)
         except Exception:
             pass
+
+    def _load_recent_history(self) -> None:
+        if self._history_path is None or not self._history_path.is_file():
+            return
+        try:
+            raw = json.loads(self._history_path.read_text(encoding="utf-8"))
+            items = raw.get("items") if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
+            if isinstance(items, list):
+                clean: list[dict[str, Any]] = []
+                seen: set[str] = set()
+                for it in items:
+                    if not isinstance(it, dict):
+                        continue
+                    vid = str(it.get("videoId") or "").strip()
+                    if not vid or not _VIDEO_ID_RE.match(vid) or vid in seen:
+                        continue
+                    seen.add(vid)
+                    clean.append({"videoId": vid, "playedAtMs": int(it.get("playedAtMs") or 0)})
+                with self._lock:
+                    self._recent_history = clean[:25]
+        except Exception:
+            pass
+
+    def _record_played_locked(self, video_id: str) -> None:
+        vid = str(video_id or "").strip()
+        if not vid or not _VIDEO_ID_RE.match(vid):
+            return
+        if self._recent_history and self._recent_history[0].get("videoId") == vid:
+            return
+        now_ms = int(time.time() * 1000)
+        self._recent_history = [x for x in self._recent_history if x.get("videoId") != vid]
+        self._recent_history.insert(0, {"videoId": vid, "playedAtMs": now_ms})
+        self._recent_history = self._recent_history[:25]
+        if self._history_path is not None:
+            try:
+                self._history_path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = self._history_path.with_suffix(".json.tmp")
+                tmp.write_text(json.dumps({"items": self._recent_history}, indent=2), encoding="utf-8")
+                tmp.replace(self._history_path)
+            except Exception:
+                pass
+
+    def get_recent_history(self, limit: int = 15) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = list(self._recent_history[: max(1, int(limit or 15))])
+        out: list[dict[str, Any]] = []
+        missing: list[str] = []
+        for r in rows:
+            vid = str(r.get("videoId") or "")
+            if not vid:
+                continue
+            m = self._meta_for(vid)
+            if m["title"] == vid:
+                missing.append(vid)
+            out.append({**m, "playedAtMs": int(r.get("playedAtMs") or 0)})
+        if missing:
+            self._ensure_meta_bg(missing)
+        return out
 
     def _save_meta_cache_locked(self) -> None:
         if self._cache_path is None:
@@ -468,6 +530,7 @@ class CubeYouTubeClient:
                 vid = str(payload.get("videoId") or "").strip()
                 if vid:
                     self._video_id = vid
+                    self._record_played_locked(vid)
                 elif "videoId" in payload:
                     self._video_id = ""
                 lid = str(payload.get("listId") or "").strip()
@@ -546,6 +609,13 @@ class CubeYouTubeClient:
                 self._ad_playing = False
 
     async def _close_api_async(self) -> None:
+        """Close our local Lounge HTTP client WITHOUT sending TYPE=terminate to the Cube.
+
+        Sending `api.disconnect()` (`MDX_SESSION_DISCONNECT_REASON_DISCONNECTED_BY_USER`)
+        causes Fire TV YouTube launched via DIAL to abort playback and jump back to the
+        'Who's watching?' profile picker. Dropping only the local HTTP session keeps
+        Cube playback uninterrupted.
+        """
         if self._sub_task is not None:
             self._sub_task.cancel()
             try:
@@ -554,11 +624,6 @@ class CubeYouTubeClient:
                 pass
             self._sub_task = None
         if self._api is not None:
-            try:
-                if self._api.connected():
-                    await self._api.disconnect()
-            except Exception:
-                pass
             try:
                 await self._api.close()
             except Exception:
@@ -674,7 +739,13 @@ class CubeYouTubeClient:
 
                 async def _sub_runner() -> None:
                     try:
-                        await api.subscribe()
+                        # YouTube's bc/bind long-poll closes cleanly every ~5 min while SID stays valid;
+                        # keep re-subscribing seamlessly as long as api.connected() remains True.
+                        while self._api is api and api.connected():
+                            await api.subscribe()
+                            if self._api is not api or not api.connected():
+                                break
+                            await asyncio.sleep(0.25)
                     except asyncio.CancelledError:
                         return
                     except Exception as exc:

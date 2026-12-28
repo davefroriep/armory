@@ -52,8 +52,10 @@ class LoopbackMeshClient:
             headers["Content-Type"] = content_type
             headers["Content-Length"] = str(len(body_bytes))
 
+        idempotent = method.upper() in ("GET", "HEAD", "OPTIONS")
         for attempt in range(2):
             conn = conns.get(key)
+            reused = conn is not None
             try:
                 if conn is None:
                     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
@@ -67,10 +69,19 @@ class LoopbackMeshClient:
                 resp_hdrs = {str(k).lower(): str(v) for k, v in resp.getheaders()}
                 raw = resp.read()
                 return (int(resp.status), resp_hdrs, raw)
+            except TimeoutError:
+                stale = conns.pop(key, None)
+                if stale is not None:
+                    try:
+                        stale.close()
+                    except Exception:
+                        pass
+                # Never blindly retry non-idempotent POST/DELETE commands after a read timeout
+                if not idempotent or attempt == 1:
+                    return None
             except (
                 http.client.HTTPException,
                 ConnectionError,
-                TimeoutError,
                 OSError,
             ):
                 stale = conns.pop(key, None)
@@ -79,7 +90,8 @@ class LoopbackMeshClient:
                         stale.close()
                     except Exception:
                         pass
-                if attempt == 1:
+                # For non-idempotent requests, only retry if a reused keep-alive socket was stale
+                if (not idempotent and not reused) or attempt == 1:
                     return None
         return None
 

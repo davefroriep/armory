@@ -5381,7 +5381,7 @@ class ArmoryCamService:
                 "wallboardActive": bool(self.voice.wallboard_active),
                 "lastMeta": self.voice.last_local_meta() if hasattr(self.voice, "last_local_meta") else {},
             },
-            timeout=10.0,
+            timeout=25.0,
             default=None,
         )
         if isinstance(res_hub, dict) and res_hub.get("handled"):
@@ -21134,6 +21134,13 @@ def create_app(service: ArmoryCamService) -> Flask:
         if not isinstance(body, dict):
             return _music_json({"ok": False, "error": "Invalid payload"}, 400)
         return _music_json(service.yt_music.set_target(str(body.get("target") or "")))
+
+    @app.post("/api/music/quick-mix")
+    def api_music_quick_mix() -> tuple[Response, int]:
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return _music_json({"ok": False, "error": "Invalid payload"}, 400)
+        return _music_json(service.yt_music.play_quick_mix(str(body.get("id") or "")))
 
     @app.get("/api/audio/vol")
     def api_audio_vol_get() -> tuple[Response, int]:

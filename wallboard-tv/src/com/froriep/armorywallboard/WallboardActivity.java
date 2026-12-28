@@ -54,6 +54,7 @@ public class WallboardActivity extends Activity {
                         | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
                         | WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
                         | WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD);
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
 
         applyImmersiveMode();
 
@@ -66,6 +67,7 @@ public class WallboardActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(root);
+        webView.requestFocus();
 
         currentUrl = extractUrlFromIntent(getIntent(), DEFAULT_URL);
         webView.loadUrl(currentUrl);
@@ -75,7 +77,14 @@ public class WallboardActivity extends Activity {
         wv.setBackgroundColor(Color.parseColor("#070b12"));
         wv.setVerticalScrollBarEnabled(false);
         wv.setHorizontalScrollBarEnabled(false);
-        wv.setFocusable(false);
+        wv.setFocusable(true);
+        wv.setFocusableInTouchMode(true);
+        wv.setOnTouchListener((v, ev) -> {
+            if (!v.hasFocus()) {
+                v.requestFocus();
+            }
+            return false;
+        });
 
         WebSettings s = wv.getSettings();
         s.setJavaScriptEnabled(true);
@@ -190,6 +199,7 @@ public class WallboardActivity extends Activity {
         applyImmersiveMode();
         if (webView != null) {
             webView.onResume();
+            webView.requestFocus();
         }
     }
 
@@ -206,18 +216,39 @@ public class WallboardActivity extends Activity {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) {
             applyImmersiveMode();
+            if (webView != null && !webView.hasFocus()) {
+                webView.requestFocus();
+            }
+        }
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (webView != null) {
+            webView.evaluateJavascript("window.__armoryCloseOverlays && window.__armoryCloseOverlays();", null);
         }
     }
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
-        if ((keyCode == KeyEvent.KEYCODE_MENU || keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
-                && webView != null) {
+        if (keyCode == KeyEvent.KEYCODE_MENU && webView != null) {
             cancelRetry();
             webView.loadUrl(currentUrl);
             return true;
         }
+        if ((keyCode == KeyEvent.KEYCODE_ESCAPE || keyCode == KeyEvent.KEYCODE_BACK) && webView != null) {
+            webView.evaluateJavascript("window.__armoryCloseOverlays && window.__armoryCloseOverlays();", null);
+            return true;
+        }
         return super.onKeyDown(keyCode, event);
+    }
+
+    @Override
+    public boolean onKeyUp(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_ESCAPE || keyCode == KeyEvent.KEYCODE_BACK) {
+            return true;
+        }
+        return super.onKeyUp(keyCode, event);
     }
 
     @Override

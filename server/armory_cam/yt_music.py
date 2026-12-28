@@ -6,6 +6,7 @@ local Armory playlists (`music_playlists.json`), and Gemini-curated instant AI p
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import math
 import os
@@ -54,6 +55,15 @@ FALLBACK_GYM_SEARCHES: tuple[str, ...] = (
     "Eminem Till I Collapse",
     "Mumford and Sons I Will Wait live",
     "Phil Collins In The Air Tonight live",
+)
+
+QUICK_MIX_PRESETS: tuple[dict[str, str], ...] = (
+    {"id": "surprise", "label": "Surprise Gym Mix", "icon": "🔥", "query": "", "kind": "ai_mix", "desc": "Fresh 12-video AI mix"},
+    {"id": "big_bootie", "label": "Big Bootie Mix", "icon": "🎉", "query": "Big Bootie Mix", "kind": "search", "desc": "Official Two Friends drop"},
+    {"id": "rock_metal", "label": "Rock & Metal", "icon": "🎸", "query": "high energy gym rock alternative and metal lifting anthems", "kind": "ai_mix", "desc": "12 lifting rock videos"},
+    {"id": "hiphop_90s", "label": "90s / 00s Hip-Hop", "icon": "🎤", "query": "90s and 2000s hip hop rap gym workout bangers", "kind": "ai_mix", "desc": "12 classic rap videos"},
+    {"id": "edm_mashups", "label": "EDM & Mashups", "icon": "⚡", "query": "high tempo EDM festival dance workout mashups", "kind": "ai_mix", "desc": "12 high-tempo videos"},
+    {"id": "classic_rock", "label": "Stadium Rock", "icon": "🏟️", "query": "classic stadium rock and iconic live concert anthems", "kind": "ai_mix", "desc": "12 classic & live cuts"},
 )
 
 
@@ -469,14 +479,19 @@ class YtMusicManager:
         self._building: dict[str, dict[str, Any]] = {}
         self._recent_openers: list[str] = []
         self._vibe_idx: int = 0
+        self._mix_inflight: bool = False
+        self._last_mix_ts: float = 0.0
+        self._last_mix_res: dict[str, Any] | None = None
 
         if cube_client is not None:
             self._cube: Any | None = cube_client
         elif cube_host_fn is not None:
             cache_p = (self.root_dir / "music_video_meta_cache.json") if self.root_dir is not None else None
+            hist_p = (self.root_dir / "music_recent_history.json") if self.root_dir is not None else None
             self._cube = CubeYouTubeClient(
                 host_fn=cube_host_fn,
                 cache_path=cache_p,
+                history_path=hist_p,
                 keep_alive_fn=keep_alive_fn,
                 allow_network=allow_network,
             )
@@ -655,6 +670,14 @@ class YtMusicManager:
             "thumb": str(raw.get("thumb") or raw.get("imageSrc") or "").strip(),
         }
 
+    def _recent_snapshot(self) -> list[dict[str, Any]]:
+        if self._cube is not None and hasattr(self._cube, "get_recent_history"):
+            try:
+                return list(self._cube.get_recent_history(limit=15))
+            except Exception:
+                return []
+        return []
+
     def get_state(self) -> dict[str, Any]:
         """Fetch live playback + queue state for active target (`cube` or `pc`)."""
         if self.get_target() == "cube" and self._cube is not None:
@@ -663,6 +686,8 @@ class YtMusicManager:
             st["availableTargets"] = self.available_targets()
             st["playlists"] = self.list_playlists()
             st["building"] = self._building_snapshot()
+            st["quickMixes"] = [dict(m) for m in QUICK_MIX_PRESETS]
+            st["recent"] = self._recent_snapshot()
             return st
 
         try:
@@ -681,6 +706,8 @@ class YtMusicManager:
                 "queue": [],
                 "playlists": self.list_playlists(),
                 "building": self._building_snapshot(),
+                "quickMixes": [dict(m) for m in QUICK_MIX_PRESETS],
+                "recent": self._recent_snapshot(),
             }
 
         song: dict[str, Any] | None = None
@@ -752,6 +779,8 @@ class YtMusicManager:
             "queue": queue,
             "playlists": self.list_playlists(),
             "building": self._building_snapshot(),
+            "quickMixes": [dict(m) for m in QUICK_MIX_PRESETS],
+            "recent": self._recent_snapshot(),
         }
 
     def _building_snapshot(self) -> list[dict[str, Any]]:
@@ -761,6 +790,11 @@ class YtMusicManager:
     def control(self, action: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         """Dispatch a playback or queue control command to active target."""
         if self.get_target() == "cube" and self._cube is not None:
+            act_low = str(action or "").strip().lower()
+            if act_low in ("toggle", "play"):
+                cur_st = self._cube.get_state()
+                if not cur_st.get("online") or not cur_st.get("song"):
+                    return self.play_gym_mix(force=True)
             return self._cube.control(action, payload)
         act = str(action or "").strip().lower()
         body = payload if isinstance(payload, dict) else {}
@@ -1067,7 +1101,25 @@ class YtMusicManager:
         if not specs:
             return {"ok": False, "error": "AI returned no usable track titles"}
 
-        # Resolve first 2 tracks immediately so playback starts fast
+        start_target = self.get_target()
+        if start_target == "cube" and self._cube is not None:
+            # Resolve all specs in parallel (~1s) so Cube receives ONE atomic setPlaylist (zero 'Video added' toast spam)
+            vids, _first_title, resolved_tracks = self._resolve_specs_parallel(specs, recent=set(), max_tracks=eff_count)
+            created = self.create_playlist(pl_name, prompt=clean_prompt, tracks=resolved_tracks)
+            if not created.get("ok"):
+                return created
+            pl = created["playlist"]
+            if auto_play and vids:
+                self._cube.play_playlist(vids)
+            return {
+                "ok": True,
+                "playlist": pl,
+                "started": vids[0] if (auto_play and vids) else None,
+                "filling": False,
+                "totalRequested": len(specs),
+            }
+
+        # Resolve first 2 tracks immediately so playback starts fast (PC YTM mode)
         initial_tracks: list[dict[str, Any]] = []
         seen_vids: set[str] = set()
         for t, a in specs[:2]:
@@ -1087,15 +1139,11 @@ class YtMusicManager:
         pid = pl["id"]
 
         if auto_play and initial_tracks:
-            if self.get_target() == "cube" and self._cube is not None:
-                self._cube.play_playlist([t["videoId"] for t in initial_tracks])
-            else:
-                self.play_video(initial_tracks[0]["videoId"], mode="now")
-                if len(initial_tracks) > 1:
-                    self._queue_remaining_ordered([initial_tracks[1]["videoId"]])
+            self.play_video(initial_tracks[0]["videoId"], mode="now")
+            if len(initial_tracks) > 1:
+                self._queue_remaining_ordered([initial_tracks[1]["videoId"]])
 
         remaining_specs = specs[2:]
-        start_target = self.get_target()
 
         def _fill_remaining() -> None:
             with self._lock:
@@ -1186,196 +1234,240 @@ class YtMusicManager:
             return True
         return False
 
+    def play_quick_mix(self, mix_id: str) -> dict[str, Any]:
+        key = str(mix_id or "").strip().lower()
+        preset = next((m for m in QUICK_MIX_PRESETS if m["id"] == key), None)
+        if preset is None:
+            return {"ok": False, "error": f"Unknown quick mix: {mix_id}"}
+        if self.get_target() == "pc":
+            if preset.get("kind") == "search" and preset.get("query"):
+                sr = self.search(preset["query"], limit=6)
+                res_list = sr.get("results") or []
+                if not res_list:
+                    return {"ok": False, "error": f"No results for {preset['label']}"}
+                return self.play_video(res_list[0]["videoId"], mode="now")
+            return self.generate_ai_playlist(preset["query"] or DEFAULT_GYM_MIX_VIBES[0], count=12, auto_play=True)
+        return self.play_gym_mix(
+            preset["query"] or None,
+            count=12,
+            force=True,
+            force_ai_mix=(preset.get("kind") == "ai_mix"),
+        )
+
+    def _resolve_specs_parallel(
+        self,
+        specs: list[tuple[str, str]],
+        *,
+        recent: set[str],
+        max_tracks: int = 12,
+    ) -> tuple[list[str], str, list[dict[str, Any]]]:
+        """Resolve Gemini track specs into YouTube video IDs in parallel (~0.8s total) for a single setPlaylist."""
+        if not specs or self._cube is None:
+            return [], "", []
+
+        def _lookup(pair: tuple[str, str]) -> list[dict[str, Any]]:
+            t_s, a_s = pair
+            q_trk = f"{t_s} {a_s}".strip()
+            try:
+                cands = self._cube.search(q_trk, limit=4)
+                return rank_search_results(q_trk, cands, limit=4, prefer_video=True)
+            except Exception:
+                return []
+
+        pool_sz = max(1, min(6, len(specs)))
+        with ThreadPoolExecutor(max_workers=pool_sz, thread_name_prefix="cube-mix-res") as pool:
+            results = list(pool.map(_lookup, specs))
+
+        vids: list[str] = []
+        picked_tracks: list[dict[str, Any]] = []
+        first_title = ""
+        seen: set[str] = set()
+        for (t_s, _a_s), ranked in zip(specs, results):
+            for cand in ranked:
+                vid = cand["videoId"]
+                if vid in seen:
+                    continue
+                seen.add(vid)
+                vids.append(vid)
+                nt = self._norm_track(cand)
+                if nt is not None:
+                    picked_tracks.append(nt)
+                if not first_title:
+                    first_title = str(cand.get("title") or t_s)
+                break
+            if len(vids) >= max_tracks:
+                break
+        if vids and vids[0] in recent:
+            fresh_idx = next((i for i, v in enumerate(vids) if v not in recent), None)
+            if fresh_idx is not None and fresh_idx > 0:
+                vids.insert(0, vids.pop(fresh_idx))
+                if fresh_idx < len(picked_tracks):
+                    picked_tracks.insert(0, picked_tracks.pop(fresh_idx))
+                    first_title = str(picked_tracks[0].get("title") or first_title)
+        if picked_tracks and hasattr(self._cube, "remember_tracks"):
+            try:
+                self._cube.remember_tracks(picked_tracks)
+            except Exception:
+                pass
+        return vids, first_title, picked_tracks
+
     def play_gym_mix(
         self,
         query: str | None = None,
         *,
         count: int = 12,
         async_fill: bool = True,
+        force: bool = False,
+        force_ai_mix: bool = False,
     ) -> dict[str, Any]:
         """Start varied, zero-repeat YouTube Premium music videos directly on Fire TV Cube via DIAL + Lounge.
 
-        - Matches saved Armory playlists by name first (shuffled, rotating opener).
-        - Specific song/artist/mix queries play the top video-ranked match (rotating series like Big Bootie Mix).
-        - Empty / generic workout vibe queries curate a fresh Gemini AI video mix (with fallback to curated search).
+        - Deduplicates automatic/empty triggers within 20s so double-fired Open Gym never stomps track 1.
+        - Resolves all AI mix tracks in parallel and loads them in ONE atomic `setPlaylist` (zero 'Video added' spam).
         """
         if self._cube is None:
             return {"ok": False, "provider": "youtube_cube", "error": "Fire TV Cube YouTube backend not configured"}
 
         clean_q = str(query or "").strip()
         q_low = clean_q.lower()
+        now_mono = time.monotonic()
         with self._lock:
+            if not force and not clean_q:
+                if self._mix_inflight:
+                    return {"ok": True, "provider": "youtube_cube", "deduped": True, "message": "Gym mix already starting"}
+                if self._last_mix_res and (now_mono - self._last_mix_ts) < 20.0:
+                    return {**self._last_mix_res, "deduped": True}
+            self._mix_inflight = True
             recent = set(self._recent_openers)
 
-        # 1) Check saved Armory playlists by name when a query is supplied
-        if clean_q:
-            matched_pl: dict[str, Any] | None = None
-            with self._lock:
-                for pl in self._playlists:
-                    pname = str(pl.get("name") or "").strip().lower()
-                    if pname and (pname == q_low or q_low in pname or pname in q_low) and (pl.get("tracks") or []):
-                        matched_pl = json.loads(json.dumps(pl))
-                        break
-            if matched_pl is not None:
-                vids = [str(t.get("videoId") or "") for t in matched_pl.get("tracks") or [] if t.get("videoId")]
-                if vids:
-                    random.shuffle(vids)
-                    fresh = [v for v in vids if v not in recent]
-                    if fresh and vids[0] in recent:
-                        vids.remove(fresh[0])
-                        vids.insert(0, fresh[0])
-                    res = self._cube.play_playlist(vids)
-                    if res.get("ok"):
-                        self._record_opener(vids[0])
-                        return {
-                            "ok": True,
-                            "provider": "youtube_cube",
-                            "mode": "saved_playlist",
-                            "playlistName": matched_pl.get("name"),
-                            "videoId": vids[0],
-                            "total": len(vids),
-                            "message": f"Playing {matched_pl.get('name')} on Cube YouTube",
-                        }
-                    return {**res, "provider": "youtube_cube"}
-
-        # 2) Specific song / artist / series search (e.g. Big Bootie Mix, Phil Collins In The Air Tonight live)
-        if clean_q and not self._is_vibe_or_generic_query(clean_q):
-            cands = self._cube.search(clean_q, limit=12)
-            ranked = rank_search_results(clean_q, cands, limit=12, prefer_video=True)
-            if not ranked:
-                return {"ok": False, "provider": "youtube_cube", "query": clean_q, "error": f"No YouTube results for '{clean_q}'"}
-            picked = ranked[0]
-            # For series queries without a volume number (e.g., "Big Bootie Mix"), rotate through top fresh volumes
-            if "bootie" in q_low and not re.search(r"\b\d+\b", q_low):
-                top_fresh = [r for r in ranked[:6] if r["videoId"] not in recent]
-                if top_fresh:
-                    picked = top_fresh[0]
-            # Queue top video + up to 4 related follow-ups for series/artist continuity
-            queue_vids = [picked["videoId"]]
-            for extra in ranked:
-                evid = extra["videoId"]
-                if evid not in queue_vids and len(queue_vids) < 5:
-                    queue_vids.append(evid)
-            res = self._cube.play_playlist(queue_vids)
-            if res.get("ok"):
-                self._record_opener(picked["videoId"])
-                return {
-                    "ok": True,
-                    "provider": "youtube_cube",
-                    "mode": "search_video",
-                    "query": clean_q,
-                    "videoId": picked["videoId"],
-                    "title": picked.get("title", ""),
-                    "total": len(queue_vids),
-                    "message": f"Playing {picked.get('title') or clean_q} on Cube YouTube",
-                }
-            return {**res, "provider": "youtube_cube"}
-
-        # 3) Empty / Open Gym Option B / Generic workout vibe -> fresh varied Gemini mix (non-repeating)
-        with self._lock:
-            vibe_idx = self._vibe_idx
-            self._vibe_idx = (self._vibe_idx + 1) % len(DEFAULT_GYM_MIX_VIBES)
-        if clean_q and clean_q.lower() not in ("music", "workout", "workout music", "workout music mix", "gym", "gym music", "gym mix"):
-            vibe_prompt = f"{clean_q} — high-energy gym workout songs with great official or iconic live music videos"
-        else:
-            vibe_prompt = DEFAULT_GYM_MIX_VIBES[vibe_idx]
-
-        eff_count = max(6, min(20, int(count or 12)))
-        specs: list[tuple[str, str]] = []
-        ai_fn = self._ai_generate or (lambda p, c: _default_ai_generate(p, c, self._secrets_path))
         try:
-            ai_res = ai_fn(vibe_prompt, eff_count)
-            raw_tracks = (ai_res.get("tracks") if isinstance(ai_res, dict) else None) or []
-            for rt in raw_tracks[:eff_count]:
-                if isinstance(rt, dict) and str(rt.get("title") or "").strip():
-                    specs.append((str(rt.get("title") or "").strip(), str(rt.get("artist") or "").strip()))
-            random.shuffle(specs)
-        except Exception:
-            specs = []
+            # 1) Check saved Armory playlists by name when a query is supplied
+            if clean_q and not force_ai_mix:
+                matched_pl: dict[str, Any] | None = None
+                with self._lock:
+                    for pl in self._playlists:
+                        pname = str(pl.get("name") or "").strip().lower()
+                        if pname and (pname == q_low or q_low in pname or pname in q_low) and (pl.get("tracks") or []):
+                            matched_pl = json.loads(json.dumps(pl))
+                            break
+                if matched_pl is not None:
+                    vids = [str(t.get("videoId") or "") for t in matched_pl.get("tracks") or [] if t.get("videoId")]
+                    if vids:
+                        random.shuffle(vids)
+                        fresh = [v for v in vids if v not in recent]
+                        if fresh and vids[0] in recent:
+                            vids.remove(fresh[0])
+                            vids.insert(0, fresh[0])
+                        res = self._cube.play_playlist(vids)
+                        if res.get("ok"):
+                            self._record_opener(vids[0])
+                            out = {
+                                "ok": True,
+                                "provider": "youtube_cube",
+                                "mode": "saved_playlist",
+                                "playlistName": matched_pl.get("name"),
+                                "videoId": vids[0],
+                                "total": len(vids),
+                                "message": f"Playing {matched_pl.get('name')} on Cube YouTube",
+                            }
+                            with self._lock:
+                                self._last_mix_ts = time.monotonic()
+                                self._last_mix_res = dict(out)
+                            return out
+                        return {**res, "provider": "youtube_cube"}
 
-        initial_vids: list[str] = []
-        initial_title = ""
-        seen: set[str] = set()
+            # 2) Specific song / artist / series search (e.g. Big Bootie Mix, Phil Collins In The Air Tonight live)
+            if clean_q and not force_ai_mix and not self._is_vibe_or_generic_query(clean_q):
+                cands = self._cube.search(clean_q, limit=12)
+                ranked = rank_search_results(clean_q, cands, limit=12, prefer_video=True)
+                if not ranked:
+                    return {"ok": False, "provider": "youtube_cube", "query": clean_q, "error": f"No YouTube results for '{clean_q}'"}
+                if hasattr(self._cube, "remember_tracks"):
+                    try:
+                        self._cube.remember_tracks(ranked[:8])
+                    except Exception:
+                        pass
+                picked = ranked[0]
+                if "bootie" in q_low and not re.search(r"\b\d+\b", q_low):
+                    top_fresh = [r for r in ranked[:6] if r["videoId"] not in recent]
+                    if top_fresh:
+                        picked = top_fresh[0]
+                queue_vids = [picked["videoId"]]
+                for extra in ranked:
+                    evid = extra["videoId"]
+                    if evid not in queue_vids and len(queue_vids) < 6:
+                        queue_vids.append(evid)
+                res = self._cube.play_playlist(queue_vids)
+                if res.get("ok"):
+                    self._record_opener(picked["videoId"])
+                    out = {
+                        "ok": True,
+                        "provider": "youtube_cube",
+                        "mode": "search_video",
+                        "query": clean_q,
+                        "videoId": picked["videoId"],
+                        "title": picked.get("title", ""),
+                        "total": len(queue_vids),
+                        "message": f"Playing {picked.get('title') or clean_q} on Cube YouTube",
+                    }
+                    with self._lock:
+                        self._last_mix_ts = time.monotonic()
+                        self._last_mix_res = dict(out)
+                    return out
+                return {**res, "provider": "youtube_cube"}
 
-        for title_s, artist_s in specs[:3]:
-            q_trk = f"{title_s} {artist_s}".strip()
-            try:
-                cands = self._cube.search(q_trk, limit=4)
-                ranked = rank_search_results(q_trk, cands, limit=4, prefer_video=True)
-            except Exception:
-                ranked = []
-            for cand in ranked:
-                vid = cand["videoId"]
-                if vid not in seen and (vid not in recent or len(initial_vids) > 0):
-                    seen.add(vid)
-                    initial_vids.append(vid)
-                    if not initial_title:
-                        initial_title = str(cand.get("title") or q_trk)
-                    break
-            if len(initial_vids) >= 2:
-                break
-
-        # Bulletproof fallback if Gemini failed or returned no playable videos
-        if not initial_vids:
-            fb_list = list(FALLBACK_GYM_SEARCHES)
-            random.shuffle(fb_list)
-            for fb_q in fb_list:
-                try:
-                    cands = self._cube.search(fb_q, limit=6)
-                    ranked = rank_search_results(fb_q, cands, limit=6, prefer_video=True)
-                except Exception:
-                    ranked = []
-                for cand in ranked:
-                    vid = cand["videoId"]
-                    if vid not in seen and vid not in recent:
-                        seen.add(vid)
-                        initial_vids.append(vid)
-                        if not initial_title:
-                            initial_title = str(cand.get("title") or fb_q)
-                        break
-                if len(initial_vids) >= 2:
-                    break
-
-        if not initial_vids:
-            return {"ok": False, "provider": "youtube_cube", "error": "Could not resolve any YouTube tracks"}
-
-        start_res = self._cube.play_playlist(initial_vids)
-        if not start_res.get("ok"):
-            return {**start_res, "provider": "youtube_cube"}
-        self._record_opener(initial_vids[0])
-
-        rest_specs = specs[3:]
-
-        def _append_rest() -> None:
-            for title_s, artist_s in rest_specs:
-                q_trk = f"{title_s} {artist_s}".strip()
-                try:
-                    cands = self._cube.search(q_trk, limit=3)
-                    ranked = rank_search_results(q_trk, cands, limit=3, prefer_video=True)
-                except Exception:
-                    continue
-                for cand in ranked:
-                    vid = cand["videoId"]
-                    if vid not in seen:
-                        seen.add(vid)
-                        try:
-                            self._cube.play_video(vid, mode="end")
-                        except Exception:
-                            return
-                        break
-
-        if rest_specs:
-            if async_fill:
-                threading.Thread(target=_append_rest, name="cube-gym-mix-fill", daemon=True).start()
+            # 3) Empty / Open Gym Option B / Generic workout vibe -> fresh varied Gemini mix in ONE atomic setPlaylist
+            with self._lock:
+                vibe_idx = self._vibe_idx
+                self._vibe_idx = (self._vibe_idx + 1) % len(DEFAULT_GYM_MIX_VIBES)
+            if clean_q and clean_q.lower() not in ("music", "workout", "workout music", "workout music mix", "gym", "gym music", "gym mix"):
+                vibe_prompt = f"{clean_q} — high-energy gym workout songs with great official or iconic live music videos"
             else:
-                _append_rest()
+                vibe_prompt = DEFAULT_GYM_MIX_VIBES[vibe_idx]
 
-        return {
-            "ok": True,
-            "provider": "youtube_cube",
-            "mode": "ai_mix" if specs else "fallback_mix",
-            "videoId": initial_vids[0],
-            "title": initial_title,
-            "total": len(specs) if specs else len(initial_vids),
-            "message": f"Playing {initial_title} mix on Cube YouTube",
-        }
+            eff_count = max(6, min(20, int(count or 12)))
+            specs: list[tuple[str, str]] = []
+            ai_fn = self._ai_generate or (lambda p, c: _default_ai_generate(p, c, self._secrets_path))
+            try:
+                ai_res = ai_fn(vibe_prompt, eff_count)
+                raw_tracks = (ai_res.get("tracks") if isinstance(ai_res, dict) else None) or []
+                for rt in raw_tracks[:eff_count]:
+                    if isinstance(rt, dict) and str(rt.get("title") or "").strip():
+                        specs.append((str(rt.get("title") or "").strip(), str(rt.get("artist") or "").strip()))
+                random.shuffle(specs)
+            except Exception:
+                specs = []
+
+            all_vids, initial_title, _ = self._resolve_specs_parallel(specs, recent=recent, max_tracks=eff_count)
+
+            # Bulletproof fallback if Gemini failed or returned no playable videos
+            if not all_vids:
+                fb_list = list(FALLBACK_GYM_SEARCHES)
+                random.shuffle(fb_list)
+                fb_specs = [(q_s, "") for q_s in fb_list]
+                all_vids, initial_title, _ = self._resolve_specs_parallel(fb_specs, recent=recent, max_tracks=6)
+
+            if not all_vids:
+                return {"ok": False, "provider": "youtube_cube", "error": "Could not resolve any YouTube tracks"}
+
+            # ONE single setPlaylist call loads the whole queue atomically -> zero "Video added" corner toasts!
+            start_res = self._cube.play_playlist(all_vids)
+            if not start_res.get("ok"):
+                return {**start_res, "provider": "youtube_cube"}
+            self._record_opener(all_vids[0])
+            out = {
+                "ok": True,
+                "provider": "youtube_cube",
+                "mode": "ai_mix" if specs else "fallback_mix",
+                "videoId": all_vids[0],
+                "title": initial_title,
+                "total": len(all_vids),
+                "message": f"Playing {initial_title} mix on Cube YouTube",
+            }
+            with self._lock:
+                self._last_mix_ts = time.monotonic()
+                self._last_mix_res = dict(out)
+            return out
+        finally:
+            with self._lock:
+                self._mix_inflight = False

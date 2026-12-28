@@ -517,6 +517,14 @@ export const WALLBOARD_HTML = `<!doctype html>
   .mu-seg { display:inline-flex; border:1px solid var(--line); border-radius:8px; overflow:hidden; background:var(--card2); }
   .mu-seg button { background:transparent; border:0; color:var(--mut); padding:4px 9px; font-size:12px; font-weight:700; cursor:pointer; white-space:nowrap; }
   .mu-seg button.act { background:rgba(56,189,248,.22); color:#e0f2fe; }
+  .mu-qgrid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+  .mu-qcard { background:var(--card2); border:1px solid var(--line); border-radius:10px; padding:9px 10px; text-align:left; cursor:pointer; display:flex; align-items:center; gap:9px; color:var(--txt); min-width:0; }
+  .mu-qcard:hover { border-color:var(--blue); background:#192840; }
+  .mu-qcard:disabled { opacity:.55; cursor:default; }
+  .mu-qico { font-size:20px; line-height:1; flex-shrink:0; }
+  .mu-qtxt { min-width:0; display:flex; flex-direction:column; gap:2px; }
+  .mu-qtxt b { font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .mu-qtxt span { font-size:11px; color:var(--mut); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .mu-btn { background:var(--card2); color:var(--txt); border:1px solid var(--line); border-radius:10px; padding:7px 12px; font-size:13px; font-weight:700; cursor:pointer; white-space:nowrap; display:inline-flex; align-items:center; justify-content:center; gap:5px; }
   .mu-btn:hover { border-color:var(--blue); background:#192840; }
   .mu-btn:disabled { opacity:.45; cursor:default; }
@@ -644,12 +652,24 @@ export const WALLBOARD_HTML = `<!doctype html>
   </div>
   <div class="mu-picker" id="muPicker" hidden></div>
   <div class="mu-tabs">
-    <button class="mu-tab-btn active" data-mu-tab="search" type="button">Search &amp; AI</button>
+    <button class="mu-tab-btn active" data-mu-tab="quick" type="button">Quick Mixes</button>
+    <button class="mu-tab-btn" data-mu-tab="search" type="button">Search &amp; AI</button>
     <button class="mu-tab-btn" data-mu-tab="playlists" type="button">Playlists</button>
-    <button class="mu-tab-btn" data-mu-tab="queue" type="button">Queue</button>
+    <button class="mu-tab-btn" data-mu-tab="queue" id="muTabQueueBtn" type="button">Queue</button>
   </div>
   <div class="mu-body" id="muBody">
-    <div id="muTabSearch">
+    <div id="muTabQuick">
+      <div class="mu-box">
+        <div class="mu-box-lbl">1-Tap Gym Mixes</div>
+        <div class="mu-msg" id="muQuickMsg" hidden></div>
+        <div class="mu-qgrid" id="muQuickGrid"></div>
+      </div>
+      <div class="mu-box" style="margin-top:12px">
+        <div class="mu-box-lbl">Recently Played</div>
+        <div class="mu-list" id="muRecentList"><div class="mu-empty">Nothing played yet — tap any Quick Mix above</div></div>
+      </div>
+    </div>
+    <div id="muTabSearch" hidden>
       <div class="mu-box">
         <div class="mu-box-lbl">Search YouTube Music</div>
         <div class="mu-row-in">
@@ -1942,6 +1962,10 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   const muSearchBtn = document.getElementById('muSearchBtn');
   const muSearchMsg = document.getElementById('muSearchMsg');
   const muSearchRes = document.getElementById('muSearchRes');
+  const muQuickGrid = document.getElementById('muQuickGrid');
+  const muQuickMsg = document.getElementById('muQuickMsg');
+  const muRecentList = document.getElementById('muRecentList');
+  const muTabQueueBtn = document.getElementById('muTabQueueBtn');
   const muAiIn = document.getElementById('muAiIn');
   const muAiBtn = document.getElementById('muAiBtn');
   const muAiMsg = document.getElementById('muAiMsg');
@@ -1963,9 +1987,11 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   let muDwellTimer = null;
   let muState = null;
   let muSearchItems = [];
+  let muRecentItems = [];
+  let muQuickBusy = false;
   let muExpandedPl = {};
   let muPickerTrack = null;
-  let muActiveTab = 'search';
+  let muActiveTab = 'quick';
   let muVolDrag = false;
   let muVolDebounce = null;
 
@@ -2002,12 +2028,15 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     if (muDwellTimer) { clearTimeout(muDwellTimer); muDwellTimer = null; }
   };
 
+  let muSuppressHoverUntil = 0;
+
   const startDwell = () => {
     if (muOpen || muDwellTimer) return;
+    if (Date.now() < muSuppressHoverUntil) return;
     if (wbReplay && !wbReplay.hidden) return;
     muDwellTimer = setTimeout(() => {
       muDwellTimer = null;
-      if (!muOpen && !(wbReplay && !wbReplay.hidden)) openMusic();
+      if (!muOpen && Date.now() >= muSuppressHoverUntil && !(wbReplay && !wbReplay.hidden)) openMusic();
     }, EDGE_DWELL_MS);
   };
 
@@ -2030,12 +2059,17 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     document.querySelectorAll('.mu-tab-btn').forEach((b) => {
       b.classList.toggle('active', b.getAttribute('data-mu-tab') === tab);
     });
+    const tqk = document.getElementById('muTabQuick');
     const ts = document.getElementById('muTabSearch');
     const tp = document.getElementById('muTabPlaylists');
     const tq = document.getElementById('muTabQueue');
+    if (tqk) tqk.hidden = tab !== 'quick';
     if (ts) ts.hidden = tab !== 'search';
     if (tp) tp.hidden = tab !== 'playlists';
     if (tq) tq.hidden = tab !== 'queue';
+    if (tab === 'search' && muSearchIn) {
+      setTimeout(() => { try { muSearchIn.focus(); } catch {} }, 40);
+    }
     resetAutoHide();
   };
 
@@ -2160,7 +2194,108 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     });
   };
 
+  const renderQuickMixes = (mixes) => {
+    if (!muQuickGrid) return;
+    const list = Array.isArray(mixes) && mixes.length ? mixes : [
+      { id: 'surprise', icon: '🔥', label: 'Surprise Gym Mix', desc: 'Fresh 12-video AI mix' },
+      { id: 'big_bootie', icon: '🎉', label: 'Big Bootie Mix', desc: 'Official Two Friends drop' },
+      { id: 'rock_metal', icon: '🎸', label: 'Rock & Metal', desc: '12 lifting rock videos' },
+      { id: 'hiphop_90s', icon: '🎤', label: '90s / 00s Hip-Hop', desc: '12 classic rap videos' },
+      { id: 'edm_mashups', icon: '⚡', label: 'EDM & Mashups', desc: '12 high-tempo videos' },
+      { id: 'classic_rock', icon: '🏟️', label: 'Stadium Rock', desc: '12 classic & live cuts' },
+    ];
+    muQuickGrid.innerHTML = list.map((m) =>
+      '<button class="mu-qcard" type="button" data-qmix="' + esc(m.id) + '"' + (muQuickBusy ? ' disabled' : '') + '>'
+      + '<span class="mu-qico">' + esc(m.icon || '♫') + '</span>'
+      + '<span class="mu-qtxt"><b>' + esc(m.label) + '</b><span>' + esc(m.desc || '') + '</span></span>'
+      + '</button>'
+    ).join('');
+    muQuickGrid.querySelectorAll('[data-qmix]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (muQuickBusy) return;
+        const id = btn.getAttribute('data-qmix');
+        const lbl = (btn.querySelector('b') && btn.querySelector('b').textContent) || 'Mix';
+        resetAutoHide();
+        muQuickBusy = true;
+        renderQuickMixes(list);
+        setMsg(muQuickMsg, 'Loading ' + lbl + ' on Fire TV Cube...');
+        try {
+          const r = await apiReq('POST', '/quick-mix', { id: id });
+          if (r.ok) {
+            setErr('');
+            setMsg(muQuickMsg, r.data.message || ('Playing ' + lbl));
+            setTimeout(fetchState, 800);
+            setTimeout(fetchState, 2400);
+          } else {
+            setMsg(muQuickMsg, '');
+            setErr(r.data.error || 'Could not start mix');
+          }
+        } catch (e) {
+          setMsg(muQuickMsg, '');
+          setErr(String(e && e.message || e));
+        } finally {
+          muQuickBusy = false;
+          renderQuickMixes(list);
+        }
+      });
+    });
+  };
+
+  const renderRecent = (items) => {
+    if (!muRecentList) return;
+    muRecentItems = Array.isArray(items) ? items : [];
+    if (!muRecentItems.length) {
+      muRecentList.innerHTML = '<div class="mu-empty">Nothing played yet — tap any Quick Mix above</div>';
+      return;
+    }
+    muRecentList.innerHTML = muRecentItems.map((it, idx) => {
+      const thumbHtml = it.thumb ? ('<img src="' + esc(it.thumb) + '" alt="">') : '♪';
+      const meta = [it.artist, it.duration].filter(Boolean).join(' · ');
+      return '<div class="mu-item">'
+        + '<div class="mu-ithumb">' + thumbHtml + '</div>'
+        + '<div class="mu-itxt" data-rc-play="' + idx + '"><b>' + esc(it.title || it.videoId) + '</b><span>' + esc(meta) + '</span></div>'
+        + '<div class="mu-iact">'
+        + '<button class="mu-btn sm pri" type="button" data-rc-play="' + idx + '">▶ Play</button>'
+        + '<button class="mu-btn sm" type="button" data-rc-next="' + idx + '">+ Next</button>'
+        + '<button class="mu-btn sm" type="button" data-rc-save="' + idx + '">+ Save</button>'
+        + '</div></div>';
+    }).join('');
+    muRecentList.querySelectorAll('[data-rc-play]').forEach((el) => {
+      el.addEventListener('click', async () => {
+        const it = muRecentItems[Number(el.getAttribute('data-rc-play'))];
+        if (!it) return;
+        resetAutoHide();
+        setMsg(muQuickMsg, 'Starting "' + (it.title || it.videoId) + '"...');
+        const r = await apiReq('POST', '/play', { videoId: it.videoId, mode: 'now' }).catch((e) => ({ ok: false, data: { error: String(e) } }));
+        if (!r.ok) { setMsg(muQuickMsg, ''); setErr(r.data.error || 'Play failed'); }
+        else { setErr(''); setMsg(muQuickMsg, 'Playing "' + (it.title || it.videoId) + '"'); setTimeout(fetchState, 700); setTimeout(fetchState, 2200); }
+      });
+    });
+    muRecentList.querySelectorAll('[data-rc-next]').forEach((el) => {
+      el.addEventListener('click', async () => {
+        const it = muRecentItems[Number(el.getAttribute('data-rc-next'))];
+        if (!it) return;
+        resetAutoHide();
+        setMsg(muQuickMsg, 'Queueing "' + (it.title || it.videoId) + '" next...');
+        const r = await apiReq('POST', '/play', { videoId: it.videoId, mode: 'next' }).catch((e) => ({ ok: false, data: { error: String(e) } }));
+        if (!r.ok) { setMsg(muQuickMsg, ''); setErr(r.data.error || 'Queue failed'); }
+        else { setErr(''); setMsg(muQuickMsg, 'Queued "' + (it.title || it.videoId) + '" next'); setTimeout(fetchState, 600); }
+      });
+    });
+    muRecentList.querySelectorAll('[data-rc-save]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const it = muRecentItems[Number(el.getAttribute('data-rc-save'))];
+        resetAutoHide();
+        if (it) showSavePicker(it);
+      });
+    });
+  };
+
   const renderQueue = (queue) => {
+    if (muTabQueueBtn) {
+      const qlen = Array.isArray(queue) ? queue.length : 0;
+      muTabQueueBtn.textContent = qlen > 0 ? ('Queue (' + qlen + ')') : 'Queue';
+    }
     if (!muQueueList) return;
     if (!Array.isArray(queue) || !queue.length) {
       muQueueList.innerHTML = '<div class="mu-empty">Queue is empty</div>';
@@ -2298,8 +2433,8 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       }
       if (muArtist) {
         muArtist.textContent = online
-          ? 'Search a track or pick a playlist'
-          : (isCube ? 'Search any track below to auto-launch, or click Launch YouTube' : 'Click Launch YT Music above to start it');
+          ? 'Tap ▶ Play or any Quick Mix below to roll'
+          : (isCube ? 'Tap ▶ Play, a Quick Mix, or Search to auto-launch' : 'Click Launch YT Music above to start it');
       }
       if (muArt) muArt.innerHTML = '♫';
       if (muElapsed) muElapsed.textContent = '0:00';
@@ -2321,6 +2456,8 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       muVol.value = String(st.volume);
       muVolVal.textContent = String(st.volume);
     }
+    renderQuickMixes(st ? st.quickMixes : null);
+    renderRecent(st ? st.recent : []);
     renderPlaylists(st ? st.playlists : [], st ? st.building : []);
     renderQueue(st ? st.queue : []);
   };
@@ -2437,6 +2574,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
 
   const closeMusic = () => {
     clearDwell();
+    muSuppressHoverUntil = Date.now() + 900;
     if (!muOpen) return;
     muOpen = false;
     muBackdrop.hidden = true;
@@ -2445,6 +2583,10 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     closePicker();
     if (muPollTimer) { clearInterval(muPollTimer); muPollTimer = null; }
     if (muTickTimer) { clearInterval(muTickTimer); muTickTimer = null; }
+  };
+  window.__armoryCloseOverlays = () => {
+    if (muOpen) { closeMusic(); return true; }
+    return false;
   };
 
   // Edge hover (220ms dwell) + tab click
@@ -2523,7 +2665,14 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     });
   }
   muPrev.addEventListener('click', () => sendCtrl('previous'));
-  muPlay.addEventListener('click', () => sendCtrl('toggle'));
+  muPlay.addEventListener('click', () => {
+    const isCube = !!(muState && muState.target === 'cube');
+    const hasSong = !!(muState && muState.song && muState.song.videoId);
+    if (isCube && !hasSong) {
+      setMsg(muQuickMsg, 'Starting fresh Gym Mix on Fire TV Cube...');
+    }
+    sendCtrl('toggle');
+  });
   muNext.addEventListener('click', () => sendCtrl('next'));
   if (muSkipAd) muSkipAd.addEventListener('click', () => sendCtrl('skip_ad'));
   muLike.addEventListener('click', () => sendCtrl('like'));
