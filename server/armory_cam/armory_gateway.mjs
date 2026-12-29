@@ -319,6 +319,7 @@ async function handleServicesHealth(req, res) {
   const supState = supLive || supDiskState;
 
   const servicesMap = {};
+  const degradedServices = {};
   let allHealthy = true;
   let workoutCriticalHealthy = true;
   for (const p of probes) {
@@ -326,9 +327,14 @@ async function handleServicesHealth(req, res) {
       allHealthy = false;
       if (p.critical) workoutCriticalHealthy = false;
     }
+    const deg = Array.isArray(p.detail?.degraded) ? p.detail.degraded.filter(Boolean) : [];
+    if (deg.length > 0) {
+      degradedServices[p.service] = deg;
+    }
     const supInfo = supState?.workers?.[p.service] || null;
     servicesMap[p.service] = {
       ...p,
+      degraded: deg,
       supervisor: supInfo,
     };
   }
@@ -340,6 +346,7 @@ async function handleServicesHealth(req, res) {
     gatewayUptimeSec: Math.round(process.uptime() * 10) / 10,
     allHealthy,
     workoutCriticalHealthy,
+    degradedServices,
     supervisorPid: supState?.supervisorPid || null,
     supervisorControlPort: supState?.controlPort || effSupPort,
     supervisor: {
@@ -384,6 +391,26 @@ export function createGatewayServer() {
       addCorsFallbackHeaders(req, hdrs);
       res.writeHead(204, hdrs);
       res.end();
+      return;
+    }
+
+    if (
+      pathname === "/internal/health" &&
+      req.method === "GET" &&
+      isLoopbackAddr(req.socket?.remoteAddress) &&
+      process.env.ARMORY_SUPERVISOR_SECRET &&
+      req.headers["x-armory-supervisor-secret"] === process.env.ARMORY_SUPERVISOR_SECRET
+    ) {
+      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          service: "gateway",
+          pid: process.pid,
+          uptimeSec: Math.round(process.uptime() * 10) / 10,
+          degraded: [],
+        })
+      );
       return;
     }
 

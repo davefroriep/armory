@@ -14,6 +14,8 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 import html
 import json
+import logging
+import logging.handlers
 import os
 from pathlib import Path
 import re
@@ -29,6 +31,44 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import weekly_sc_brief as wsb
+
+BRIEF_LOG_PATH = Path(r"S:\ArmoryCam\logs\daily_readiness_brief.log")
+
+
+def _configure_brief_log() -> logging.Logger:
+    logger = logging.getLogger("daily_readiness_brief")
+    if logger.handlers:
+        return logger
+    logger.setLevel(logging.INFO)
+    try:
+        BRIEF_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        fh = logging.handlers.RotatingFileHandler(
+            BRIEF_LOG_PATH, maxBytes=2 * 1024 * 1024, backupCount=2, encoding="utf-8"
+        )
+        fh.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
+        logger.addHandler(fh)
+    except OSError:
+        pass
+    return logger
+
+
+def _send_brief_error_ntfy(err_text: str) -> None:
+    try:
+        url = f"https://ntfy.sh/{wsb.NTFY_TOPIC}"
+        req = urllib.request.Request(
+            url,
+            data=f"Daily Readiness Brief failed:\n{err_text[:400]}".encode("utf-8"),
+            headers={
+                "Title": "Armory Daily Readiness Brief Failed",
+                "Priority": "high",
+                "Tags": "warning,heart",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            resp.read()
+    except Exception:
+        pass
 
 
 def fmt_hm(seconds: int | float | None) -> str:
@@ -301,6 +341,7 @@ def collect_brief_context(ref_date: date) -> dict:
         rhr_delta = None
 
     watch_off_sleep = not has_recent_sleep and rhr_mode == "waking"
+    watch_off_last_night = (not sleep_is_today) and (datetime.now().hour >= 9)
 
     # 3. Yesterday's combined Gym + Workday load
     y_steps = yest_rec.get("steps")
@@ -353,20 +394,21 @@ def collect_brief_context(ref_date: date) -> dict:
     elif has_recent_sleep and latest_sleep_date and latest_sleep:
         sl_lbl = datetime.strptime(latest_sleep_date, "%Y-%m-%d").strftime("%b %d").replace(" 0", " ")
         sl_hm = fmt_hm(latest_sleep["actual_s"])
+        no_last_night_note = "no overnight watch sleep" if watch_off_last_night else "last night still syncing"
         if verdict == "RED":
             directive = (
                 f"Resting HR spiked +{rhr_delta:.0f} bpm — keep today easy (Zone 2 Spin or rest)."
                 if rhr_status == "red"
-                else f"Prior sleep ({sl_lbl}: {sl_hm}) was short and last night is still syncing — keep today light."
+                else f"Prior sleep ({sl_lbl}: {sl_hm}) was short ({no_last_night_note}) — keep today light."
             )
         elif verdict == "YELLOW":
             directive = (
                 f"Resting HR is slightly up (+{rhr_delta:.1f} bpm) — train as planned, cap top sets at RPE 7."
                 if rhr_status == "yellow"
-                else f"Prior sleep ({sl_lbl}: {sl_hm}) dipped a bit; last night still syncing — gauge feel on warm-ups."
+                else f"Prior sleep ({sl_lbl}: {sl_hm}) dipped a bit ({no_last_night_note}) — gauge feel on warm-ups."
             )
         else:
-            directive = f"Prior sleep ({sl_lbl}: {sl_hm}) looks solid (last night still syncing) — cleared to train as planned."
+            directive = f"Prior sleep ({sl_lbl}: {sl_hm}) looks solid ({no_last_night_note}) — cleared to train as planned."
     elif watch_off_sleep:
         if verdict == "RED":
             directive = f"Waking RHR spiked +{rhr_delta:.0f} bpm — keep today strictly easy (Zone 2 Spin or rest)."
@@ -415,6 +457,7 @@ def collect_brief_context(ref_date: date) -> dict:
         "rhr_status": rhr_status,
         "rhr_delta": rhr_delta,
         "watch_off_sleep": watch_off_sleep,
+        "watch_off_last_night": watch_off_last_night,
         "verdict": verdict,
         "directive": directive,
     }
@@ -434,7 +477,7 @@ def build_display_fields(ctx: dict) -> dict:
     elif ctx["has_recent_sleep"] and sl and ctx["latest_sleep_date"]:
         sl_dlbl = datetime.strptime(ctx["latest_sleep_date"], "%Y-%m-%d").strftime("%b %d").replace(" 0", " ")
         sleep_val = fmt_hm(sl["actual_s"])
-        sleep_note = f"{sl_dlbl} · Today syncing"
+        sleep_note = f"{sl_dlbl} · Watch off last night" if ctx.get("watch_off_last_night") else f"{sl_dlbl} · Today syncing"
         sleep_col = "#047857" if ctx["sleep_status"] == "green" else ("#b45309" if ctx["sleep_status"] == "yellow" else "#b91c1c")
     elif ctx["watch_off_sleep"]:
         sleep_val = "Watch off"
@@ -654,6 +697,7 @@ def send_ntfy_readiness(ctx: dict) -> None:
 
 
 def main() -> int:
+    log = _configure_brief_log()
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
@@ -668,60 +712,69 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="Compute and render without sending messages")
     args = parser.parse_args()
 
-    ref_date = date.fromisoformat(args.date) if args.date else date.today()
+    try:
+        ref_date = date.fromisoformat(args.date) if args.date else date.today()
+        log.info("Starting Daily Readiness Brief for %s (sync_rhr=%s, deliver=%s, dry_run=%s)", ref_date.isoformat(), args.sync_rhr, args.deliver, args.dry_run)
 
-    if (args.wait_until or args.wait_sleep_mins > 0) and not args.date:
-        wait_for_sleep(
-            ref_date,
-            wait_mins=args.wait_sleep_mins,
-            wait_until=args.wait_until,
-            poll_mins=args.poll_mins,
+        if (args.wait_until or args.wait_sleep_mins > 0) and not args.date:
+            wait_for_sleep(
+                ref_date,
+                wait_mins=args.wait_sleep_mins,
+                wait_until=args.wait_until,
+                poll_mins=args.poll_mins,
+            )
+
+        if args.sync_rhr:
+            sync_ns = argparse.Namespace(days=14, force=False, dry_run=args.dry_run)
+            wsb.cmd_sync_rhr(sync_ns)
+
+        ctx = collect_brief_context(ref_date)
+        email_html = render_html(ctx)
+
+        if args.preview_dir:
+            out_dir = Path(args.preview_dir)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            preview_file = out_dir / "preview.html"
+            preview_file.write_text(email_html, encoding="utf-8")
+            print(f"Preview written: {preview_file}")
+
+        sl = ctx["latest_sleep"] if ctx["has_recent_sleep"] else None
+        if ctx["sleep_is_today"] and sl:
+            sl_str = fmt_hm(sl["actual_s"])
+        elif sl and ctx["latest_sleep_date"]:
+            sl_dlbl = datetime.strptime(ctx["latest_sleep_date"], "%Y-%m-%d").strftime("%b %d").replace(" 0", " ")
+            sl_str = f"{fmt_hm(sl['actual_s'])} ({sl_dlbl})"
+        elif ctx["watch_off_sleep"]:
+            sl_str = "Watch off"
+        else:
+            sl_str = "Syncing"
+        rhr_val = ctx["latest_rhr_val"]
+        rhr_str = f"{rhr_val} bpm" if rhr_val is not None else "—"
+        subject = f"Armory Readiness ({ref_date.strftime('%a %b %d').replace(' 0', ' ')}) — {ctx['verdict']} · {sl_str} · RHR {rhr_str}"
+        plain_body = (
+            f"{ctx['verdict']} — {ctx['directive']}\n"
+            f"Sleep: {sl_str} | Resting HR: {rhr_str} | Yesterday steps: {ctx['yest_rec'].get('steps')}\n"
+            f"Open Intervals.icu: https://intervals.icu\n"
         )
 
-    if args.sync_rhr:
-        sync_ns = argparse.Namespace(days=14, force=False, dry_run=args.dry_run)
-        wsb.cmd_sync_rhr(sync_ns)
+        print(f"Subject: {subject}")
+        print(f"Directive: {ctx['directive']}")
+        print(f"HTML bytes: {len(email_html.encode('utf-8'))}")
 
-    ctx = collect_brief_context(ref_date)
-    email_html = render_html(ctx)
+        if args.deliver and not args.dry_run:
+            send_gmail_brief(subject, plain_body, email_html)
+            print(f"[+] Sent mobile email to {wsb.RECIPIENT_EMAIL}")
+            send_ntfy_readiness(ctx)
+            print(f"[+] Sent ntfy push to '{wsb.NTFY_TOPIC}'")
 
-    if args.preview_dir:
-        out_dir = Path(args.preview_dir)
-        out_dir.mkdir(parents=True, exist_ok=True)
-        preview_file = out_dir / "preview.html"
-        preview_file.write_text(email_html, encoding="utf-8")
-        print(f"Preview written: {preview_file}")
-
-    sl = ctx["latest_sleep"] if ctx["has_recent_sleep"] else None
-    if ctx["sleep_is_today"] and sl:
-        sl_str = fmt_hm(sl["actual_s"])
-    elif sl and ctx["latest_sleep_date"]:
-        sl_dlbl = datetime.strptime(ctx["latest_sleep_date"], "%Y-%m-%d").strftime("%b %d").replace(" 0", " ")
-        sl_str = f"{fmt_hm(sl['actual_s'])} ({sl_dlbl})"
-    elif ctx["watch_off_sleep"]:
-        sl_str = "Watch off"
-    else:
-        sl_str = "Syncing"
-    rhr_val = ctx["latest_rhr_val"]
-    rhr_str = f"{rhr_val} bpm" if rhr_val is not None else "—"
-    subject = f"Armory Readiness ({ref_date.strftime('%a %b %d').replace(' 0', ' ')}) — {ctx['verdict']} · {sl_str} · RHR {rhr_str}"
-    plain_body = (
-        f"{ctx['verdict']} — {ctx['directive']}\n"
-        f"Sleep: {sl_str} | Resting HR: {rhr_str} | Yesterday steps: {ctx['yest_rec'].get('steps')}\n"
-        f"Open Intervals.icu: https://intervals.icu\n"
-    )
-
-    print(f"Subject: {subject}")
-    print(f"Directive: {ctx['directive']}")
-    print(f"HTML bytes: {len(email_html.encode('utf-8'))}")
-
-    if args.deliver and not args.dry_run:
-        send_gmail_brief(subject, plain_body, email_html)
-        print(f"[+] Sent mobile email to {wsb.RECIPIENT_EMAIL}")
-        send_ntfy_readiness(ctx)
-        print(f"[+] Sent ntfy push to '{wsb.NTFY_TOPIC}'")
-
-    return 0
+        log.info("Completed Daily Readiness Brief: %s | %s", subject, ctx["directive"])
+        return 0
+    except Exception as exc:
+        log.exception("Daily Readiness Brief failed: %s", exc)
+        if args.deliver and not args.dry_run:
+            _send_brief_error_ntfy(f"{type(exc).__name__}: {exc}")
+        print(f"[ERROR] Daily Readiness Brief failed: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

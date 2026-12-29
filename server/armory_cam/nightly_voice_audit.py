@@ -680,6 +680,62 @@ def run_aec_offline(
     return lin_out, cln_out, active_mask
 
 
+def run_aec_offline_multi(
+    mic_16k: np.ndarray,
+    ref_16k: np.ndarray,
+    res_pairs: Sequence[tuple[float, float]],
+    *,
+    frame_samples: int = 512,
+) -> tuple[np.ndarray, dict[tuple[float, float], np.ndarray], np.ndarray]:
+    """Run Stage-1 PBFDAF + RES spectra ONCE and produce Stage-2 clean outputs for all `res_pairs`."""
+    pairs = [(round(float(ov), 4), round(float(gm), 4)) for ov, gm in res_pairs]
+    n = int(min(mic_16k.size, ref_16k.size))
+    if n == 0 or not pairs:
+        z = np.zeros(0, dtype=np.float32)
+        return z, {p: z for p in pairs}, np.zeros(0, dtype=bool)
+    p0 = pairs[0]
+    extras = pairs[1:]
+    aec = LineInAecProcessor(
+        enabled=True,
+        res_over_sub=p0[0],
+        res_g_min=p0[1],
+        extra_res_pairs=extras,
+    )
+    lin_out = np.empty(n, dtype=np.float32)
+    cln_by_pair: dict[tuple[float, float], np.ndarray] = {
+        p: np.empty(n, dtype=np.float32) for p in pairs
+    }
+    n_frames = (n + frame_samples - 1) // frame_samples
+    active_mask = np.zeros(n_frames, dtype=bool)
+
+    for fi, pos in enumerate(range(0, n, frame_samples)):
+        end = min(n, pos + frame_samples)
+        r_blk = ref_16k[pos:end]
+        m_blk = mic_16k[pos:end]
+        aec.push_ref_samples(r_blk)
+        lin_blk, cln_blk, is_act = aec.process_mic_frame(m_blk)
+        extra_blks = aec.last_extra_clean_16k()
+        k = min(end - pos, lin_blk.size)
+        if k > 0:
+            lin_out[pos : pos + k] = lin_blk[:k]
+            cln_by_pair[p0][pos : pos + k] = cln_blk[:k]
+            for ej, ep in enumerate(extras):
+                eb = extra_blks[ej] if ej < len(extra_blks) else cln_blk
+                ek = min(end - pos, eb.size)
+                if ek > 0:
+                    cln_by_pair[ep][pos : pos + ek] = eb[:ek]
+                if ek < (end - pos):
+                    cln_by_pair[ep][pos + ek : end] = m_blk[ek:]
+        if k < (end - pos):
+            lin_out[pos + k : end] = m_blk[k:]
+            cln_by_pair[p0][pos + k : end] = m_blk[k:]
+            if k == 0:
+                for ep in extras:
+                    cln_by_pair[ep][pos:end] = m_blk
+        active_mask[fi] = bool(is_act)
+    return lin_out, cln_by_pair, active_mask
+
+
 def extract_wake_phrase_hits(
     text: str,
     wake_words: Sequence[str] | None = None,
@@ -945,33 +1001,72 @@ def dissect_ground_truth_commands(
                 )
                 candidates.append((edge_dist, cmd))
 
+    # Precompute Silero VAD on RES-cleaned audio once (reused for Pass-1 pure-music gating AND Pass 2)
+    pre_vad_probs: np.ndarray | None = None
+    has_clean_vad = (
+        clean_16k is not None
+        and active_mask is not None
+        and clean_16k.size == mic_16k.size
+        and bool(np.any(active_mask))
+    )
+    if has_clean_vad:
+        pre_vad_probs = _score_silero_vad_curve(clean_16k, active_mask)  # type: ignore[arg-type]
+
     # Pass 1: Continuous overlapping 18s windows with vad_filter=False
+    # Skip pure music-only AEC windows where RES Silero VAD never exceeds 0.08 across the entire 18s window.
     win_n = int(round(window_sec * SAMPLE_RATE_16K))
     hop_n = max(SAMPLE_RATE_16K, int(round((window_sec - overlap_sec) * SAMPLE_RATE_16K)))
     total_wins = max(1, (max(0, n - 1) // hop_n) + 1)
     log_d = logging.getLogger("armory-voice-audit")
+    t_p1 = time.monotonic()
     pos = 0
     win_i = 0
+    skipped_music_wins = 0
     while pos < n:
         end = min(n, pos + win_n)
-        _scan_slice(pos, end, edge_bonus=0.0)
+        skip_win = False
+        if pre_vad_probs is not None and active_mask is not None:
+            f0 = pos // VAD_FRAME_SAMPLES
+            f1 = min(int(pre_vad_probs.size), (end + VAD_FRAME_SAMPLES - 1) // VAD_FRAME_SAMPLES)
+            if f1 > f0 and bool(np.all(active_mask[f0:f1])) and float(np.max(pre_vad_probs[f0:f1])) < 0.08:
+                skip_win = True
+                skipped_music_wins += 1
+        if not skip_win:
+            _scan_slice(pos, end, edge_bonus=0.0)
         win_i += 1
         if total_wins >= 30 and (win_i % 25 == 0 or end >= n):
-            log_d.info("Dissecting audio: %d/%d windows (%.0f%%) — %d candidate hit(s)", win_i, total_wins, (win_i * 100.0) / total_wins, len(candidates))
+            log_d.info(
+                "Dissecting audio: %d/%d windows (%.0f%%, skipped %d music-only) — %d candidate hit(s)",
+                win_i,
+                total_wins,
+                (win_i * 100.0) / total_wins,
+                skipped_music_wins,
+                len(candidates),
+            )
         if end >= n:
             break
         pos += hop_n
+    if total_wins >= 10:
+        log_d.info(
+            "Pass 1 complete in %.1fs (%d/%d windows scanned, %d pure-music skipped)",
+            time.monotonic() - t_p1,
+            win_i - skipped_music_wins,
+            win_i,
+            skipped_music_wins,
+        )
 
     # Pass 2: Targeted RES-VAD isolated speech bursts (when paired Line-In AEC is active)
-    if clean_16k is not None and active_mask is not None and clean_16k.size == mic_16k.size and np.any(active_mask):
-        vad_probs = _score_silero_vad_curve(clean_16k, active_mask)
+    if has_clean_vad and pre_vad_probs is not None and clean_16k is not None and active_mask is not None:
+        t_p2 = time.monotonic()
         bursts = _simulate_tier2_vad_utterances(
-            src_audio, clean_16k, active_mask, vad_probs=vad_probs, vad_threshold=0.35
+            src_audio, clean_16k, active_mask, vad_probs=pre_vad_probs, vad_threshold=0.35
         )
         for t0, t1, _clip in bursts:
             s_i0 = max(0, int(round((t0 - 0.35) * SAMPLE_RATE_16K)))
             s_i1 = min(n, int(round((t1 + 0.35) * SAMPLE_RATE_16K)))
             _scan_slice(s_i0, s_i1, edge_bonus=2.0)
+        if bursts:
+            log_d.info("Pass 2 RES-VAD bursts complete in %.1fs (%d burst(s))", time.monotonic() - t_p2, len(bursts))
 
     # Deduplicate overlapping detections within +/- 1.7s, preferring centered + fuller transcripts
     candidates.sort(key=lambda item: item[1].offset_sec)
@@ -1365,6 +1460,8 @@ def run_streaming_sweep(
     fast_whisper: Any,
     quick: bool = False,
     audit_wake_words: Sequence[str] | None = None,
+    precomputed_base_aec: tuple[np.ndarray, np.ndarray | None, np.ndarray | None] | None = None,
+    skip_multi_aec: bool = False,
 ) -> tuple[CandidateResult, list[CandidateResult], dict[str, tuple[np.ndarray, np.ndarray]]]:
     """Sweep wake models, thresholds, and (when ref exists) AEC RES + VAD parameters on real audio."""
     base_wake_word = str(base_cfg.get("wakeWord") or "hey armory").strip().lower()
@@ -1377,9 +1474,21 @@ def run_streaming_sweep(
 
     has_active_ref = ref_coverage >= 0.02 and ref_16k.size == mic_16k.size
     if has_active_ref:
-        lin_base, cln_base, act_base = run_aec_offline(
-            mic_16k, ref_16k, res_over_sub=base_over_sub, res_g_min=base_g_min
-        )
+        if (
+            precomputed_base_aec is not None
+            and precomputed_base_aec[1] is not None
+            and precomputed_base_aec[2] is not None
+            and precomputed_base_aec[0].size == mic_16k.size
+        ):
+            lin_base, cln_base, act_base = (
+                precomputed_base_aec[0],
+                precomputed_base_aec[1],
+                precomputed_base_aec[2],
+            )
+        else:
+            lin_base, cln_base, act_base = run_aec_offline(
+                mic_16k, ref_16k, res_over_sub=base_over_sub, res_g_min=base_g_min
+            )
     else:
         lin_base = mic_16k
         cln_base = mic_16k
@@ -1467,21 +1576,24 @@ def run_streaming_sweep(
         return hit_cmds, false_ducks
 
     # Precompute Tier-2 AEC-VAD bursts per (res_over_sub, res_g_min, aec_vad_threshold) when paired ref exists
-    aec_pairs: list[tuple[float, float]] = (
-        [(base_over_sub, base_g_min), (0.85, 0.20), (1.15, 0.20)]
-        if quick
-        else [
-            (0.85, 0.14),
-            (0.85, 0.20),
-            (1.00, 0.14),
-            (1.00, 0.20),
-            (1.00, 0.26),
-            (1.15, 0.20),
-            (1.25, 0.20),
-        ]
-    )
-    if (base_over_sub, base_g_min) not in aec_pairs:
-        aec_pairs.insert(0, (base_over_sub, base_g_min))
+    if skip_multi_aec:
+        aec_pairs: list[tuple[float, float]] = [(base_over_sub, base_g_min)]
+    else:
+        aec_pairs = (
+            [(base_over_sub, base_g_min), (0.85, 0.20), (1.15, 0.20)]
+            if quick
+            else [
+                (0.85, 0.14),
+                (0.85, 0.20),
+                (1.00, 0.14),
+                (1.00, 0.20),
+                (1.00, 0.26),
+                (1.15, 0.20),
+                (1.25, 0.20),
+            ]
+        )
+        if (base_over_sub, base_g_min) not in aec_pairs:
+            aec_pairs.insert(0, (base_over_sub, base_g_min))
 
     vad_thrs = sorted({base_aec_vad, 0.36, 0.42, 0.48})
     wake_thrs = sorted({base_wake_thr, 0.30, 0.34, 0.38, 0.42, 0.46})
@@ -1490,11 +1602,25 @@ def run_streaming_sweep(
     # Map (over_sub, g_min, vad_thr) -> list of verified (t0, t1, clip) utterances
     tier2_vad_cache: dict[tuple[float, float, float], list[tuple[float, float, np.ndarray]]] = {}
     if has_active_ref:
+        extra_pairs = [
+            (ov, gm) for ov, gm in aec_pairs
+            if not (abs(ov - base_over_sub) < 1e-6 and abs(gm - base_g_min) < 1e-6)
+        ]
+        # Evaluate all non-baseline (over_sub, g_min) pairs in ONE vectorized Stage-1+RES pass
+        multi_lin: np.ndarray | None = None
+        multi_cln: dict[tuple[float, float], np.ndarray] = {}
+        multi_act: np.ndarray | None = None
+        if extra_pairs:
+            multi_lin, multi_cln, multi_act = run_aec_offline_multi(mic_16k, ref_16k, extra_pairs)
+
         for ov, gm in aec_pairs:
             if abs(ov - base_over_sub) < 1e-6 and abs(gm - base_g_min) < 1e-6:
                 lin_c, cln_c, act_c = lin_base, cln_base, act_base
             else:
-                lin_c, cln_c, act_c = run_aec_offline(mic_16k, ref_16k, res_over_sub=ov, res_g_min=gm)
+                k_pair = (round(float(ov), 4), round(float(gm), 4))
+                lin_c = multi_lin if multi_lin is not None else lin_base
+                cln_c = multi_cln.get(k_pair, cln_base)
+                act_c = multi_act if multi_act is not None else act_base
             vad_probs = _score_silero_vad_curve(cln_c, act_c)
             for vt in vad_thrs:
                 tier2_vad_cache[(ov, gm, vt)] = _simulate_tier2_vad_utterances(
@@ -3115,6 +3241,7 @@ def run_audit(
     queue_notify: bool = True,
     max_minutes: float = 0.0,
     sweep_quick: bool = False,
+    force_sweep: bool = False,
     wake_word_override: str = "",
 ) -> dict[str, Any]:
     """Execute the full overnight voice dissection, sweep, reporting, and optional safe apply."""
@@ -3428,6 +3555,26 @@ def run_audit(
 
     log.info("Dissected %d spoken wake-word command(s) across %.1f min of audio.", len(all_commands), mic_cat.size / (60.0 * SAMPLE_RATE_16K))
 
+    # Pre-score clicker clips with already-loaded heavy_whisper before unloading it (avoids reloading medium.en)
+    precomputed_heavy_refs: dict[str, tuple[str, float | None]] = {}
+    if pair_dir is None and whisper_model_name == "medium.en":
+        try:
+            try:
+                from .nightly_asr_shadow import _whisper_decode as _sh_decode, load_day_clicker_clips as _sh_load
+                from .room_voice import build_remote_mic_prompt as _sh_prompt
+            except ImportError:
+                from nightly_asr_shadow import _whisper_decode as _sh_decode, load_day_clicker_clips as _sh_load  # type: ignore[no-redef]
+                from room_voice import build_remote_mic_prompt as _sh_prompt  # type: ignore[no-redef]
+            day_clips = _sh_load(root_dir, target_date)
+            if day_clips:
+                p_txt, p_hw = _sh_prompt("jarvis", [])
+                for cl in day_clips:
+                    rt, rlp, _ = _sh_decode(heavy_whisper, cl["left"], p_txt, p_hw, beam=5)
+                    precomputed_heavy_refs[cl["stem"]] = (rt, rlp)
+                log.info("Pre-scored %d clicker clip(s) with loaded medium.en (reused in shadow audit).", len(precomputed_heavy_refs))
+        except Exception as exc:
+            log.warning("Clicker heavy pre-score skipped: %s", exc)
+
     if whisper_model_name == "small.en":
         fast_whisper = heavy_whisper
     else:
@@ -3438,7 +3585,23 @@ def run_audit(
         log.info("Loading fast live-equivalent Whisper small.en for Tier-2 verification...")
         fast_whisper, _fast_dev = _load_whisper_model("small.en")
 
-    # 5. Streaming parameter sweep
+    # 5. Live scorecard check first -> skip multi-pass AEC grid sweep on 100% clean nights!
+    has_live_events = any(ev.get("kind") in ("wake_tier1", "utterance") for ev in live_events)
+    live_scorecard = match_live_events(all_commands, live_events) if has_live_events else None
+    is_clean_night = bool(
+        live_scorecard is not None
+        and int(live_scorecard.get("missed") or 0) == 0
+        and int(live_scorecard.get("falseDucks") or 0) == 0
+        and int(live_scorecard.get("falseEmits") or 0) == 0
+        and not force_sweep
+    )
+    if is_clean_night:
+        log.info(
+            "Clean-night fast-path: %d/%d caught, 0 misses, 0 false triggers — skipping 6-pair AEC sweep (reusing baseline AEC).",
+            live_scorecard["landed"],
+            live_scorecard["totalCommands"],
+        )
+
     baseline_cand, leaderboard, oww_curves = run_streaming_sweep(
         mic_cat,
         ref_cat,
@@ -3449,12 +3612,13 @@ def run_audit(
         fast_whisper=fast_whisper,
         quick=sweep_quick,
         audit_wake_words=audit_wake_words,
+        precomputed_base_aec=(lin_cat, cln_cat, act_cat),
+        skip_multi_aec=is_clean_night,
     )
 
     # 6. Scorecard: prefer real live voice_events.jsonl when available, else baseline streaming replay
-    has_live_events = any(ev.get("kind") in ("wake_tier1", "utterance") for ev in live_events)
-    if has_live_events:
-        scorecard = match_live_events(all_commands, live_events)
+    if live_scorecard is not None:
+        scorecard = live_scorecard
     else:
         # Annotate commands with baseline replay outcomes reusing the already-computed OWW curve
         base_model = baseline_cand.wake_model
@@ -3508,13 +3672,7 @@ def run_audit(
             "score": baseline_cand.score,
         }
 
-    # Free fast_whisper before clicker shadow audit loads models sequentially (4 GB VRAM ceiling)
-    del fast_whisper
-    gc.collect()
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
-
-    # 6b. Shadow model comparison on daily clicker clips (after main dissection & sweep; GPU freed safely)
+    # 6b. Shadow model comparison on daily clicker clips (reuses precomputed medium.en refs + loaded small.en)
     asr_shadow: dict[str, Any] = {}
     if pair_dir is None:
         try:
@@ -3523,12 +3681,18 @@ def run_audit(
                 target_date=target_date,
                 live_events=live_events,
                 heavy_whisper=None,
-                fast_whisper=None,
+                fast_whisper=fast_whisper,
+                precomputed_heavy_refs=precomputed_heavy_refs,
                 dry_run=not queue_notify,
             )
         except Exception as exc:
             log.warning("Clicker shadow audit failed (non-fatal): %s", exc)
             asr_shadow = {}
+
+    del fast_whisper
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
     # 7. Safe bounded auto-apply (or propose-only for pre-07:30 AI review)
     winner, delta, reason = select_safe_auto_apply(
@@ -3631,7 +3795,18 @@ def run_audit(
             ai_review_p.write_text(json.dumps(review_payload, indent=2), encoding="utf-8")
             summary["pendingAiReview"] = str(ai_review_p)
         else:
-            ai_review_p.unlink(missing_ok=True)
+            if ai_review_p.is_file():
+                try:
+                    prev_rev = json.loads(ai_review_p.read_text(encoding="utf-8"))
+                    if not prev_rev.get("reviewed"):
+                        prev_date = str(prev_rev.get("date") or "unknown")
+                        arch_p = audits_dir / f"{prev_date}_unreviewed_ai_review.json"
+                        ai_review_p.replace(arch_p)
+                        log.warning("Archived unreviewed pending_ai_review.json (%s) -> %s", prev_date, arch_p.name)
+                    else:
+                        ai_review_p.unlink(missing_ok=True)
+                except Exception:
+                    ai_review_p.unlink(missing_ok=True)
 
     log.info(
         "Audit complete in %.1fs -> %s (landed %d/%d, score=%.1f)",
@@ -3676,6 +3851,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-queue-notify", action="store_true", help="Do not queue pending_morning_notify.json")
     parser.add_argument("--max-minutes", type=float, default=0.0, help="Optional cap on audio minutes (0 = unlimited)")
     parser.add_argument("--sweep-quick", action="store_true", help="Use reduced AEC sweep grid for fast verification")
+    parser.add_argument("--force-sweep", action="store_true", help="Run full multi-pair AEC sweep even on 100%% clean nights")
     parser.add_argument("--wake-word", type=str, default="", help="Override wake phrase(s) to audit (default: live config + wake_tier1 logs)")
     args = parser.parse_args(argv)
 
@@ -3727,6 +3903,7 @@ def main(argv: list[str] | None = None) -> int:
         queue_notify=not bool(args.no_queue_notify),
         max_minutes=float(args.max_minutes or 0.0),
         sweep_quick=bool(args.sweep_quick),
+        force_sweep=bool(args.force_sweep),
         wake_word_override=str(args.wake_word or ""),
     )
     compact = {k: v for k, v in summary.items() if k not in ("leaderboard", "commands")}

@@ -364,6 +364,7 @@ def run_clicker_shadow_audit(
     live_events: Sequence[dict[str, Any]] | None = None,
     heavy_whisper: Any | None = None,
     fast_whisper: Any | None = None,
+    precomputed_heavy_refs: dict[str, tuple[str, float | None]] | None = None,
     dry_run: bool = False,
 ) -> dict[str, Any]:
     """Run offline sequential GPU/CPU shadow comparison on `target_date`'s clicker clips."""
@@ -408,14 +409,24 @@ def run_clicker_shadow_audit(
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
 
-    # 3. Referee pass (medium.en, beam=5) — reuse heavy_whisper if passed, or load+unload sequentially
-    owns_heavy = heavy_whisper is None
-    ref_mdl = heavy_whisper if heavy_whisper is not None else _load_whisper_model("medium.en")[0]
+    # 3. Referee pass (medium.en, beam=5) — reuse precomputed_heavy_refs or heavy_whisper when available
+    pre_refs = precomputed_heavy_refs or {}
+    need_heavy_idxs = [
+        idx for idx, r in enumerate(records)
+        if (r["stem"] not in pre_refs) or (not _is_valid(pre_refs[r["stem"]][0]) and idx in kim_audios)
+    ]
+    owns_heavy = heavy_whisper is None and bool(need_heavy_idxs)
+    ref_mdl = heavy_whisper if heavy_whisper is not None else (_load_whisper_model("medium.en")[0] if need_heavy_idxs else None)
     for idx, r in enumerate(records):
-        rt, rlp, _ = _whisper_decode(ref_mdl, r["left"], prompt, hotwords, beam=5)
+        if r["stem"] in pre_refs:
+            rt, rlp = pre_refs[r["stem"]]
+        elif ref_mdl is not None:
+            rt, rlp, _ = _whisper_decode(ref_mdl, r["left"], prompt, hotwords, beam=5)
+        else:
+            rt, rlp = "", None
         if rlp is not None and rlp < -0.95:
             rt = ""
-        if not _is_valid(rt) and idx in kim_audios:
+        if not _is_valid(rt) and idx in kim_audios and ref_mdl is not None:
             rt_k, rlp_k, _ = _whisper_decode(ref_mdl, kim_audios[idx], prompt, hotwords, beam=5)
             if rlp_k is not None and rlp_k < -0.95:
                 rt_k = ""
@@ -428,7 +439,7 @@ def run_clicker_shadow_audit(
             and not _is_valid(r["para_txt"])
             and not _is_valid(rt)
         )
-    if owns_heavy:
+    if owns_heavy and ref_mdl is not None:
         del ref_mdl
         gc.collect()
         if torch.cuda.is_available():

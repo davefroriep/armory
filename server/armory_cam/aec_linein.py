@@ -96,6 +96,7 @@ class LineInAecProcessor:
         res_taps: int = 18,               # 18 * 16 ms = 288 ms spectral reverb tail
         res_over_sub: float = 1.00,
         res_g_min: float = 0.20,
+        extra_res_pairs: list[tuple[float, float]] | None = None,
         active_ref_rms_threshold: float = 0.001,    # -60 dBFS (clears 100% of Denon-OFF Realtek noise floor)
         idle_hold_sec: float = 1.5,
         ref_stale_sec: float = 3.0,
@@ -112,6 +113,15 @@ class LineInAecProcessor:
         self._res_taps = max(4, min(28, int(res_taps)))
         self._res_over_sub = float(res_over_sub)
         self._res_g_min = float(res_g_min)
+        self._extra_res_pairs: list[tuple[float, float]] = [
+            (float(ov), float(gm)) for ov, gm in (extra_res_pairs or [])
+        ]
+        if self._extra_res_pairs:
+            self._extra_over_sub = np.array([p[0] for p in self._extra_res_pairs], dtype=np.float32)
+            self._extra_g_min = np.array([p[1] for p in self._extra_res_pairs], dtype=np.float32)
+        else:
+            self._extra_over_sub = np.zeros(0, dtype=np.float32)
+            self._extra_g_min = np.zeros(0, dtype=np.float32)
         self._ref_rms_thr = float(active_ref_rms_threshold)
         self._idle_hold_blocks = max(10, int(round(float(idle_hold_sec) * SAMPLE_RATE_16K / BLOCK_SAMPLES)))
         self._ref_stale_sec = max(0.5, float(ref_stale_sec))
@@ -162,6 +172,15 @@ class LineInAecProcessor:
             self._res_r_prev = np.zeros(BLOCK_SAMPLES, dtype=np.float32)
             self._res_ola_tail = np.zeros(BLOCK_SAMPLES, dtype=np.float32)
             self._gain_smooth = np.ones(FREQ_BINS, dtype=np.float32)
+            if self._extra_res_pairs:
+                k_extra = len(self._extra_res_pairs)
+                self._extra_ola_tail = np.zeros((k_extra, BLOCK_SAMPLES), dtype=np.float32)
+                self._extra_gain_smooth = np.ones((k_extra, FREQ_BINS), dtype=np.float32)
+            else:
+                self._extra_ola_tail = None
+                self._extra_gain_smooth = None
+            self._extra_block_buf: list[np.ndarray] = []
+            self._last_extra_clean: list[np.ndarray] = []
 
             # Auto-delay GCC-PHAT calibration rolling window (~1.5 s)
             self._cal_len = 24_576
@@ -198,6 +217,10 @@ class LineInAecProcessor:
         self._res_r_prev.fill(0)
         self._res_ola_tail.fill(0)
         self._gain_smooth.fill(1.0)
+        if self._extra_ola_tail is not None:
+            self._extra_ola_tail.fill(0)
+        if self._extra_gain_smooth is not None:
+            self._extra_gain_smooth.fill(1.0)
         self._res_frames = 0
         self._dt_streak = 0
         self._low_erle_blocks = 0
@@ -460,6 +483,24 @@ class LineInAecProcessor:
         clean_cur = (self._res_ola_tail + y_frame[:BLOCK_SAMPLES]).astype(np.float32)
         self._res_ola_tail = y_frame[BLOCK_SAMPLES:].copy()
 
+        # Optional vectorized Stage-2 RES sweep across extra (over_sub, g_min) pairs sharing
+        # the exact same Stage-1 PBFDAF + RES power spectra (zero overhead on live audio).
+        if self._extra_res_pairs and self._extra_gain_smooth is not None and self._extra_ola_tail is not None:
+            if r_tot > 1e-6:
+                post_k = np.maximum(0.0, E_sm[None, :] - self._extra_over_sub[:, None] * Eh_sm[None, :])
+                g_k = np.clip(np.sqrt(post_k / (E_sm[None, :] + 1e-9)), self._extra_g_min[:, None], 1.0)
+            else:
+                g_k = np.ones((len(self._extra_res_pairs), FREQ_BINS), dtype=np.float32)
+            self._extra_gain_smooth = np.where(
+                g_k > self._extra_gain_smooth,
+                0.72 * g_k + 0.28 * self._extra_gain_smooth,
+                0.38 * g_k + 0.62 * self._extra_gain_smooth,
+            ).astype(np.float32)
+            y_k = np.fft.irfft(Ef[None, :] * self._extra_gain_smooth, FFT_SIZE, axis=1).astype(np.float32) * self._win[None, :]
+            c_k = (self._extra_ola_tail + y_k[:, :BLOCK_SAMPLES]).astype(np.float32)
+            self._extra_ola_tail = y_k[:, BLOCK_SAMPLES:].copy()
+            self._extra_block_buf.append(c_k)
+
         # Track live ERLE only on pure-echo frames (not during double-talk speech)
         if not is_dt and r_tot > 1e-6:
             d_p = float(np.mean(d_cur * d_cur))
@@ -501,6 +542,7 @@ class LineInAecProcessor:
             if not has_ref:
                 self._active = False
                 self._last_aligned_ref = np.zeros(0, dtype=np.float32)
+                self._last_extra_clean = [mic for _ in self._extra_res_pairs]
                 return mic, mic, False
 
             if ref_rms >= self._ref_rms_thr:
@@ -515,7 +557,10 @@ class LineInAecProcessor:
                     self._mic_pending = np.zeros(0, dtype=np.float32)
                     self._ref_pending = np.zeros(0, dtype=np.float32)
                     self._res_ola_tail.fill(0)
+                    if self._extra_ola_tail is not None:
+                        self._extra_ola_tail.fill(0)
                 self._last_aligned_ref = np.zeros(0, dtype=np.float32)
+                self._last_extra_clean = [mic for _ in self._extra_res_pairs]
                 return mic, mic, False
 
             if not self._active and abs(self._gap_ema - self._target_lag) > 128.0:
@@ -547,10 +592,12 @@ class LineInAecProcessor:
             if n_blocks == 0:
                 self._mic_pending = m_buf
                 self._ref_pending = r_buf
+                self._last_extra_clean = [mic for _ in self._extra_res_pairs]
                 return mic, mic, True
 
             lin_parts: list[np.ndarray] = []
             cln_parts: list[np.ndarray] = []
+            self._extra_block_buf = []
             for b in range(n_blocks):
                 a = b * BLOCK_SAMPLES
                 e_blk, c_blk = self._process_block_256_locked(
@@ -563,7 +610,16 @@ class LineInAecProcessor:
             rem = n_blocks * BLOCK_SAMPLES
             self._mic_pending = m_buf[rem:].copy()
             self._ref_pending = r_buf[rem:].copy()
+            if self._extra_res_pairs and self._extra_block_buf:
+                stacked = np.concatenate(self._extra_block_buf, axis=1)
+                self._last_extra_clean = [stacked[j] for j in range(len(self._extra_res_pairs))]
+            else:
+                self._last_extra_clean = []
             return np.concatenate(lin_parts), np.concatenate(cln_parts), True
+
+    def last_extra_clean_16k(self) -> list[np.ndarray]:
+        """Return the extra RES pair outputs produced by the latest `process_mic_frame` call."""
+        return self._last_extra_clean
 
     def last_aligned_ref_16k(self) -> np.ndarray:
         """Return the PLL-aligned 16 kHz reference slice from the most recent active mic frame."""

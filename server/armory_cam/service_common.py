@@ -355,18 +355,22 @@ def configure_service_logging(root_dir: Path, service_name: str) -> logging.Logg
     logs_dir = Path(root_dir) / "logs"
     logs_dir.mkdir(parents=True, exist_ok=True)
     log_file = logs_dir / f"{service_name}.log"
+    handlers: list[logging.Handler] = [
+        logging.handlers.RotatingFileHandler(
+            log_file,
+            maxBytes=5 * 1024 * 1024,
+            backupCount=3,
+            encoding="utf-8",
+        ),
+    ]
+    # Under armory_supervisor.mjs, stdout is piped to <svc>_stdout.log; skip mirroring
+    # Python logger records to stdout so every line isn't written twice to spinning S:\.
+    if not os.environ.get("ARMORY_SUPERVISOR_PID", "").strip():
+        handlers.append(logging.StreamHandler(sys.stdout))
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(message)s",
-        handlers=[
-            logging.handlers.RotatingFileHandler(
-                log_file,
-                maxBytes=5 * 1024 * 1024,
-                backupCount=3,
-                encoding="utf-8",
-            ),
-            logging.StreamHandler(sys.stdout),
-        ],
+        handlers=handlers,
         force=True,
     )
     logging.getLogger("werkzeug").setLevel(logging.WARNING)

@@ -2,6 +2,7 @@ import { execFile, execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
+import https from "node:https";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,9 +19,15 @@ const LOW_TIER_DELAY_MS = Number(process.env.ARMORY_LOW_TIER_DELAY_MS ?? 2500);
 const REQUESTED_CONTROL_PORT = Number(process.env.ARMORY_SUPERVISOR_PORT ?? 8771);
 const SUPERVISOR_SECRET = crypto.randomBytes(24).toString("hex");
 const HEALTH_WATCHDOG_INTERVAL_MS = Number(process.env.ARMORY_HEALTH_WATCHDOG_MS ?? 15_000);
+const STATE_HEARTBEAT_MS = Number(process.env.ARMORY_STATE_HEARTBEAT_MS ?? 300_000);
 const HEALTH_PROBE_TIMEOUT_MS = 2500;
 const HEALTH_STARTUP_GRACE_MS = Number(process.env.ARMORY_HEALTH_STARTUP_GRACE_MS ?? 30_000);
 const HEALTH_FAIL_THRESHOLD = 3;
+const RSS_WARN_MB = Number(process.env.ARMORY_RSS_WARN_MB ?? 1536);
+const CRASH_LOOP_WINDOW_MS = 10 * 60_000;
+const CRASH_LOOP_THRESHOLD = 3;
+const NTFY_COOLDOWN_MS = 30 * 60_000;
+const NTFY_TOPIC = "FroriepAntigravity";
 const GATEWAY_COLD_START_WAIT_MS = Number(process.env.ARMORY_GATEWAY_COLD_WAIT_MS ?? 5000);
 const GATEWAY_READY_DEPS = ["hub", "voice", "recorder"];
 
@@ -77,6 +84,90 @@ function rotateLogIfNeeded(logPath) {
       if (fs.existsSync(prev)) fs.unlinkSync(prev);
       fs.renameSync(logPath, prev);
     }
+  } catch {}
+}
+
+class RotatingLogSink {
+  constructor(logPath, maxBytes = MAX_LOG_BYTES, onErr = null) {
+    this.logPath = logPath;
+    this.maxBytes = maxBytes;
+    this.onErr = onErr;
+    this.bytesWritten = 0;
+    this.stream = null;
+    this._open();
+  }
+  _open() {
+    rotateLogIfNeeded(this.logPath);
+    try {
+      this.bytesWritten = fs.existsSync(this.logPath) ? fs.statSync(this.logPath).size : 0;
+    } catch {
+      this.bytesWritten = 0;
+    }
+    this.stream = fs.createWriteStream(this.logPath, { flags: "a" });
+    this.stream.on("error", (err) => {
+      if (typeof this.onErr === "function") this.onErr(err);
+    });
+  }
+  write(chunk) {
+    if (!chunk || !chunk.length) return;
+    if (this.bytesWritten + chunk.length > this.maxBytes) {
+      this._rotateNow();
+    }
+    try {
+      this.stream?.write(chunk);
+      this.bytesWritten += chunk.length;
+    } catch {}
+  }
+  _rotateNow() {
+    try {
+      this.stream?.end();
+    } catch {}
+    this.stream = null;
+    try {
+      const prev = `${this.logPath}.prev`;
+      if (fs.existsSync(prev)) fs.unlinkSync(prev);
+      if (fs.existsSync(this.logPath)) fs.renameSync(this.logPath, prev);
+    } catch {}
+    this._open();
+  }
+  end() {
+    try {
+      this.stream?.end();
+    } catch {}
+    this.stream = null;
+  }
+}
+
+const lastNtfyByKey = new Map();
+function sendSupervisorNtfy(key, title, message, url = "http://192.168.1.152:8766/") {
+  if (process.env.ARMORY_SUPERVISOR_NO_NTFY === "1" || REQUESTED_CONTROL_PORT === 0) return;
+  const now = Date.now();
+  const prev = lastNtfyByKey.get(key) || 0;
+  if (now - prev < NTFY_COOLDOWN_MS) return;
+  lastNtfyByKey.set(key, now);
+  try {
+    const body = Buffer.from(String(message), "utf8");
+    const req = https.request(
+      {
+        hostname: "ntfy.sh",
+        path: `/${NTFY_TOPIC}`,
+        method: "POST",
+        timeout: 8000,
+        headers: {
+          Title: title,
+          Priority: "high",
+          Tags: "warning,rotating_light",
+          Click: url,
+          "Content-Type": "text/plain; charset=utf-8",
+          "Content-Length": String(body.length),
+        },
+      },
+      (res) => res.resume()
+    );
+    req.on("error", () => {});
+    req.on("timeout", () => req.destroy());
+    req.write(body);
+    req.end();
   } catch {}
 }
 
@@ -290,6 +381,8 @@ const workerStates = {};
 let controlQueue = Promise.resolve();
 let healthWatchdogTimer = null;
 let healthWatchdogRunning = false;
+let lastRssHeartbeatMs = 0;
+const lastRssWarnByWorker = new Map();
 
 function persistSupervisorState() {
   const payload = {
@@ -420,6 +513,7 @@ function superviseWorker(spec, opts = {}) {
   let healthFailStreak = 0;
   let retryTimer = null;
   let startupTimer = null;
+  const crashTimestamps = [];
 
   workerStates[spec.name] = {
     status: "pending",
@@ -431,6 +525,7 @@ function superviseWorker(spec, opts = {}) {
     watchdogRestarts: 0,
     startedAt: null,
     rssMb: null,
+    degraded: [],
     healthFailStreak: 0,
     lastHealthOkAt: null,
     lastHealthError: null,
@@ -452,9 +547,7 @@ function superviseWorker(spec, opts = {}) {
       clearTimeout(startupTimer);
       startupTimer = null;
     }
-    rotateLogIfNeeded(outLogPath);
-    const outStream = fs.createWriteStream(outLogPath, { flags: "a" });
-    outStream.on("error", (err) => {
+    const outSink = new RotatingLogSink(outLogPath, MAX_LOG_BYTES, (err) => {
       logSup(`Log stream error for ${spec.name}: ${err.message}`);
     });
     const startedMs = Date.now();
@@ -489,6 +582,7 @@ function superviseWorker(spec, opts = {}) {
       watchdogRestarts,
       startedAt: new Date(startedMs).toISOString(),
       rssMb: null,
+      degraded: [],
       healthFailStreak: 0,
       lastHealthOkAt: prevState.lastHealthOkAt ?? null,
       lastHealthError: null,
@@ -501,9 +595,11 @@ function superviseWorker(spec, opts = {}) {
     persistSupervisorState();
     logSup(`Started ${spec.name} (pid=${child.pid}, tier=${spec.tier}, priority=${spec.priority})`);
 
-    child.stdout.pipe(outStream, { end: false });
-    child.stderr.pipe(outStream, { end: false });
+    child.stdout.on("data", (chunk) => {
+      outSink.write(chunk);
+    });
     child.stderr.on("data", (chunk) => {
+      outSink.write(chunk);
       const text = stderrCarry + String(chunk || "");
       const parts = text.split(/\r?\n/);
       stderrCarry = parts.pop() || "";
@@ -529,7 +625,7 @@ function superviseWorker(spec, opts = {}) {
         currentChild = null;
       }
       try {
-        outStream.end();
+        outSink.end();
       } catch {}
       const uptimeSec = Math.round(((Date.now() - startedMs) / 1000) * 10) / 10;
       const lastRssMb = workerStates[spec.name]?.rssMb ?? null;
@@ -540,6 +636,19 @@ function superviseWorker(spec, opts = {}) {
       }
 
       restarts += 1;
+      const nowCrashMs = Date.now();
+      crashTimestamps.push(nowCrashMs);
+      while (crashTimestamps.length > 0 && nowCrashMs - crashTimestamps[0] > CRASH_LOOP_WINDOW_MS) {
+        crashTimestamps.shift();
+      }
+      if (crashTimestamps.length >= CRASH_LOOP_THRESHOLD) {
+        const alertMsg =
+          `Armory worker '${spec.name}' crashed ${crashTimestamps.length}x in 10m ` +
+          `(code=${code}${exitHex ? ` [${exitHex}]` : ""}, uptime=${uptimeSec.toFixed(1)}s).` +
+          (stderrTail.length > 0 ? ` Last stderr: ${stderrTail.slice(-2).join(" | ")}` : "");
+        logSup(`ALERT [CRASH-LOOP] ${alertMsg}`);
+        sendSupervisorNtfy(`crashloop:${spec.name}`, `Armory Crash Loop: ${spec.name}`, alertMsg);
+      }
       if (uptimeSec >= 60) {
         backoffMs = 2000;
       }
@@ -656,15 +765,21 @@ function superviseWorker(spec, opts = {}) {
       pid: currentChild?.pid || null,
       startedMs: currentStartedMs,
       healthFailStreak,
-      setHealthOk: (rssMb) => {
-        healthFailStreak = 0;
+      setHealthOk: (rssMb, degradedList = []) => {
         const st = workerStates[spec.name];
+        const prevFail = healthFailStreak;
+        const prevDeg = JSON.stringify(st?.degraded || []);
+        const nextDegArr = Array.isArray(degradedList) ? degradedList.map(String) : [];
+        const nextDeg = JSON.stringify(nextDegArr);
+        healthFailStreak = 0;
         if (st) {
           st.healthFailStreak = 0;
           st.lastHealthOkAt = new Date().toISOString();
           st.lastHealthError = null;
+          st.degraded = nextDegArr;
           if (rssMb !== null && rssMb !== undefined) st.rssMb = rssMb;
         }
+        return prevFail > 0 || prevDeg !== nextDeg;
       },
       recordHealthFailure: (errMsg, rssMb) => {
         healthFailStreak += 1;
@@ -702,39 +817,59 @@ async function runHealthWatchdogTick() {
   if (shuttingDown || healthWatchdogRunning) return;
   healthWatchdogRunning = true;
   try {
-    const rssMap = await snapshotProcessRssMbMap();
     const nowMs = Date.now();
+    const heartbeatDue = lastRssHeartbeatMs === 0 || nowMs - lastRssHeartbeatMs >= STATE_HEARTBEAT_MS;
+    const rssMap = heartbeatDue ? await snapshotProcessRssMbMap() : new Map();
+    if (heartbeatDue) {
+      lastRssHeartbeatMs = nowMs;
+    }
+    let stateChanged = heartbeatDue;
     const toRestart = [];
     const probes = [];
 
     for (const [name, ctrl] of workerControllers.entries()) {
       const info = ctrl.getRuntimeInfo();
-      const rssMb = info.pid ? (rssMap.get(info.pid) ?? null) : null;
-      if (rssMb !== null) info.updateRss(rssMb);
-      if (name === "gateway" || disabledSet.has(name)) continue;
+      const rssMb = info.pid && rssMap.size > 0 ? (rssMap.get(info.pid) ?? null) : null;
+      if (rssMb !== null) {
+        info.updateRss(rssMb);
+        if (rssMb >= RSS_WARN_MB) {
+          const lastW = lastRssWarnByWorker.get(name) || 0;
+          if (nowMs - lastW >= 30 * 60_000) {
+            lastRssWarnByWorker.set(name, nowMs);
+            logSup(`WARN [RSS-LEAK] Worker ${name} (pid=${info.pid}) high memory: ${rssMb}MB (>= ${RSS_WARN_MB}MB)`);
+          }
+        }
+      }
+      if (disabledSet.has(name)) continue;
       if (!info.child || info.child._intentionalStop || workerStates[name]?.status !== "running") continue;
       const port = WORKER_PORTS[name];
       if (!port) continue;
       const uptimeMs = info.startedMs > 0 ? nowMs - info.startedMs : 0;
       if (uptimeMs < HEALTH_STARTUP_GRACE_MS) continue;
 
+      const extraHdrs = name === "gateway" ? { "X-Armory-Supervisor-Secret": SUPERVISOR_SECRET } : {};
       probes.push(
-        loopbackHttpJson(port, "GET", "/internal/health", null, HEALTH_PROBE_TIMEOUT_MS).then((res) => {
+        loopbackHttpJson(port, "GET", "/internal/health", null, HEALTH_PROBE_TIMEOUT_MS, extraHdrs).then((res) => {
           const curInfo = ctrl.getRuntimeInfo();
           if (shuttingDown || !curInfo.child || curInfo.child !== info.child || curInfo.child._intentionalStop) {
             return;
           }
-          const curRss = curInfo.pid ? (rssMap.get(curInfo.pid) ?? workerStates[name]?.rssMb ?? null) : null;
+          const curRss = curInfo.pid && rssMap.size > 0
+            ? (rssMap.get(curInfo.pid) ?? workerStates[name]?.rssMb ?? null)
+            : (workerStates[name]?.rssMb ?? null);
           if (res.status === 200 && Boolean(res.data?.ok)) {
-            curInfo.setHealthOk(curRss);
+            if (curInfo.setHealthOk(curRss, res.data?.degraded || [])) {
+              stateChanged = true;
+            }
           } else {
+            stateChanged = true;
             const errMsg = res.status ? `HTTP ${res.status}` : "timeout/unreachable";
             const streak = curInfo.recordHealthFailure(errMsg, curRss);
             const upSec = (Date.now() - curInfo.startedMs) / 1000;
             if (streak >= HEALTH_FAIL_THRESHOLD) {
-              logSup(
-                `ERROR [HEALTH-WATCHDOG] Worker ${name} unresponsive on /internal/health (${streak}/${HEALTH_FAIL_THRESHOLD} consecutive failures, pid=${curInfo.pid}, uptime=${upSec.toFixed(1)}s, rss=${curRss !== null ? `${curRss}MB` : "?"}, err=${errMsg}); triggering controlled restart!`
-              );
+              const msg = `Worker ${name} unresponsive on /internal/health (${streak}/${HEALTH_FAIL_THRESHOLD} consecutive failures, pid=${curInfo.pid}, uptime=${upSec.toFixed(1)}s, rss=${curRss !== null ? `${curRss}MB` : "?"}, err=${errMsg}); triggering controlled restart!`;
+              logSup(`ERROR [HEALTH-WATCHDOG] ${msg}`);
+              sendSupervisorNtfy(`hang:${name}`, `Armory Health Watchdog Restarted ${name}`, msg);
               curInfo.resetHealthFailStreak();
               toRestart.push(name);
             } else {
@@ -748,7 +883,9 @@ async function runHealthWatchdogTick() {
     }
 
     await Promise.allSettled(probes);
-    persistSupervisorState();
+    if (stateChanged) {
+      persistSupervisorState();
+    }
 
     for (const svcName of toRestart) {
       if (shuttingDown) break;

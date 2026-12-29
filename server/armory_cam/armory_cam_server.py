@@ -6762,11 +6762,17 @@ class ArmoryCamService:
             latest_mt = 0.0
             if out_dir.is_dir():
                 try:
-                    for p in out_dir.glob("raw_*.ts"):
+                    newest_entry = None
+                    newest_name = ""
+                    with os.scandir(out_dir) as it:
+                        for ent in it:
+                            nm = ent.name
+                            if nm.startswith("raw_") and nm.endswith(".ts") and nm > newest_name:
+                                newest_name = nm
+                                newest_entry = ent
+                    if newest_entry is not None:
                         try:
-                            mt = p.stat().st_mtime
-                            if mt > latest_mt:
-                                latest_mt = mt
+                            latest_mt = newest_entry.stat().st_mtime
                         except OSError:
                             pass
                 except OSError:
@@ -6823,6 +6829,7 @@ class ArmoryCamService:
     def _segment_poll_loop(self) -> None:
         last_prune = 0.0
         last_bump = 0.0
+        last_stall_check = 0.0
         while not self._stop_event.is_set():
             now = time.time()
             try:
@@ -6836,10 +6843,12 @@ class ArmoryCamService:
                         self._ingest_closed_segments(cam, now, compute_energy=True)
                     except Exception as exc:
                         self.log.exception("[%s] Segment ingest error: %s", cam.name, exc)
-                try:
-                    self.check_camera_stall_watchdog()
-                except Exception as exc:
-                    self._warn_rate_limited("cam_stall_watchdog", "Camera stall watchdog error: %s", exc)
+                if now - last_stall_check >= 8.0:
+                    last_stall_check = now
+                    try:
+                        self.check_camera_stall_watchdog()
+                    except Exception as exc:
+                        self._warn_rate_limited("cam_stall_watchdog", "Camera stall watchdog error: %s", exc)
                 if need_cams:
                     if now - last_bump > 30.0:
                         last_bump = now
@@ -24237,15 +24246,48 @@ def create_app(service: ArmoryCamService) -> Flask:
     # ------------------------------------------------------------------
     # Loopback-Only Inter-Process Mesh Endpoints (127.0.0.1)
     # ------------------------------------------------------------------
+    health_started_mono = time.monotonic()
+
     @app.get("/internal/health")
     def internal_health() -> Response:
+        uptime_s = round(time.monotonic() - health_started_mono, 1)
+        degraded: list[str] = []
+        try:
+            if service.role == "recorder" and uptime_s >= 60.0:
+                with service.lock:
+                    need_cams = service._cameras_needed_locked()
+                    phys_cams = [c for c in service._physical_cameras() if c.enabled] if need_cams else []
+                    for cam in phys_cams:
+                        if not service._is_source_connected_locked(cam.slug):
+                            degraded.append(f"camera_disconnected:{cam.slug}")
+                        if service.motion_record_247 and cam.rtsp_url:
+                            bp = service._backup_procs.get(cam.slug)
+                            if bp is None or bp.poll() is not None:
+                                degraded.append(f"backup247_stopped:{cam.slug}")
+            elif service.role == "voice" and uptime_s >= 45.0:
+                vx = service.voice.status_dict()
+                if vx.get("enabled") and not vx.get("listening"):
+                    degraded.append("voice_not_listening")
+                v_err = str(vx.get("error") or vx.get("lastError") or "").strip()
+                if v_err:
+                    degraded.append(f"voice_error:{v_err[:80]}")
+            elif service.role == "hub" and uptime_s >= 45.0:
+                denon = getattr(getattr(service, "house_audio", None), "denon", None)
+                if denon is not None and hasattr(denon, "is_telnet_daemon_connected"):
+                    if getattr(denon, "_daemon_thread", None) is not None and not denon.is_telnet_daemon_connected():
+                        degraded.append("denon_telnet_disconnected")
+        except Exception as exc:
+            degraded.append(f"health_check_error:{type(exc).__name__}")
+
         return jsonify(
             {
                 "ok": True,
                 "service": service.role,
                 "role": service.role,
                 "pid": os.getpid(),
+                "uptimeSec": uptime_s,
                 "recording": bool(service.recording),
+                "degraded": degraded,
                 "faulthandlerEnabled": bool(faulthandler.is_enabled()),
             }
         )
