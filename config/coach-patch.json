@@ -470,6 +470,134 @@
           ]
         }
       ]
+    },
+    {
+      "id": "2026-12-28-disney-10k-peak-taper-v1",
+      "planId": "phase1-disney10k",
+      "expiresAfter": "2027-01-08",
+      "label": "Loaded 11-day Disney 10K peak taper (Tue 12/29 REST · 0 two-a-days · dropped Z5 · fresh for Fri Jan 8)",
+      "queuePatch": {
+        "planId": "phase1-disney10k",
+        "stepIndex": 33,
+        "stagedDate": "2026-12-30",
+        "resetStepProgress": true
+      },
+      "planStepOverrides": {
+        "33": {
+          "title": "Wk 6 · Day 3 — Final Lower (Lower 2 Trimmed)",
+          "slots": [
+            {
+              "equipment": "strength",
+              "intervalsType": "WeightTraining",
+              "name": "Strength Train — Wk 6 · Day 3 Lower 2",
+              "description": "FINAL LOWER LIFT (9d out) · Deadlift 2×5 @ 275–295 (RPE 6.5–7) · skip Split Squats · light 2×10 calves · 2×10 Cable Crunch (~30m).",
+              "seconds": 1800
+            }
+          ]
+        },
+        "34": {
+          "title": "Wk 6 · Day 4 — Taper Run #1 · Galloway 3:1 (30m)",
+          "slots": [
+            {
+              "equipment": "treadmill",
+              "programId": "tread-galloway-3-1-30",
+              "intervalsType": "VirtualRun",
+              "name": "Galloway 3:1 (30m)",
+              "description": "Taper Run #1 (Treadmill) · 6 × (3:00/1:00) · cap HR < 158 (5.0–5.2 mph on 3:1 or 2:1 @ 5.5) · includes last-rest T101 0%→1% deck check.",
+              "seconds": 1800
+            }
+          ]
+        },
+        "35": {
+          "title": "Wk 7 · Day 1 — Upper 1 (Taper)",
+          "slots": [
+            {
+              "equipment": "strength",
+              "intervalsType": "WeightTraining",
+              "name": "Strength Train — Wk 7 · Day 1 Upper 1",
+              "description": "Holiday taper · 2 crisp working sets/ex @ RPE 7 (275×5, 5 bench · zero AMRAP grind · ~30m).",
+              "seconds": 1800
+            }
+          ]
+        },
+        "36": {
+          "title": "Wk 7 · Day 2 — Taper Run #2 · Dress Rehearsal (35m)",
+          "slots": [
+            {
+              "equipment": "treadmill",
+              "programId": "tread-galloway-3-1-35",
+              "intervalsType": "VirtualRun",
+              "name": "Galloway 3:1 Dress (35m)",
+              "description": "Taper Run #2 · Outdoor GPS in daylight (swap w/ Sun if needed) · 8 × (3:00/1:00) · race shoes, kit & sodium · cap HR < 160.",
+              "seconds": 2100
+            }
+          ]
+        },
+        "37": {
+          "title": "Wk 7 · Day 3 — Full Rest (Optional 15m Walk)",
+          "slots": [
+            {
+              "equipment": "treadmill",
+              "programId": "tread-free",
+              "intervalsType": "VirtualRun",
+              "name": "Rest Day (Optional 15m Walk)",
+              "description": "Absorb Dress Rehearsal · tap ⋯ → Remove workout for full rest (keeps Tue–Fri locked) or log an easy 15m walk.",
+              "seconds": 900
+            }
+          ]
+        },
+        "38": {
+          "title": "Wk 7 · Day 4 — Upper 2 (Light Taper)",
+          "slots": [
+            {
+              "equipment": "strength",
+              "intervalsType": "WeightTraining",
+              "name": "Strength Train — Wk 7 · Day 4 Upper 2",
+              "description": "Light taper · 2 crisp sets/ex @ RPE 6.5 (~25m, zero grind or soreness).",
+              "seconds": 1500
+            }
+          ]
+        },
+        "39": {
+          "title": "Wk 7 · Day 5 — Taper Run #3 · Shakeout (20m)",
+          "slots": [
+            {
+              "equipment": "treadmill",
+              "programId": "tread-galloway-3-1-20",
+              "intervalsType": "VirtualRun",
+              "name": "Galloway 3:1 Shakeout (20m)",
+              "description": "Taper Run #3 · 4 × (3:00/1:00) easy (~5.0–5.2 mph, HR < 148) · start carb + sodium top-off · bank 8h sleep.",
+              "seconds": 1200
+            }
+          ]
+        },
+        "40": {
+          "title": "Wk 8 · Day 1 — Travel / Expo (Optional 15m Walk)",
+          "slots": [
+            {
+              "equipment": "treadmill",
+              "programId": "tread-free",
+              "intervalsType": "VirtualRun",
+              "name": "Travel / Expo (Optional 15m Walk)",
+              "description": "Skip if flying/doing Expo · stay off feet, electrolytes + carbs, low-fiber dinner by 6 PM, early bed.",
+              "seconds": 900
+            }
+          ]
+        },
+        "41": {
+          "title": "Wk 8 · Day 2 — Disney 10K Race Day (6.2 mi)",
+          "slots": [
+            {
+              "equipment": "treadmill",
+              "programId": "tread-disney-10k",
+              "intervalsType": "VirtualRun",
+              "name": "Disney 10K Race (3:1)",
+              "description": "Race day 6.2 mi · Outdoor GPS · start easy (2:1 or 3:1 @ ~5.1–5.3 mph, HR < 160 Miles 1–3), open up after Mile 4 if fresh.",
+              "seconds": 6000
+            }
+          ]
+        }
+      }
     }
   ]
 }

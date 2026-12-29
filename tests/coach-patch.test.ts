@@ -6,6 +6,7 @@ import {
   PHASE1_PLAN,
   applyPlanOverrides,
   planById,
+  projectPlan,
   registerCustomPlans,
 } from '../src/domain/plan';
 import {
@@ -345,7 +346,7 @@ describe('Remote Coach Patch Sync (zero-APK config & programming)', () => {
     expect(h.getState().programTargets['tread-disney-10k']).toBe(5.5);
     expect(h.getState().planStepOverrides[41]).toBeUndefined();
 
-    // Live config/coach-patch.json applied to an unpatched phase1-disney10k device must leave Step 41 as Disney 10K Race!
+    // Live config/coach-patch.json applied to an unpatched phase1-disney10k device must leave Step 41 as Disney 10K Race on Fri Jan 8!
     const liveFeed = JSON.parse(
       readFileSync(resolve(process.cwd(), 'config/coach-patch.json'), 'utf8'),
     ) as CoachPatchFeed;
@@ -353,11 +354,25 @@ describe('Remote Coach Patch Sync (zero-APK config & programming)', () => {
       queue: { ...DEFAULTS.queue, planId: PHASE1_DISNEY_10K_PLAN.id, stepIndex: 26, stagedDate: '2026-12-22' },
       appliedCoachPatches: [],
     });
-    await applyCoachPatches(liveFeed, { ...h2.deps, todayYmd: () => '2026-12-21' });
+    await applyCoachPatches(liveFeed, { ...h2.deps, todayYmd: () => '2026-12-28' });
     const resolved = applyPlanOverrides(PHASE1_DISNEY_10K_PLAN, h2.getState().planStepOverrides);
+    expect(h2.getState().queue.stepIndex).toBe(33);
+    expect(h2.getState().queue.stagedDate).toBe('2026-12-30');
+    expect(resolved.steps[33].slots[0].name).toContain('Lower 2');
+    expect(resolved.steps[34].slots[0].programId).toBe('tread-galloway-3-1-30');
+    expect(resolved.steps[36].slots[0].programId).toBe('tread-galloway-3-1-35');
+    expect(resolved.steps[39].slots[0].programId).toBe('tread-galloway-3-1-20');
     expect(resolved.steps[41].slots[0].programId).toBe('tread-disney-10k');
-    expect(resolved.steps[32].slots[0].name).toContain('Lower 2');
-    expect(resolved.steps[34].slots[0].programId).toBe('v5x3');
+    const proj = projectPlan(resolved, h2.getState().queue, '2026-12-29', 0);
+    expect(proj[33].date).toBe('2026-12-30');
+    expect(proj[34].date).toBe('2026-12-31');
+    expect(proj[35].date).toBe('2027-01-01');
+    expect(proj[36].date).toBe('2027-01-02');
+    expect(proj[37].date).toBe('2027-01-04');
+    expect(proj[38].date).toBe('2027-01-05');
+    expect(proj[39].date).toBe('2027-01-06');
+    expect(proj[40].date).toBe('2027-01-07');
+    expect(proj[41].date).toBe('2027-01-08');
   });
 
   it('defers minBuild patches without marking seen and retries failed pullFromIntervals cleanly when back online', async () => {
