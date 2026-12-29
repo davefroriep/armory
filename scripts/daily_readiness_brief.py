@@ -13,6 +13,7 @@ from datetime import date, datetime, timedelta
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 import html
+import json
 import os
 from pathlib import Path
 import re
@@ -20,6 +21,7 @@ import smtplib
 import statistics
 import sys
 import time
+import urllib.error
 import urllib.request
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -64,6 +66,14 @@ def has_today_sleep(today: date) -> bool:
         return True
     try:
         athlete_id, api_key = wsb.load_intervals_creds()
+    except (FileNotFoundError, KeyError, json.JSONDecodeError, OSError) as exc:
+        print(
+            f"[ERROR] Intervals.icu credentials error while checking sleep for {d_str}: "
+            f"{type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
+        return False
+    try:
         row = wsb.intervals_request(
             "GET",
             f"/athlete/{athlete_id}/wellness/{d_str}",
@@ -71,8 +81,25 @@ def has_today_sleep(today: date) -> bool:
         )
         if isinstance(row, dict) and row.get("sleepSecs"):
             return True
-    except Exception:
-        pass
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            # Wellness row not created yet -> genuinely not synced yet.
+            return False
+        if exc.code in (401, 403):
+            print(
+                f"[ERROR] Intervals.icu auth error (HTTP {exc.code}) checking sleep for {d_str}: {exc}",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                f"[WARN] Intervals.icu API error (HTTP {exc.code}) checking sleep for {d_str}: {exc}",
+                file=sys.stderr,
+            )
+    except Exception as exc:
+        print(
+            f"[WARN] Intervals.icu sleep check failed for {d_str} ({type(exc).__name__}): {exc}",
+            file=sys.stderr,
+        )
     return False
 
 

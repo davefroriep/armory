@@ -205,7 +205,7 @@ export function pushBike(f: {
   live.cad = f.cad;
   if (dev === 'spin' && f.dist <= 0 && f.kcal <= 0) {
     const dtMs = spinLastAt && now > spinLastAt ? now - spinLastAt : 0;
-    const dtSec = dtMs > 0 && dtMs <= 2000 ? dtMs / 1000 : 0;
+    const dtSec = dtMs > 0 && dtMs <= 5000 ? Math.min(dtMs / 1000, 3.0) : 0;
     spinLastAt = now;
     const pedaling = f.cad > 2 && f.w > 0;
     const vMps = pedaling ? Math.cbrt(f.w / 0.23) : 0;
@@ -278,7 +278,7 @@ export function pushTreadmill(
   source: 'ble' | 'lan' | 'manual' = 'ble',
 ): void {
   const dtMs = treadLastAt && now > treadLastAt ? now - treadLastAt : 0;
-  const dtSec = dtMs > 0 && dtMs <= 3000 ? dtMs / 1000 : 0;
+  const dtSec = dtMs > 0 && dtMs <= 8000 ? Math.min(dtMs / 1000, 5.0) : 0;
   treadLastAt = now;
 
   const spdKmh = Math.max(0, f.spdKmh);

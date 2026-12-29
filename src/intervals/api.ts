@@ -26,30 +26,56 @@ function auth(): HeadersInit {
   return { Authorization: 'Basic ' + btoa('API_KEY:' + getSettings().apiKey.trim()) };
 }
 
+const MAX_RETRY_ATTEMPTS = 3;
+
+function parseRetryAfterMs(raw: string | null): number | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const sec = Number(trimmed);
+  if (Number.isFinite(sec) && sec >= 0) return Math.min(30_000, Math.round(sec * 1000));
+  const atMs = Date.parse(trimmed);
+  if (Number.isFinite(atMs)) return Math.max(0, Math.min(30_000, atMs - Date.now()));
+  return null;
+}
+
+function retryWaitMs(attempt: number, retryAfter: string | null): number {
+  const parsed = parseRetryAfterMs(retryAfter);
+  if (parsed != null) return parsed;
+  const base = attempt === 1 ? 500 : 1200;
+  return base + Math.round(Math.random() * 150);
+}
+
 async function call(path: string, init: RequestInit = {}): Promise<Response> {
   if (!hasKey()) throw new IntervalsError('No Intervals.icu API key set (Settings)');
-  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = ctrl ? setTimeout(() => ctrl.abort(), 20_000) : null;
-  let res: Response;
-  try {
-    res = await fetch(BASE + path, {
-      ...init,
-      headers: { ...auth(), ...(init.headers ?? {}) },
-      ...(ctrl && !init.signal ? { signal: ctrl.signal } : {}),
-    });
-  } catch (e) {
-    if ((e as Error)?.name === 'AbortError') throw new IntervalsError('Request timed out');
-    throw new IntervalsError('Network error (offline?)');
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-  if (!res.ok) {
-    const retryAfter = res.status === 429 ? res.headers.get('Retry-After') : null;
+  for (let attempt = 1; attempt <= MAX_RETRY_ATTEMPTS; attempt++) {
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 20_000) : null;
+    let res: Response;
+    try {
+      res = await fetch(BASE + path, {
+        ...init,
+        headers: { ...auth(), ...(init.headers ?? {}) },
+        ...(ctrl && !init.signal ? { signal: ctrl.signal } : {}),
+      });
+    } catch (e) {
+      if ((e as Error)?.name === 'AbortError') throw new IntervalsError('Request timed out');
+      throw new IntervalsError('Network error (offline?)');
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    if (res.ok) return res;
+    const retryAfter = res.headers?.get?.('Retry-After') ?? null;
+    const transient = res.status === 429 || (res.status >= 500 && res.status <= 599);
+    if (transient && attempt < MAX_RETRY_ATTEMPTS) {
+      await new Promise((r) => setTimeout(r, retryWaitMs(attempt, retryAfter)));
+      continue;
+    }
     const txt = (await res.text().catch(() => '')).slice(0, 120);
-    const raNote = retryAfter ? ` (retry after ${retryAfter}s)` : '';
+    const raNote = res.status === 429 && retryAfter ? ` (retry after ${retryAfter}s)` : '';
     throw new IntervalsError(`Intervals.icu HTTP ${res.status}${raNote}${txt ? ': ' + txt : ''}`, res.status);
   }
-  return res;
+  throw new IntervalsError('Intervals.icu request failed');
 }
 
 const aid = () => encodeURIComponent(getSettings().athleteId.trim());

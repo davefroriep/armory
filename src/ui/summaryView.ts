@@ -1,6 +1,9 @@
+import { fmtPace, paceSecPerMile } from '../domain/gps';
 import { type ProgressionAdvice } from '../domain/programs';
 import type { Segment } from '../domain/programs';
 import { RPE_STEPS, rpeLabel } from '../domain/rpe';
+import { computeRuckVertGainFt } from '../domain/ruckHud';
+import { patchActivity } from '../intervals/api';
 import { calendar, localDate } from '../intervals/calendar';
 import { putMeta } from '../store/db';
 import { getSettings } from '../store/settings';
@@ -118,7 +121,62 @@ export function renderSummary(root: HTMLElement, o: SummaryOpts): void {
 
   let rpe = 0;
   let currentAdvice: ProgressionAdvice | null = null;
+  let syncChain: Promise<WorkoutMeta> = Promise.resolve(meta);
+  let lastProgNote = '';
   paintCard(null);
+
+  const fmtMinSec = (sec: number): string => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+  const buildIntervalsDesc = (m: WorkoutMeta): string => {
+    const samps = o.samples ?? [];
+    if (m.equipment === 'strength') {
+      return `Armory Fit • ${m.name} • ${fmtMinSec(m.seconds)} • avg HR ${Math.round(m.avgHr)} • max HR ${Math.round(m.maxHr)}`
+        + (o.kcal ? ` • ~${o.kcal} kcal` : '')
+        + (m.rpe ? ` • RPE ${m.rpe}/10` : '')
+        + (m.distanceM ? ` • ${(m.distanceM / 1609.344).toFixed(2)} mi` : '')
+        + (m.notes ? ` • ${m.notes}` : '');
+    }
+    if (m.equipment === 'treadmill') {
+      const hasGps = !!m.outdoor || samps.some((s) => s.lat !== undefined);
+      const distM = m.distanceM ?? (samps.length ? samps[samps.length - 1].dist : 0);
+      const distMi = distM / 1609.344;
+      const avgMph = m.seconds > 0 && distM > 0 ? (distM / m.seconds) * 2.236936 : 0;
+      const pace = fmtPace(paceSecPerMile(m.seconds, distM));
+      const incSamps = samps.filter((s) => s.inc !== undefined);
+      const avgInc = incSamps.length ? incSamps.reduce((a, s) => a + (s.inc ?? 0), 0) / incSamps.length : 0;
+      const elevFt = computeRuckVertGainFt(samps);
+      return [
+        `Armory Fit • ${fmtMinSec(m.seconds)}`,
+        distMi > 0 ? `${distMi.toFixed(2)} mi` : '',
+        avgMph > 0 ? `${avgMph.toFixed(1)} mph (${pace}/mi)` : '',
+        !hasGps && avgInc > 0.05 ? `avg ${avgInc.toFixed(1)}%` : '',
+        elevFt > 0 ? `+${elevFt} ft` : '',
+        m.avgHr > 0 ? `avg HR ${Math.round(m.avgHr)}` : '',
+        m.rpe ? `RPE ${m.rpe}/10` : '',
+        m.notes ?? '',
+      ].filter(Boolean).join(' • ');
+    }
+    return `Armory Fit • ${fmtMinSec(m.seconds)} • avg ${Math.round(m.avgW)} W • ${Math.round(m.kj)} kJ`
+      + (m.rpe ? ` • RPE ${m.rpe}/10` : '')
+      + (m.notes ? ` • ${m.notes}` : '');
+  };
+
+  const renderSavedBox = (r: WorkoutMeta, rpeVal: number): void => {
+    const box = root.querySelector<HTMLElement>('#saveBox');
+    if (!box) return;
+    if (r.upload === 'done') {
+      box.innerHTML = `<div class="status ok">✓ Synced to Intervals.icu · ${esc(rpeLabel(rpeVal))} (RPE ${rpeVal})${lastProgNote}</div>
+        <div class="sum-sec-row">
+          ${hasCard ? `<button class="btn" type="button" data-act="share-card">Share workout card</button>` : ''}
+          <a class="btn" href="https://intervals.icu/activities/${esc(r.activityId ?? '')}" target="_blank" rel="noopener">Open in Intervals.icu</a>
+        </div>
+        <a class="btn primary big" href="#/">Done</a>`;
+    } else {
+      box.innerHTML = `<div class="status warn">Saved on this phone.${lastProgNote ? ` ${lastProgNote}.` : ''} Upload didn’t go through:<br><small>${esc(r.lastError ?? 'unknown error')}</small><br><small>It will retry automatically next time you open the app.</small></div>
+        ${hasCard
+          ? `<div class="sum-sec-row"><button class="btn" type="button" data-act="share-card">Share workout card</button><a class="btn primary" href="#/">Done</a></div>`
+          : `<a class="btn primary big" href="#/">Done</a>`}`;
+    }
+  };
 
   const openShare = () => {
     if (!hasCard) return;
@@ -145,10 +203,25 @@ export function renderSummary(root: HTMLElement, o: SummaryOpts): void {
     paintCard(rpe);
     const saveBtn = root.querySelector<HTMLButtonElement>('#save');
     if (!saveBtn) {
-      meta.rpe = rpe;
-      meta.patched = false;
-      meta.upload = 'pending';
-      void putMeta(meta).then(() => syncWorkout(meta));
+      const nextRpe = rpe;
+      syncChain = syncChain.catch(() => meta).then(async () => {
+        meta.rpe = nextRpe;
+        meta.patched = false;
+        meta.upload = 'pending';
+        await putMeta(meta, false);
+        let r = await syncWorkout(meta);
+        if (r.upload === 'done' && r.activityId) {
+          try {
+            await patchActivity(r.activityId, { description: buildIntervalsDesc(r), icu_rpe: nextRpe });
+          } catch (e) {
+            r = { ...r, patched: false, upload: 'pending', lastError: (e as Error).message };
+            await putMeta(r, false);
+          }
+        }
+        Object.assign(meta, r);
+        renderSavedBox(r, nextRpe);
+        return r;
+      });
       return;
     }
     saveBtn.disabled = false;
@@ -197,26 +270,21 @@ export function renderSummary(root: HTMLElement, o: SummaryOpts): void {
         ? ` · Z5 synced${esc(relNote)}`
         : ` · Next target: ${esc(currentAdvice.nextLabel)}${esc(relNote)}`)
       : '';
+    lastProgNote = progNote;
     root.querySelector('#progBox')?.replaceChildren();
     meta.rpe = rpe; // 3-10 on the backend ("Very easy" = 3 ... "Extreme" = 10)
     meta.status = 'saved';
+    meta.patched = false;
     meta.upload = 'pending';
     await putMeta(meta);
     if (meta.planSlot) calendar.markSlotDoneEarly(meta.planSlot, null, localDate(new Date(meta.startEpochMs)));
     box.innerHTML = `<div class="status busy"><span class="spinner"></span> Saving &amp; uploading…</div>`;
-    const r = await syncWorkout(meta);
-    if (r.upload === 'done') {
-      box.innerHTML = `<div class="status ok">✓ Synced to Intervals.icu · ${esc(rpeLabel(rpe))} (RPE ${rpe})${progNote}</div>
-        <div class="sum-sec-row">
-          ${hasCard ? `<button class="btn" type="button" data-act="share-card">Share workout card</button>` : ''}
-          <a class="btn" href="https://intervals.icu/activities/${esc(r.activityId ?? '')}" target="_blank" rel="noopener">Open in Intervals.icu</a>
-        </div>
-        <a class="btn primary big" href="#/">Done</a>`;
-    } else {
-      box.innerHTML = `<div class="status warn">Saved on this phone.${progNote ? ` ${progNote}.` : ''} Upload didn’t go through:<br><small>${esc(r.lastError ?? 'unknown error')}</small><br><small>It will retry automatically next time you open the app.</small></div>
-        ${hasCard
-          ? `<div class="sum-sec-row"><button class="btn" type="button" data-act="share-card">Share workout card</button><a class="btn primary" href="#/">Done</a></div>`
-          : `<a class="btn primary big" href="#/">Done</a>`}`;
-    }
+    const initialRpe = rpe;
+    syncChain = syncWorkout(meta).then((r) => {
+      Object.assign(meta, r);
+      return r;
+    });
+    const r = await syncChain;
+    renderSavedBox(r, meta.rpe ?? initialRpe);
   });
 }

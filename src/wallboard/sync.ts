@@ -5,6 +5,7 @@ import { active } from '../lifts/active';
 import { gymCam } from '../lifts/gymCam';
 import { lifts } from '../lifts/store';
 import { voice } from '../lifts/voice';
+import * as nativeService from '../native/service';
 import { isNative, nativeHttpJson, onNativeRelayTick, setNativeWallboardRelayActive } from '../native/service';
 import { getSettings, settingsChanged } from '../store/settings';
 import { isWallboardPassiveMirror, isWallboardWorkoutActive } from './snapshot';
@@ -42,6 +43,9 @@ class WallboardController {
   private lastStandbySig = '';
   private lastStandbyPushMs = 0;
   private lastSnapKey = '';
+  private lastSnapEvalMs = 0;
+  private snapDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private cachedSnap: { state: WallboardState; builtAt: number } | null = null;
   private nextSleepDelaySec: number | null = null;
 
   /** Overrides the auto-sleep delay once for the upcoming workout-end transition (e.g. Wallboard finish modal). */
@@ -87,14 +91,33 @@ class WallboardController {
     hrBeat.on(throttled);
     bikeFrame.on(throttled);
     active.tick.on(throttled);
-    wallboardSnapChanged.on(() => {
-      const s = buildWallboardState();
+    const evalSnapChange = (): void => {
+      const now = Date.now();
+      this.lastSnapEvalMs = now;
+      const s = buildWallboardState(now);
+      this.cachedSnap = { state: s, builtAt: now };
       const key = `${s.mode}|${s.cardio?.phase ?? ''}|${s.cardio?.paused ?? ''}|${s.replay?.url ?? ''}|${s.replay?.startedAtMs ?? ''}|${s.replay?.compare?.rev ?? ''}|${s.lift?.hold?.active ?? ''}|${s.camera?.recording ?? ''}|${s.camera?.saving ?? ''}|${s.standby?.completedItems?.length ?? ''}`;
       if (key !== this.lastSnapKey) {
         this.lastSnapKey = key;
         immediate();
       } else {
         throttled();
+      }
+    };
+    wallboardSnapChanged.on(() => {
+      const now = Date.now();
+      const elapsed = now - this.lastSnapEvalMs;
+      if (elapsed >= 120) {
+        if (this.snapDebounceTimer) {
+          clearTimeout(this.snapDebounceTimer);
+          this.snapDebounceTimer = null;
+        }
+        evalSnapChange();
+      } else if (!this.snapDebounceTimer) {
+        this.snapDebounceTimer = setTimeout(() => {
+          this.snapDebounceTimer = null;
+          evalSnapChange();
+        }, 120 - elapsed);
       }
     });
     settingsChanged.on(immediate);
@@ -273,6 +296,8 @@ class WallboardController {
 
   pushNow(): void {
     if (this.pushTimer) { clearTimeout(this.pushTimer); this.pushTimer = null; }
+    if (this.snapDebounceTimer) { clearTimeout(this.snapDebounceTimer); this.snapDebounceTimer = null; }
+    this.cachedSnap = null;
     this.flushPush(Date.now(), true);
   }
 
@@ -320,7 +345,9 @@ class WallboardController {
 
   private flushPush(now: number, forceRelay = false): void {
     this.lastPushMs = now;
-    const next = buildWallboardState(now);
+    const cached = this.cachedSnap;
+    this.cachedSnap = null;
+    const next = cached && now - cached.builtAt <= 150 ? cached.state : buildWallboardState(now);
     this.latestState = next;
     this.changed.emit();
 
@@ -329,7 +356,12 @@ class WallboardController {
     if (s.wallboardRelayEnabled && (isNative() || (typeof fetch !== 'undefined' && typeof AbortController !== 'undefined'))) {
       const activeNow = isWallboardWorkoutActive(next);
       const passiveNow = isWallboardPassiveMirror(next);
-      const isHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+      let isHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+      try {
+        if (typeof nativeService.isAppForeground === 'function') isHidden = !nativeService.isAppForeground();
+      } catch {
+        // Partial test mocks of native/service may omit isAppForeground.
+      }
       if (activeNow && !this.relayWasActive) {
         if (!shouldSuppressBackgroundAutoWake(next, isHidden)) {
           this.relayWasActive = true;

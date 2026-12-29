@@ -36,8 +36,14 @@ final class RoomRelayBridge {
     }
 
     private static final Object LOCK = new Object();
-    private static final ExecutorService HTTP_EXEC = Executors.newFixedThreadPool(4, r -> {
-        Thread t = new Thread(r, "ArmoryNativeHttp");
+    private static final int FAST_HTTP_TIMEOUT_MAX_MS = 8_000;
+    private static final ExecutorService FAST_HTTP_EXEC = Executors.newFixedThreadPool(4, r -> {
+        Thread t = new Thread(r, "ArmoryFastHttp");
+        t.setDaemon(true);
+        return t;
+    });
+    private static final ExecutorService SLOW_HTTP_EXEC = Executors.newFixedThreadPool(4, r -> {
+        Thread t = new Thread(r, "ArmorySlowHttp");
         t.setDaemon(true);
         return t;
     });
@@ -179,7 +185,8 @@ final class RoomRelayBridge {
         if ("POST".equals(m) && bodyJson != null) {
             observeOutboundWallboardPost(urlStr, bodyJson);
         }
-        HTTP_EXEC.execute(() -> {
+        ExecutorService pool = effTimeout <= FAST_HTTP_TIMEOUT_MAX_MS ? FAST_HTTP_EXEC : SLOW_HTTP_EXEC;
+        pool.execute(() -> {
             HttpURLConnection conn = null;
             try {
                 conn = (HttpURLConnection) new URL(urlStr).openConnection();
@@ -357,7 +364,7 @@ final class RoomRelayBridge {
         if (activeConn != null) {
             final HttpURLConnection old = activeConn;
             activeConn = null;
-            HTTP_EXEC.execute(() -> {
+            FAST_HTTP_EXEC.execute(() -> {
                 try {
                     old.disconnect();
                 } catch (Exception ignored) {
@@ -510,7 +517,7 @@ final class RoomRelayBridge {
     }
 
     private static void postRawWallboardJson(String urlStr, String payloadJson) {
-        HTTP_EXEC.execute(() -> {
+        FAST_HTTP_EXEC.execute(() -> {
             HttpURLConnection conn = null;
             try {
                 conn = (HttpURLConnection) new URL(urlStr).openConnection();

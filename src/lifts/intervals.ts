@@ -38,20 +38,30 @@ export function hrSummary(meta: WorkoutMeta, samples: { hr: number }[]): { avg: 
  *  2. patched with type WeightTraining, the lift log as the description, and the effort rating.
  * Both steps are idempotent so a failure at either is simply retried later (offline at the gym is fine).
  */
-const chain = new Map<string, Promise<unknown>>();
+type SyncTrackedMeta = WorkoutMeta & {
+  syncRev?: number;
+  syncedRev?: number;
+};
 
-/** Serialised per session, so tapping an effort rating mid-upload can never create a second activity. */
+const chain = new Map<string, Promise<unknown>>();
+const targetRev = new Map<string, number>();
+
+/** Serialised per session, so tapping an effort rating mid-upload can never create a second activity or drop edits. */
 export function syncLiftWorkout(meta: WorkoutMeta, s: LiftSession): Promise<WorkoutMeta> {
   const prev = chain.get(meta.id) ?? Promise.resolve();
-  const next = prev.catch(() => {}).then(async () => runSync((await getMeta(meta.id)) ?? meta, s));
+  const next = prev.catch(() => {}).then(async () => runSync(((await getMeta(meta.id)) ?? meta) as SyncTrackedMeta, s));
   chain.set(meta.id, next);
   void next.finally(() => { if (chain.get(meta.id) === next) chain.delete(meta.id); });
   return next;
 }
 
-async function runSync(meta: WorkoutMeta, s: LiftSession): Promise<WorkoutMeta> {
-  if (meta.upload === 'done' && meta.patched && meta.activityId) return meta;
-  const m = { ...meta };
+async function runSync(meta: SyncTrackedMeta, fallbackSession: LiftSession): Promise<WorkoutMeta> {
+  const s = lifts.sessions.get(meta.id) ?? fallbackSession;
+  const wantRev = Math.max(meta.syncRev ?? 0, targetRev.get(meta.id) ?? 0);
+  const doneRev = meta.syncedRev ?? (meta.patched ? (meta.syncRev ?? 0) : -1);
+  if (meta.upload === 'done' && meta.patched && meta.activityId && doneRev >= wantRev) return meta;
+  const m: SyncTrackedMeta = { ...meta, syncRev: wantRev };
+  const revAtStart = wantRev;
   try {
     const samples = await getSamples(m.id);
     let hr = hrSummary(m, samples);
@@ -59,9 +69,12 @@ async function runSync(meta: WorkoutMeta, s: LiftSession): Promise<WorkoutMeta> 
       await syncAthleteFtp(false).catch(() => {});
       hr = hrSummary(m, samples);
     }
+    const liveSession = lifts.sessions.get(m.id) ?? s;
     const unit = liftSettings().unit;
-    const desc = intervalsDescription({ ...s, rpe: m.rpe ?? s.rpe }, { unit, exOf: lifts.exOrStub, prs: lifts.prs(), avgHr: hr.avg, maxHr: hr.max, kcal: hr.kcal });
-    const stats = sessionStats(s, lifts.exOrStub);
+    const effRpe = liveSession.rpe ?? m.rpe;
+    if (effRpe != null) m.rpe = effRpe;
+    const desc = intervalsDescription({ ...liveSession, rpe: effRpe }, { unit, exOf: lifts.exOrStub, prs: lifts.prs(), avgHr: hr.avg, maxHr: hr.max, kcal: hr.kcal });
+    const stats = sessionStats(liveSession, lifts.exOrStub);
     const secs = Math.max(60, stats.durationSec);
     const kgLifted = Math.round(stats.volumeKg);
 
@@ -73,24 +86,43 @@ async function runSync(meta: WorkoutMeta, s: LiftSession): Promise<WorkoutMeta> 
       } else {
         m.activityId = await createManualActivity({ startLocalIso: localIso(m.startEpochMs), name: m.name, description: `Armory Fit · ${m.name}`, seconds: secs, type: 'WeightTraining', externalId: ext, pairedEventId: m.eventId, kgLifted });
       }
-      await putMeta(m);
+      // Intermediate save skips metaSaved emit so auto-backup doesn't fire twice for one upload.
+      await putMeta(m, false);
     }
-    if (!m.patched) {
-      await patchActivity(m.activityId, { type: 'WeightTraining', name: m.name, description: desc, ...(m.rpe ? { icu_rpe: m.rpe } : {}) });
-      m.patched = true;
+    if (!m.patched || doneRev < revAtStart) {
+      const patchSession = lifts.sessions.get(m.id) ?? liveSession;
+      const patchRpe = patchSession.rpe ?? m.rpe;
+      if (patchRpe != null) m.rpe = patchRpe;
+      const patchDesc = patchSession === liveSession
+        ? desc
+        : intervalsDescription({ ...patchSession, rpe: patchRpe }, { unit, exOf: lifts.exOrStub, prs: lifts.prs(), avgHr: hr.avg, maxHr: hr.max, kcal: hr.kcal });
+      const patchStats = patchSession === liveSession ? stats : sessionStats(patchSession, lifts.exOrStub);
+      const patchSecs = Math.max(60, patchStats.durationSec);
+      const patchKg = Math.round(patchStats.volumeKg);
+      await patchActivity(m.activityId, { type: 'WeightTraining', name: m.name, description: patchDesc, ...(m.rpe ? { icu_rpe: m.rpe } : {}) });
+      m.syncedRev = revAtStart;
       // Intervals.icu has a native "kg lifted" field; best-effort so an unexpected rejection never blocks the log.
-      if (kgLifted > 0) await patchActivity(m.activityId, { kg_lifted: kgLifted }).catch(() => {});
-      if (secs > 0) await patchActivity(m.activityId, { moving_time: secs, elapsed_time: secs }).catch(() => {});
+      if (patchKg > 0) await patchActivity(m.activityId, { kg_lifted: patchKg }).catch(() => {});
+      if (patchSecs > 0) await patchActivity(m.activityId, { moving_time: patchSecs, elapsed_time: patchSecs }).catch(() => {});
     }
-    m.upload = 'done';
-    m.lastError = null;
+    const latestWant = Math.max(revAtStart, targetRev.get(m.id) ?? 0);
+    m.syncRev = latestWant;
+    if (latestWant > revAtStart) {
+      m.patched = false;
+      m.upload = 'pending';
+    } else {
+      m.patched = true;
+      m.upload = 'done';
+      m.lastError = null;
+    }
   } catch (e) {
     m.upload = 'pending';
     m.lastError = (e as Error).message;
   }
-  await putMeta(m);
+  await putMeta(m, m.upload === 'done');
   if (m.upload === 'done') {
-    if (s.planSlot) calendar.markSlotDoneEarly(s.planSlot, m.activityId, localDate(new Date(s.startMs)));
+    const doneSession = lifts.sessions.get(m.id) ?? s;
+    if (doneSession.planSlot) calendar.markSlotDoneEarly(doneSession.planSlot, m.activityId, localDate(new Date(doneSession.startMs)));
     void calendar.refresh();
   }
   return m;
@@ -98,14 +130,17 @@ async function runSync(meta: WorkoutMeta, s: LiftSession): Promise<WorkoutMeta> 
 
 /** After the effort rating or an edit to a saved session: re-send the description / RPE. */
 export async function resyncSession(sessionId: string): Promise<WorkoutMeta | null> {
-  const meta = await getMeta(sessionId);
+  const meta = (await getMeta(sessionId)) as SyncTrackedMeta | undefined;
   const s = lifts.sessions.get(sessionId);
   if (!meta || !s || meta.status !== 'saved') return null;
+  const nextRev = Math.max(meta.syncRev ?? 0, meta.syncedRev ?? 0, targetRev.get(sessionId) ?? 0) + 1;
+  targetRev.set(sessionId, nextRev);
+  meta.syncRev = nextRev;
   meta.rpe = s.rpe;
   meta.seconds = Math.max(0, sessionStats(s, lifts.exOrStub).durationSec);
   meta.patched = false;
   meta.upload = 'pending';
-  await putMeta(meta);
+  await putMeta(meta, false);
   return syncLiftWorkout(meta, s);
 }
 

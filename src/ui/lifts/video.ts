@@ -49,6 +49,8 @@ export interface VideoTarget {
 const VIDEO_EXT = /\.(mp4|mov|webm|mkv|m4v|3gp)$/i;
 const sessionFiles = new Map<string, Blob>();
 const MAX_LOCAL_CACHE_BYTES = 64 * 1024 * 1024;
+const MAX_BLOB_PREFETCH_BYTES = 8 * 1024 * 1024;
+const SHORT_RETRO_LOOP_MAX_SEC = 45;
 const MAX_SESSION_BLOBS = 6;
 const cacheSessionBlob = (id: string, blob: Blob): void => {
   if (sessionFiles.has(id)) sessionFiles.delete(id);
@@ -764,8 +766,11 @@ export async function openSetVideoSheet(
   let scrubListenOn = false;
   let previewAudioEl: HTMLAudioElement | null = null;
   let previewAudioKey = '';
+  let previewAudioStartMs = 0;
   let previewAudioAbort: AbortController | null = null;
   const previewAudioBlobs = new Map<string, string>();
+  let stageBlobAbort: AbortController | null = null;
+  const stageBlobCache = new Map<string, string>();
 
   const stopPreviewAudio = (resetSrc = false): void => {
     scrubListenOn = false;
@@ -781,6 +786,7 @@ export async function openSetVideoSheet(
         previewAudioEl.removeAttribute('src');
         previewAudioEl.load();
         previewAudioKey = '';
+        previewAudioStartMs = 0;
       }
     }
     if (resetSrc) {
@@ -791,7 +797,7 @@ export async function openSetVideoSheet(
     if (lbtn) lbtn.textContent = '▶ Listen';
   };
 
-  const playPreviewAudioRange = (startMs: number, endMs: number, atMs = startMs): void => {
+  const playPreviewAudioRange = (startMs: number, endMs: number, atMs = startMs, autoplay = true): void => {
     if (!previewAudioOn || !gymCam.online || endMs <= startMs) return;
     if (!previewAudioEl) {
       previewAudioEl = document.createElement('audio');
@@ -804,21 +810,42 @@ export async function openSetVideoSheet(
     }
     const key = `${Math.round(startMs)}|${Math.round(endMs)}`;
     const url = gymCam.roomAudioUrl(startMs, endMs);
-    const offsetSec = clamp((atMs - startMs) / 1000, 0, Math.max(0, (endMs - startMs) / 1000 - 0.1));
+    const maxSec = Math.max(0, (endMs - startMs) / 1000 - 0.05);
     const applyTime = () => {
       if (!previewAudioEl || !previewAudioOn) return;
+      previewAudioEl.playbackRate = playSpeed;
+      if (stagePlaying && !stageHasEmbeddedAudio) {
+        const vid = sh?.body.querySelector<HTMLVideoElement>('#vtlVid');
+        if (!vid || vid.readyState < 3 || vid.paused) {
+          if (!previewAudioEl.paused) previewAudioEl.pause();
+          return;
+        }
+        const startOffset = Math.max(0, (inMs - previewAudioStartMs) / 1000);
+        const liveTarget = clamp(startOffset + (vid.currentTime || 0), 0, maxSec);
+        try {
+          if (Math.abs((previewAudioEl.currentTime || 0) - liveTarget) > 0.12) {
+            previewAudioEl.currentTime = liveTarget;
+          }
+        } catch {
+          // ignore seek before metadata
+        }
+        if (autoplay) void previewAudioEl.play().catch(() => {});
+        return;
+      }
+      const offsetSec = clamp((atMs - startMs) / 1000, 0, maxSec);
       try {
-        if (Math.abs((previewAudioEl.currentTime || 0) - offsetSec) > 0.35) {
+        if (Math.abs((previewAudioEl.currentTime || 0) - offsetSec) > 0.25) {
           previewAudioEl.currentTime = offsetSec;
         }
       } catch {
         // ignore seek before metadata
       }
-      void previewAudioEl.play().catch(() => {});
+      if (autoplay) void previewAudioEl.play().catch(() => {});
     };
 
     const cachedBlob = previewAudioBlobs.get(key);
     if (cachedBlob) {
+      previewAudioStartMs = startMs;
       if (previewAudioKey !== key || previewAudioEl.getAttribute('src') !== cachedBlob) {
         previewAudioKey = key;
         previewAudioEl.src = cachedBlob;
@@ -849,6 +876,7 @@ export async function openSetVideoSheet(
         }
         previewAudioBlobs.set(key, blobUrl);
         previewAudioKey = key;
+        previewAudioStartMs = startMs;
         previewAudioEl.src = blobUrl;
         previewAudioEl.load();
         if (previewAudioEl.readyState >= 1) applyTime();
@@ -862,6 +890,36 @@ export async function openSetVideoSheet(
         if (previewAudioAbort === ctrl) previewAudioAbort = null;
       }
     })();
+  };
+
+  const syncStagePreviewAudio = (vid: HTMLVideoElement, forceSeek = false): void => {
+    if (!previewAudioOn || stageHasEmbeddedAudio || !stagePlaying) return;
+    if (vid.readyState < 3 || vid.paused) {
+      if (previewAudioEl && !previewAudioEl.paused) {
+        try { previewAudioEl.pause(); } catch { /* ignore */ }
+      }
+      return;
+    }
+    const key = `${Math.round(inMs)}|${Math.round(outMs)}`;
+    if (!previewAudioEl || previewAudioKey !== key || !previewAudioBlobs.has(key)) {
+      playPreviewAudioRange(inMs, outMs, inMs + Math.round((vid.currentTime || 0) * 1000), true);
+      return;
+    }
+    if (previewAudioEl.readyState < 1) return;
+    const startOffset = Math.max(0, (inMs - previewAudioStartMs) / 1000);
+    const maxSec = Math.max(0, (outMs - inMs) / 1000 - 0.05);
+    const targetSec = clamp(startOffset + (vid.currentTime || 0), 0, maxSec);
+    previewAudioEl.playbackRate = playSpeed;
+    if (forceSeek || Math.abs((previewAudioEl.currentTime || 0) - targetSec) > 0.12) {
+      try {
+        previewAudioEl.currentTime = targetSec;
+      } catch {
+        // ignore seek before ready
+      }
+    }
+    if (previewAudioEl.paused) {
+      void previewAudioEl.play().catch(() => {});
+    }
   };
 
   const clearImmediateFrame = (): void => {
@@ -890,6 +948,8 @@ export async function openSetVideoSheet(
 
   const stopStagePlay = (notifyServer = true): void => {
     playGen++;
+    stageBlobAbort?.abort();
+    stageBlobAbort = null;
     const oldSid = playStreamId;
     playStreamId = '';
     stagePlaying = false;
@@ -898,9 +958,13 @@ export async function openSetVideoSheet(
     const v = sh?.body.querySelector<HTMLVideoElement>('#vtlVid');
     if (v) {
       v.onplaying = null;
+      v.onseeked = null;
+      v.onwaiting = null;
+      v.onpause = null;
       v.ontimeupdate = null;
       v.onended = null;
       v.onerror = null;
+      v.loop = false;
       try {
         v.pause();
         v.removeAttribute('src');
@@ -925,6 +989,8 @@ export async function openSetVideoSheet(
     clearPack();
     stopStagePlay(true);
     stopPreviewAudio(true);
+    for (const blobUrl of stageBlobCache.values()) URL.revokeObjectURL(blobUrl);
+    stageBlobCache.clear();
     previewAudioEl = null;
   };
 
@@ -1012,7 +1078,8 @@ export async function openSetVideoSheet(
   zoomToClipFn = zoomToClip;
 
   const startStagePlay = async (forceTape = false): Promise<void> => {
-    if (!selectedCam || !minMs || !maxMs || outMs <= inMs) return;
+    const cam = selectedCam;
+    if (!cam || !minMs || !maxMs || outMs <= inMs) return;
     const vid = sh.body.querySelector<HTMLVideoElement>('#vtlVid');
     const img = sh.body.querySelector<HTMLImageElement>('#vscrubImg');
     const spin = sh.body.querySelector<HTMLElement>('#vscrubSpin');
@@ -1025,7 +1092,7 @@ export async function openSetVideoSheet(
     if (oldSid) void gymCam.stopTapeStream(oldSid);
 
     const srcSpec = resolveStagePlaySource({
-      selectedCam,
+      selectedCam: cam,
       orphan: activeOrphanClip(),
       selectionEdited,
       forceTape,
@@ -1044,60 +1111,171 @@ export async function openSetVideoSheet(
     if (img) img.hidden = true;
     vid.hidden = false;
 
-    const totalSec = Math.max(3, Math.round((outMs - inMs) / 1000));
+    const selectionSec = Math.max(1, (outMs - inMs) / 1000);
+    const totalSec = Math.max(3, Math.round(selectionSec));
+    const isShortRetro = srcSpec.kind === 'tape' && selectionSec <= SHORT_RETRO_LOOP_MAX_SEC;
+    const tapeCacheKey = isShortRetro ? `${sid}|${cam}|${Math.round(inMs)}|${Math.round(outMs)}` : '';
+    let isLocalBlob = false;
     let newSid = '';
     let rawUrl = '';
+    let playUrl = '';
     if (srcSpec.kind === 'saved') {
       rawUrl = gymCam.resolveLanUrl(srcSpec.lanUrl);
+    } else if (tapeCacheKey && stageBlobCache.has(tapeCacheKey)) {
+      playUrl = stageBlobCache.get(tapeCacheKey)!;
+      isLocalBlob = true;
     } else {
       newSid = `vtl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       playStreamId = newSid;
-      rawUrl = gymCam.tapeStreamUrl(sid, selectedCam, inMs, {
+      rawUrl = gymCam.tapeStreamUrl(sid, cam, inMs, {
         maxSec: Math.max(15, Math.min(300, totalSec + 4)),
         streamId: newSid,
         audio: false,
       });
     }
-    if (!rawUrl) {
-      stopStagePlay(true);
-      paintScrubFrameLocal();
-      toast('Preview URL unavailable');
-      return;
+    if (!playUrl) {
+      if (!rawUrl) {
+        stopStagePlay(true);
+        paintScrubFrameLocal();
+        toast('Preview URL unavailable');
+        return;
+      }
+      const proxied = isNative() ? await getPlayableNativeVideoUrl(rawUrl, 'video/mp4') : null;
+      if (gen !== playGen || !stagePlaying || !sh.el.isConnected) {
+        if (newSid) void gymCam.stopTapeStream(newSid);
+        return;
+      }
+      playUrl = proxied || rawUrl;
     }
 
-    const proxied = isNative() ? await getPlayableNativeVideoUrl(rawUrl, 'video/mp4') : null;
-    if (gen !== playGen || !stagePlaying || !sh.el.isConnected) {
-      if (newSid) void gymCam.stopTapeStream(newSid);
-      return;
-    }
-    const playUrl = proxied || rawUrl;
+    const canSeekLocalLoop = (): boolean => {
+      if (srcSpec.kind === 'saved' || isLocalBlob) return true;
+      try {
+        if (vid.buffered.length > 0 && vid.buffered.start(0) <= 0.25
+          && vid.seekable.length > 0 && vid.seekable.start(0) <= 0.25) {
+          return true;
+        }
+      } catch {
+        // ignore TimeRanges error
+      }
+      return false;
+    };
+
+    const promoteShortTapeToBlobLoop = async (): Promise<boolean> => {
+      if (!isShortRetro || !tapeCacheKey || typeof fetch === 'undefined') return false;
+      const existing = stageBlobCache.get(tapeCacheKey);
+      if (existing) {
+        isLocalBlob = true;
+        vid.loop = true;
+        vid.src = existing;
+        vid.load();
+        void vid.play().catch(() => {});
+        return true;
+      }
+      stageBlobAbort?.abort();
+      const ctrl = new AbortController();
+      stageBlobAbort = ctrl;
+      const fetchSid = `vtlb_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const fetchRaw = gymCam.tapeStreamUrl(sid, cam, inMs, {
+        maxSec: Math.max(15, Math.min(60, Math.ceil(selectionSec) + 2)),
+        streamId: fetchSid,
+        audio: false,
+      });
+      const fetchUrl = (isNative() ? await getPlayableNativeVideoUrl(fetchRaw, 'video/mp4') : null) || fetchRaw;
+      try {
+        const res = await fetch(fetchUrl, { signal: ctrl.signal, cache: 'no-store' });
+        if (!res.ok) return false;
+        const blob = await res.blob();
+        if (!blob.size || ctrl.signal.aborted || gen !== playGen || !stagePlaying || !sh.el.isConnected) return false;
+        const blobUrl = URL.createObjectURL(blob);
+        while (stageBlobCache.size >= 3) {
+          const oldest = stageBlobCache.keys().next().value;
+          if (oldest === undefined) break;
+          const oldUrl = stageBlobCache.get(oldest);
+          if (oldUrl) URL.revokeObjectURL(oldUrl);
+          stageBlobCache.delete(oldest);
+        }
+        stageBlobCache.set(tapeCacheKey, blobUrl);
+        isLocalBlob = true;
+        if (playStreamId) {
+          const sOld = playStreamId;
+          playStreamId = '';
+          void gymCam.stopTapeStream(sOld);
+        }
+        vid.loop = true;
+        vid.src = blobUrl;
+        vid.load();
+        void vid.play().catch(() => {});
+        return true;
+      } catch {
+        return false;
+      } finally {
+        if (stageBlobAbort === ctrl) stageBlobAbort = null;
+      }
+    };
 
     let restarting = false;
+    let lastLocalWrapMs = 0;
+    const loopRetroSelection = (): void => {
+      if (canSeekLocalLoop()) {
+        const now = performance.now();
+        if (now - lastLocalWrapMs < 350) return;
+        lastLocalWrapMs = now;
+        vid.currentTime = 0;
+        if (vid.paused) void vid.play().catch(() => {});
+        syncStagePreviewAudio(vid, true);
+        return;
+      }
+      if (restarting) return;
+      restarting = true;
+      if (isShortRetro) {
+        void promoteShortTapeToBlobLoop().then((ok) => {
+          restarting = false;
+          if (!ok && gen === playGen && stagePlaying) void startStagePlay(forceTape);
+        });
+      } else {
+        void startStagePlay(forceTape);
+      }
+    };
+
+    vid.loop = srcSpec.kind === 'saved' || isShortRetro;
     vid.onplaying = () => {
       if (gen !== playGen || !stagePlaying) return;
       if (spin) spin.hidden = true;
       vid.playbackRate = playSpeed;
       if (previewAudioEl) previewAudioEl.playbackRate = playSpeed;
+      syncStagePreviewAudio(vid, true);
+    };
+    vid.onseeked = () => {
+      if (gen !== playGen || !stagePlaying) return;
+      syncStagePreviewAudio(vid, true);
+    };
+    vid.onwaiting = () => {
+      if (gen !== playGen || !stagePlaying) return;
+      if (!stageHasEmbeddedAudio && previewAudioEl && !previewAudioEl.paused) {
+        try { previewAudioEl.pause(); } catch { /* ignore */ }
+      }
+    };
+    vid.onpause = () => {
+      if (!stageHasEmbeddedAudio && previewAudioEl && !previewAudioEl.paused) {
+        try { previewAudioEl.pause(); } catch { /* ignore */ }
+      }
     };
     vid.ontimeupdate = () => {
       if (gen !== playGen || !stagePlaying) return;
       const cur = clamp(inMs + Math.round((vid.currentTime || 0) * 1000), inMs, outMs);
       cursorMs = cur;
       paintSelectionDomOnly();
-      if (srcSpec.kind === 'tape' && !restarting && cur >= outMs - 180) {
-        restarting = true;
-        void startStagePlay(forceTape);
+      if (!stageHasEmbeddedAudio && previewAudioOn && vid.readyState >= 3 && !vid.paused) {
+        syncStagePreviewAudio(vid, false);
+      }
+      if (!vid.seeking && cur >= outMs - 180) {
+        loopRetroSelection();
       }
     };
     vid.onended = () => {
       if (gen !== playGen || !stagePlaying) return;
-      if (srcSpec.kind === 'saved') {
-        vid.currentTime = 0;
-        void vid.play().catch(() => {});
-      } else if (!restarting) {
-        restarting = true;
-        void startStagePlay(forceTape);
-      }
+      loopRetroSelection();
     };
     vid.onerror = () => {
       if (gen !== playGen || !stagePlaying) return;
@@ -1115,7 +1293,8 @@ export async function openSetVideoSheet(
       stopPreviewAudio(false);
     } else {
       vid.muted = true;
-      if (previewAudioOn) playPreviewAudioRange(inMs, outMs, inMs);
+      // Prefetch room audio without playing early; vid.onplaying starts it once vid.readyState >= 3.
+      if (previewAudioOn) playPreviewAudioRange(inMs, outMs, inMs, false);
     }
     vid.playbackRate = playSpeed;
     vid.src = playUrl;
@@ -2364,7 +2543,7 @@ export async function openSetVideoSheet(
         stopPreviewAudio(false);
       } else if (stagePlaying) {
         const vid = sh.body.querySelector<HTMLVideoElement>('#vtlVid');
-        playPreviewAudioRange(inMs, outMs, inMs + Math.round((vid?.currentTime || 0) * 1000));
+        if (vid) syncStagePreviewAudio(vid, true);
       }
       return;
     }
@@ -2736,6 +2915,9 @@ export async function openCompareVideoSheet(
   let tvRev = 0;
   let tvStartedAtMs = Date.now();
   let rafId = 0;
+  let wantDualPlay = false;
+  let dualPlayGen = 0;
+  let lastDriftNudgeMs = 0;
   let draggingLine = false;
   let suppressPaneClickUntil = 0;
   let tvDragPushMs = 0;
@@ -2838,6 +3020,8 @@ export async function openCompareVideoSheet(
     {
       onClose: () => {
         closed = true;
+        wantDualPlay = false;
+        dualPlayGen++;
         if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
         for (const idSel of ['#cmpVidA', '#cmpVidB']) {
           const v = sh.body.querySelector<HTMLVideoElement>(idSel);
@@ -2936,7 +3120,7 @@ export async function openCompareVideoSheet(
   const isFocusedPlaying = (): boolean => {
     if (focus === 'left') return !vidA.paused;
     if (focus === 'right') return !vidB.paused;
-    return !vidA.paused || !vidB.paused;
+    return wantDualPlay || !vidA.paused || !vidB.paused;
   };
 
   const syncTimeAndRange = (): void => {
@@ -3026,6 +3210,14 @@ export async function openCompareVideoSheet(
         if ((eA > 0.1 && vidA.currentTime >= eA - 0.04) || (eB > 0.1 && vidB.currentTime >= eB - 0.04)) {
           if (dA > 0) vidA.currentTime = clamp(win.startA, 0, Math.max(0, dA - 0.04));
           if (dB > 0) vidB.currentTime = clamp(win.startB, 0, Math.max(0, dB - 0.04));
+          lastDriftNudgeMs = performance.now();
+        } else if (dB > 0 && !vidA.seeking && !vidB.seeking) {
+          const drift = (vidB.currentTime - anchorB) - (vidA.currentTime - anchorA);
+          const nowMs = performance.now();
+          if (Math.abs(drift) > 0.08 && nowMs - lastDriftNudgeMs > 120) {
+            vidB.currentTime = clamp(anchorB + (vidA.currentTime - anchorA), 0, Math.max(0, dB - 0.04));
+            lastDriftNudgeMs = nowMs;
+          }
         }
       } else {
         if (focus === 'left' && !vidA.paused && vidA.duration > 0.1 && vidA.currentTime >= vidA.duration - 0.05) {
@@ -3044,9 +3236,35 @@ export async function openCompareVideoSheet(
   };
 
   const pauseAll = (): void => {
+    dualPlayGen++;
+    wantDualPlay = false;
     vidA.pause();
     vidB.pause();
     stopRaf();
+    syncUi();
+  };
+
+  const tryStartBothWhenReady = (gen: number): void => {
+    if (closed || !wantDualPlay || focus !== 'both' || gen !== dualPlayGen) return;
+    if (vidA.readyState < 3 || vidB.readyState < 3) {
+      if (!vidA.paused) vidA.pause();
+      if (!vidB.paused) vidB.pause();
+      syncUi();
+      return;
+    }
+    const dB = durOf(vidB, rightMeta.durationSec);
+    if (dB > 0) {
+      const drift = (vidB.currentTime - anchorB) - (vidA.currentTime - anchorA);
+      if (Math.abs(drift) > 0.04) {
+        vidB.currentTime = clamp(anchorB + (vidA.currentTime - anchorA), 0, Math.max(0, dB - 0.04));
+      }
+    }
+    vidA.playbackRate = speed;
+    vidB.playbackRate = speed;
+    lastDriftNudgeMs = performance.now();
+    void vidA.play().catch(() => {});
+    void vidB.play().catch(() => {});
+    startRaf();
     syncUi();
   };
 
@@ -3054,13 +3272,21 @@ export async function openCompareVideoSheet(
     vidA.playbackRate = speed;
     vidB.playbackRate = speed;
     if (focus === 'left') {
+      dualPlayGen++;
+      wantDualPlay = false;
       vidB.pause();
       if (vidA.duration > 0.1 && vidA.currentTime >= vidA.duration - 0.05) vidA.currentTime = t0A();
       void vidA.play().catch(() => {});
+      startRaf();
+      syncUi();
     } else if (focus === 'right') {
+      dualPlayGen++;
+      wantDualPlay = false;
       vidA.pause();
       if (vidB.duration > 0.1 && vidB.currentTime >= vidB.duration - 0.05) vidB.currentTime = t0B();
       void vidB.play().catch(() => {});
+      startRaf();
+      syncUi();
     } else {
       const dA = durOf(vidA, leftInit.durationSec);
       const dB = durOf(vidB, rightMeta.durationSec);
@@ -3069,11 +3295,10 @@ export async function openCompareVideoSheet(
         if (dA > 0) vidA.currentTime = clamp(win.startA, 0, Math.max(0, dA - 0.04));
         if (dB > 0) vidB.currentTime = clamp(win.startB, 0, Math.max(0, dB - 0.04));
       }
-      void vidA.play().catch(() => {});
-      void vidB.play().catch(() => {});
+      const gen = ++dualPlayGen;
+      wantDualPlay = true;
+      tryStartBothWhenReady(gen);
     }
-    startRaf();
-    syncUi();
   };
 
   const setFocus = (next: CompareFocus): void => {
@@ -3092,6 +3317,24 @@ export async function openCompareVideoSheet(
   vidA.addEventListener('pause', syncUi);
   vidB.addEventListener('play', () => { syncUi(); startRaf(); });
   vidB.addEventListener('pause', syncUi);
+  vidA.addEventListener('waiting', () => {
+    if (!closed && wantDualPlay && focus === 'both' && !vidB.paused) vidB.pause();
+  });
+  vidB.addEventListener('waiting', () => {
+    if (!closed && wantDualPlay && focus === 'both' && !vidA.paused) vidA.pause();
+  });
+  vidA.addEventListener('canplay', () => {
+    if (!closed && wantDualPlay && focus === 'both') tryStartBothWhenReady(dualPlayGen);
+  });
+  vidB.addEventListener('canplay', () => {
+    if (!closed && wantDualPlay && focus === 'both') tryStartBothWhenReady(dualPlayGen);
+  });
+  vidA.addEventListener('canplaythrough', () => {
+    if (!closed && wantDualPlay && focus === 'both') tryStartBothWhenReady(dualPlayGen);
+  });
+  vidB.addEventListener('canplaythrough', () => {
+    if (!closed && wantDualPlay && focus === 'both') tryStartBothWhenReady(dualPlayGen);
+  });
   vidA.addEventListener('timeupdate', syncTimeAndRange);
   vidB.addEventListener('timeupdate', syncTimeAndRange);
   vidA.addEventListener('loadedmetadata', () => {
@@ -3158,6 +3401,8 @@ export async function openCompareVideoSheet(
   void loadBoth(true);
 
   rangeA.addEventListener('input', () => {
+    dualPlayGen++;
+    wantDualPlay = false;
     vidA.pause();
     vidB.pause();
     stopRaf();
@@ -3179,6 +3424,8 @@ export async function openCompareVideoSheet(
   });
 
   rangeB.addEventListener('input', () => {
+    dualPlayGen++;
+    wantDualPlay = false;
     vidA.pause();
     vidB.pause();
     stopRaf();
@@ -3922,31 +4169,58 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
     const absUrl = bytesHint > 0
       ? `${baseAbsUrl}${baseAbsUrl.includes('?') ? '&' : '?'}b=${encodeURIComponent(String(bytesHint))}`
       : baseAbsUrl;
-    if (bytesHint > MAX_LOCAL_CACHE_BYTES) {
+    const resolveDirectStream = async (): Promise<{ playUrl: string; objectUrl: string; blob: Blob | null } | null> => {
       if (closed) return null;
       const directUrl = isNative() ? ((await getPlayableNativeVideoUrl(absUrl, meta!.mime)) ?? absUrl) : absUrl;
       return { playUrl: directUrl, objectUrl: '', blob: null };
+    };
+    // Stream large (>8 MB) remote clips directly via Range requests for instant <300ms TTFF instead of downloading 100% into RAM.
+    if (bytesHint > MAX_BLOB_PREFETCH_BYTES) {
+      return resolveDirectStream();
     }
     if (typeof fetch !== 'undefined') {
       const tCtrl = new AbortController();
       const onParentAbort = () => tCtrl.abort();
       dlCtrl.signal.addEventListener('abort', onParentAbort, { once: true });
-      let timer = setTimeout(() => tCtrl.abort(), 4_000);
+      let timer = setTimeout(() => tCtrl.abort(), 3_500);
       try {
-        const res = await fetch(absUrl, { signal: tCtrl.signal, cache: 'no-store' });
+        // When bytesHint is unknown, probe headers first so large or Range-capable clips stream immediately.
+        if (bytesHint <= 0) {
+          try {
+            const headRes = await fetch(absUrl, { method: 'HEAD', signal: tCtrl.signal, cache: 'no-store' });
+            if (headRes.ok) {
+              const cl = Number(headRes.headers.get('content-length') || '0');
+              const ar = (headRes.headers.get('accept-ranges') || '').toLowerCase();
+              if (cl > MAX_BLOB_PREFETCH_BYTES || (cl <= 0 && ar.includes('bytes'))) {
+                return await resolveDirectStream();
+              }
+            } else if (headRes.status !== 405) {
+              return null;
+            }
+          } catch {
+            if (tCtrl.signal.aborted || closed) return null;
+          }
+        }
         clearTimeout(timer);
-        timer = setTimeout(() => tCtrl.abort(), 30_000);
-        if (res.ok) {
-          const dlBlob = await res.blob();
-          if (closed) return null;
-          if (dlBlob.size > 0 && dlBlob.size <= MAX_LOCAL_CACHE_BYTES) {
-            const objectUrl = URL.createObjectURL(dlBlob);
-            return { playUrl: objectUrl, objectUrl, blob: dlBlob };
-          }
-          if (dlBlob.size > MAX_LOCAL_CACHE_BYTES) {
-            const directUrl = isNative() ? ((await getPlayableNativeVideoUrl(absUrl, meta!.mime)) ?? absUrl) : absUrl;
-            return { playUrl: directUrl, objectUrl: '', blob: null };
-          }
+        timer = setTimeout(() => tCtrl.abort(), 4_000);
+        const res = await fetch(absUrl, { signal: tCtrl.signal, cache: 'no-store' });
+        if (!res.ok) return null;
+        const cl = Number(res.headers.get('content-length') || '0');
+        const ar = (res.headers.get('accept-ranges') || '').toLowerCase();
+        if (cl > MAX_BLOB_PREFETCH_BYTES || (cl <= 0 && ar.includes('bytes'))) {
+          tCtrl.abort();
+          return await resolveDirectStream();
+        }
+        clearTimeout(timer);
+        timer = setTimeout(() => tCtrl.abort(), 20_000);
+        const dlBlob = await res.blob();
+        if (closed) return null;
+        if (dlBlob.size > 0 && dlBlob.size <= MAX_LOCAL_CACHE_BYTES) {
+          const objectUrl = URL.createObjectURL(dlBlob);
+          return { playUrl: objectUrl, objectUrl, blob: dlBlob };
+        }
+        if (dlBlob.size > MAX_LOCAL_CACHE_BYTES) {
+          return await resolveDirectStream();
         }
       } catch {
         // LAN unreachable — return null so off-LAN falls back cleanly

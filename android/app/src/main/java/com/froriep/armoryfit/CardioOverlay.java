@@ -28,8 +28,22 @@ import java.util.Locale;
  */
 final class CardioOverlay {
     static final double CORRIDOR_RPM = 1.5;
-    static final double CORRIDOR_WATTS = 12.0;
+    static final double OVERSHOOT_RPM = 2.5;
+    static final double CORRIDOR_WATTS = 10.0;
+    static final double OVERSHOOT_WATTS = 25.0;
     static final double CORRIDOR_MPH = 0.2;
+    static final double OVERSHOOT_MPH = 0.4;
+    static final double SPIN_LOW_CADENCE = 60.0;
+
+    static final class GaugeConfig {
+        double corridorRpm = CORRIDOR_RPM;
+        double overshootRpm = OVERSHOOT_RPM;
+        double corridorWatts = CORRIDOR_WATTS;
+        double overshootWatts = OVERSHOOT_WATTS;
+        double corridorMph = CORRIDOR_MPH;
+        double overshootMph = OVERSHOOT_MPH;
+        double spinLowCadence = SPIN_LOW_CADENCE;
+    }
 
     static final int LEVEL_IDLE = 0;
     static final int LEVEL_OK = 1;
@@ -84,10 +98,51 @@ final class CardioOverlay {
             double liveWatts,
             double liveMph
     ) {
+        return computeGauge(
+                null, curRpm, curWatts, curMph, curAllOut,
+                hasNext, null, nextRpm, nextWatts, nextMph, nextAllOut,
+                false, false, null,
+                preWarn, complete, bikeFresh, liveCad, liveWatts, liveMph
+        );
+    }
+
+    static GaugeState computeGauge(
+            String curKind,
+            double curRpm,
+            int curWatts,
+            double curMph,
+            boolean curAllOut,
+            boolean hasNext,
+            String nextKind,
+            double nextRpm,
+            int nextWatts,
+            double nextMph,
+            boolean nextAllOut,
+            boolean hasRampUp,
+            boolean segRampUp,
+            GaugeConfig config,
+            boolean preWarn,
+            boolean complete,
+            boolean bikeFresh,
+            double liveCad,
+            double liveWatts,
+            double liveMph
+    ) {
         GaugeState g = new GaugeState();
         if (complete) return g;
 
-        boolean isRamp = preWarn && hasNext && isRampUp(curRpm, curWatts, curMph, nextRpm, nextWatts, nextMph);
+        GaugeConfig cfg = config != null ? config : new GaugeConfig();
+        double corridorRpm = cfg.corridorRpm > 0.0 ? cfg.corridorRpm : CORRIDOR_RPM;
+        double overshootRpm = cfg.overshootRpm > 0.0 ? cfg.overshootRpm : OVERSHOOT_RPM;
+        double corridorWatts = cfg.corridorWatts > 0.0 ? cfg.corridorWatts : CORRIDOR_WATTS;
+        double overshootWatts = cfg.overshootWatts > 0.0 ? cfg.overshootWatts : OVERSHOOT_WATTS;
+        double corridorMph = cfg.corridorMph > 0.0 ? cfg.corridorMph : CORRIDOR_MPH;
+        double overshootMph = cfg.overshootMph > 0.0 ? cfg.overshootMph : OVERSHOOT_MPH;
+        double spinLowCadence = cfg.spinLowCadence > 0.0 ? cfg.spinLowCadence : SPIN_LOW_CADENCE;
+
+        boolean isRamp = preWarn && hasNext && (hasRampUp
+                ? segRampUp
+                : isRampUp(curKind, curRpm, curWatts, curMph, nextKind, nextRpm, nextWatts, nextMph));
         if (isRamp) {
             if (nextMph > 0.0) {
                 double highTgt = Math.round(nextMph * 10.0) / 10.0;
@@ -97,10 +152,10 @@ final class CardioOverlay {
                 double pad = Math.max(0.5, span * 0.28);
                 double lo = lowTgt - pad;
                 double hi = highTgt + pad;
-                float zl = clampPct(lowTgt - CORRIDOR_MPH, lo, hi);
-                float zh = clampPct(highTgt + CORRIDOR_MPH, lo, hi);
-                float hzl = clampPct(highTgt - CORRIDOR_MPH, lo, hi);
-                float hzh = clampPct(highTgt + CORRIDOR_MPH, lo, hi);
+                float zl = clampPct(lowTgt - corridorMph, lo, hi);
+                float zh = clampPct(highTgt + corridorMph, lo, hi);
+                float hzl = clampPct(highTgt - corridorMph, lo, hi);
+                float hzh = clampPct(highTgt + corridorMph, lo, hi);
                 g.visible = true;
                 g.ramp = true;
                 g.zoneLeftPct = zl;
@@ -115,7 +170,7 @@ final class CardioOverlay {
                 g.liveText = bikeFresh ? String.format(Locale.US, "%.1f mph", liveMph) : "";
                 if (!bikeFresh) {
                     g.level = LEVEL_IDLE;
-                } else if (liveMph >= highTgt - CORRIDOR_MPH || (hasLow && liveMph > lowTgt + CORRIDOR_MPH)) {
+                } else if (liveMph >= highTgt - corridorMph || (hasLow && liveMph > lowTgt + corridorMph)) {
                     g.level = LEVEL_OK;
                 } else {
                     g.level = liveMph < 0.4 ? LEVEL_WARN : LEVEL_OK;
@@ -130,10 +185,10 @@ final class CardioOverlay {
                 double pad = Math.max(20.0, Math.round(span * 0.28));
                 double lo = lowTgt - pad;
                 double hi = highTgt + pad;
-                float zl = clampPct(lowTgt - CORRIDOR_WATTS, lo, hi);
-                float zh = clampPct(highTgt + CORRIDOR_WATTS, lo, hi);
-                float hzl = clampPct(highTgt - CORRIDOR_WATTS, lo, hi);
-                float hzh = clampPct(highTgt + CORRIDOR_WATTS, lo, hi);
+                float zl = clampPct(lowTgt - corridorWatts, lo, hi);
+                float zh = clampPct(highTgt + corridorWatts, lo, hi);
+                float hzl = clampPct(highTgt - corridorWatts, lo, hi);
+                float hzh = clampPct(highTgt + corridorWatts, lo, hi);
                 g.visible = true;
                 g.ramp = true;
                 g.zoneLeftPct = zl;
@@ -163,10 +218,10 @@ final class CardioOverlay {
                 double pad = Math.max(5.0, Math.round(span * 0.28));
                 double lo = lowTgt - pad;
                 double hi = nextAllOut ? highTgt + Math.max(12.0, pad) : highTgt + pad;
-                float zl = clampPct(lowTgt - CORRIDOR_RPM, lo, hi);
-                float zh = nextAllOut ? 100f : clampPct(highTgt + CORRIDOR_RPM, lo, hi);
-                float hzl = nextAllOut ? clampPct(highTgt, lo, hi) : clampPct(highTgt - CORRIDOR_RPM, lo, hi);
-                float hzh = nextAllOut ? 100f : clampPct(highTgt + CORRIDOR_RPM, lo, hi);
+                float zl = clampPct(lowTgt - corridorRpm, lo, hi);
+                float zh = nextAllOut ? 100f : clampPct(highTgt + corridorRpm, lo, hi);
+                float hzl = nextAllOut ? clampPct(highTgt, lo, hi) : clampPct(highTgt - corridorRpm, lo, hi);
+                float hzh = nextAllOut ? 100f : clampPct(highTgt + corridorRpm, lo, hi);
                 g.visible = true;
                 g.ramp = true;
                 g.zoneLeftPct = zl;
@@ -181,7 +236,7 @@ final class CardioOverlay {
                 g.liveText = bikeFresh ? (Math.round(liveCad) + " RPM") : "";
                 if (!bikeFresh) {
                     g.level = LEVEL_IDLE;
-                } else if (liveCad < 5.0 || (hasLow && liveCad < lowTgt - CORRIDOR_RPM && liveCad < highTgt - CORRIDOR_RPM)) {
+                } else if (liveCad < 5.0 || (hasLow && liveCad < lowTgt - corridorRpm && liveCad < highTgt - corridorRpm)) {
                     g.level = LEVEL_WARN;
                 } else {
                     g.level = LEVEL_OK;
@@ -201,8 +256,8 @@ final class CardioOverlay {
         if (curMph > 0.0) {
             double lo = curMph - 1.5;
             double hi = curMph + 1.5;
-            float zl = clampPct(curMph - CORRIDOR_MPH, lo, hi);
-            float zh = clampPct(curMph + CORRIDOR_MPH, lo, hi);
+            float zl = clampPct(curMph - corridorMph, lo, hi);
+            float zh = clampPct(curMph + corridorMph, lo, hi);
             g.zoneLeftPct = zl;
             g.zoneWidthPct = Math.max(0f, zh - zl);
             g.targetMarkPct = 50f;
@@ -212,8 +267,8 @@ final class CardioOverlay {
                 g.level = LEVEL_IDLE;
             } else {
                 double diff = liveMph - curMph;
-                if (Math.abs(diff) <= CORRIDOR_MPH) g.level = LEVEL_OK;
-                else if (diff > 0.5) g.level = LEVEL_BAD;
+                if (Math.abs(diff) <= corridorMph) g.level = LEVEL_OK;
+                else if (diff > overshootMph) g.level = LEVEL_BAD;
                 else g.level = LEVEL_WARN;
             }
             return g;
@@ -222,8 +277,8 @@ final class CardioOverlay {
         if (curWatts > 0) {
             double lo = curWatts - 40.0;
             double hi = curWatts + 40.0;
-            float zl = clampPct(curWatts - CORRIDOR_WATTS, lo, hi);
-            float zh = clampPct(curWatts + CORRIDOR_WATTS, lo, hi);
+            float zl = clampPct(curWatts - corridorWatts, lo, hi);
+            float zh = clampPct(curWatts + corridorWatts, lo, hi);
             g.zoneLeftPct = zl;
             g.zoneWidthPct = Math.max(0f, zh - zl);
             g.targetMarkPct = 50f;
@@ -231,9 +286,13 @@ final class CardioOverlay {
             g.liveText = bikeFresh ? (Math.round(liveWatts) + " W") : "";
             if (!bikeFresh) {
                 g.level = LEVEL_IDLE;
-            } else if (liveWatts > curWatts + 25.0) {
+            } else if (liveWatts > curWatts + overshootWatts) {
                 g.level = LEVEL_BAD;
-            } else if (Math.abs(liveWatts - curWatts) <= CORRIDOR_WATTS && (liveCad <= 0.0 || liveCad >= 65.0)) {
+            } else if (liveCad > 0.0 && liveCad < 10.0) {
+                g.level = LEVEL_WARN;
+            } else if ((curKind == null || "work".equals(curKind)) && liveCad > 0.0 && liveCad < spinLowCadence) {
+                g.level = LEVEL_WARN;
+            } else if (Math.abs(liveWatts - curWatts) <= corridorWatts) {
                 g.level = LEVEL_OK;
             } else {
                 g.level = LEVEL_WARN;
@@ -243,8 +302,8 @@ final class CardioOverlay {
 
         double lo = curAllOut ? curRpm - 15.0 : curRpm - 10.0;
         double hi = curAllOut ? curRpm + 25.0 : curRpm + 10.0;
-        float zl = curAllOut ? clampPct(curRpm, lo, hi) : clampPct(curRpm - CORRIDOR_RPM, lo, hi);
-        float zh = curAllOut ? 100f : clampPct(curRpm + CORRIDOR_RPM, lo, hi);
+        float zl = curAllOut ? clampPct(curRpm, lo, hi) : clampPct(curRpm - corridorRpm, lo, hi);
+        float zh = curAllOut ? 100f : clampPct(curRpm + corridorRpm, lo, hi);
         g.zoneLeftPct = zl;
         g.zoneWidthPct = Math.max(0f, zh - zl);
         g.targetMarkPct = curAllOut ? zl : 50f;
@@ -256,21 +315,33 @@ final class CardioOverlay {
             g.level = liveCad >= curRpm ? LEVEL_OK : LEVEL_WARN;
         } else {
             double diff = liveCad - curRpm;
-            if (Math.abs(diff) <= CORRIDOR_RPM) g.level = LEVEL_OK;
-            else if (liveCad > curRpm + 4.0) g.level = LEVEL_BAD;
+            if (Math.abs(diff) <= corridorRpm) g.level = LEVEL_OK;
+            else if (diff > overshootRpm) g.level = LEVEL_BAD;
             else g.level = LEVEL_WARN;
         }
         return g;
     }
 
     private static boolean isRampUp(
-            double curRpm, int curWatts, double curMph,
-            double nextRpm, int nextWatts, double nextMph
+            String curKind, double curRpm, int curWatts, double curMph,
+            String nextKind, double nextRpm, int nextWatts, double nextMph
     ) {
-        if (nextMph > 0.0) return curMph <= 0.0 || nextMph > curMph + 0.3;
-        if (nextWatts > 0) return curWatts <= 0 || nextWatts > curWatts + 15;
-        if (nextRpm > 0.0) return curRpm <= 0.0 || nextRpm > curRpm + 3.0;
-        return false;
+        boolean curEffort = "work".equals(curKind) || "steady".equals(curKind);
+        boolean nextRecovery = "rest".equals(nextKind) || "float".equals(nextKind) || "cooldown".equals(nextKind);
+        if (curEffort && nextRecovery) return false;
+        if (curMph > 0.0 || nextMph > 0.0) {
+            if (nextMph <= 0.0) return false;
+            if (curMph <= 0.0) return true;
+            return nextMph > curMph;
+        }
+        if (curWatts > 0 || nextWatts > 0) {
+            if (nextWatts <= 0) return false;
+            if (curWatts <= 0) return true;
+            return nextWatts > curWatts;
+        }
+        if (nextRpm <= 0.0) return false;
+        if (curRpm <= 0.0) return true;
+        return nextRpm > curRpm;
     }
 
     private static float clampPct(double v, double lo, double hi) {

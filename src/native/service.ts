@@ -1,3 +1,4 @@
+import { App } from '@capacitor/app';
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 
 export interface PickedNativeVideo {
@@ -41,6 +42,16 @@ export interface NativeCardioEvent {
   segIndex: number;
   watts: number;
   background: boolean;
+}
+
+export interface NativeAppVisibilityEvent {
+  visible: boolean;
+}
+
+export interface NativeBleSilenceEvent {
+  deviceId?: string;
+  kind?: 'hr' | 'bike' | 'airbike' | 'spin' | 'treadmill' | 'all' | string;
+  silentMs?: number;
 }
 
 export interface NativeHrSample {
@@ -188,12 +199,15 @@ interface WorkoutServicePlugin {
   openAppSettings(): Promise<void>;
   addListener(event: 'restSync', cb: (ev: NativeRestEvent) => void): Promise<PluginListenerHandle>;
   addListener(event: 'cardioSync', cb: (ev: NativeCardioEvent) => void): Promise<PluginListenerHandle>;
+  addListener(event: 'appVisibilityChanged', cb: (ev: NativeAppVisibilityEvent) => void): Promise<PluginListenerHandle>;
+  addListener(event: 'bleSilenceDetected', cb: (ev: NativeBleSilenceEvent) => void): Promise<PluginListenerHandle>;
   addListener(event: 'voiceResult', cb: (ev: NativeVoiceEvent) => void): Promise<PluginListenerHandle>;
   addListener(event: 'roomSse', cb: (ev: NativeRoomSseEvent) => void): Promise<PluginListenerHandle>;
   addListener(event: 'relayTick', cb: () => void): Promise<PluginListenerHandle>;
   addListener(event: 'appUpdateProgress', cb: (ev: AppUpdateProgressEvent) => void): Promise<PluginListenerHandle>;
   addListener(event: 'appUpdateState', cb: (ev: AppUpdateStateEvent) => void): Promise<PluginListenerHandle>;
   addListener(event: 'openWhatsNew', cb: (ev: AppWhatsNewEvent) => void): Promise<PluginListenerHandle>;
+  getAppVisibility(): Promise<{ visible: boolean }>;
   setKeepScreenOn(o: { on: boolean }): Promise<void>;
   isBatteryOptimizationIgnored(): Promise<{ ignored: boolean }>;
   requestIgnoreBatteryOptimization(): Promise<void>;
@@ -240,6 +254,59 @@ interface WorkoutServicePlugin {
 export const isNative = (): boolean => Capacitor.isNativePlatform();
 
 const plugin = isNative() ? registerPlugin<WorkoutServicePlugin>('WorkoutService') : null;
+
+let nativeAppVisible = true;
+let nativeVisWired = false;
+
+function wireNativeAppVisibility(): void {
+  if (nativeVisWired || !plugin) return;
+  nativeVisWired = true;
+  try {
+    void plugin.addListener('appVisibilityChanged', (ev) => {
+      if (typeof ev?.visible === 'boolean') nativeAppVisible = ev.visible;
+    }).catch(() => {});
+  } catch { /* ignore */ }
+  try {
+    void App.addListener('appStateChange', ({ isActive }) => {
+      nativeAppVisible = !!isActive;
+    }).catch(() => {});
+  } catch { /* ignore */ }
+  try {
+    void plugin.getAppVisibility().then((res) => {
+      if (typeof res?.visible === 'boolean') nativeAppVisible = res.visible;
+    }).catch(() => {});
+  } catch { /* ignore */ }
+}
+
+if (plugin) wireNativeAppVisibility();
+
+/** Authoritative native app visibility (immune to ArmoryWebView keeping document.hidden=false while minimized). */
+export function isNativeAppVisible(): boolean {
+  if (!isNative()) return typeof document === 'undefined' ? true : !document.hidden;
+  return nativeAppVisible;
+}
+
+/** Single foreground/background ownership check across native Android and web. */
+export function isAppForeground(): boolean {
+  return isNative() ? isNativeAppVisible() : (typeof document === 'undefined' || !document.hidden);
+}
+
+/** Subscribes to native Java BLE silence alerts (emitted by NativeTelemetryTap after 12s silence in background). */
+export function onNativeBleSilence(cb: (ev: NativeBleSilenceEvent) => void): () => void {
+  if (!plugin) return () => {};
+  let handle: PluginListenerHandle | null = null;
+  let dead = false;
+  try {
+    void plugin.addListener('bleSilenceDetected', cb).then((h) => {
+      if (dead) void h.remove();
+      else handle = h;
+    }).catch(() => {});
+  } catch { /* ignore */ }
+  return () => {
+    dead = true;
+    if (handle) void handle.remove();
+  };
+}
 
 /**
  * Android foreground service (custom plugin, android/.../WorkoutService*.java): keeps the process,

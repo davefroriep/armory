@@ -54,7 +54,7 @@ class ActiveWorkout {
   private runToken = 0;
   private restSyncOff: (() => void) | null = null;
   private wavCached = false;
-  private drainingNative = false;
+  private drainingNativePromise: Promise<void> | null = null;
   private finishingPromise: Promise<{ session: LiftSession; meta: WorkoutMeta; sync: Promise<WorkoutMeta> } | null> | null = null;
 
   get session(): LiftSession | undefined {
@@ -241,17 +241,23 @@ class ActiveWorkout {
     this.tick.emit();
   }
 
-  private async drainNativeTelemetry(sinceMs?: number, timeoutMs = 1000): Promise<void> {
-    if (!isNative() || !this.rec || this.drainingNative) return;
-    this.drainingNative = true;
-    try {
-      const batch = await getNativeTelemetry(sinceMs ?? this.rec.meta.startEpochMs, timeoutMs);
-      if (!batch || !this.rec) return;
-      mergeNativeHr(batch.hr);
-      this.rec.applyNativeTelemetry(batch, getSettings().weightKg ?? 88.5);
-    } finally {
-      this.drainingNative = false;
-    }
+  private drainNativeTelemetry(sinceMs?: number, timeoutMs = 1000): Promise<void> {
+    if (!isNative() || !this.rec) return Promise.resolve();
+    if (this.drainingNativePromise) return this.drainingNativePromise;
+    let job!: Promise<void>;
+    job = (async () => {
+      try {
+        if (!this.rec) return;
+        const batch = await getNativeTelemetry(sinceMs ?? this.rec.meta.startEpochMs, timeoutMs);
+        if (!batch || !this.rec) return;
+        mergeNativeHr(batch.hr);
+        this.rec.applyNativeTelemetry(batch, getSettings().weightKg ?? 88.5);
+      } finally {
+        if (this.drainingNativePromise === job) this.drainingNativePromise = null;
+      }
+    })();
+    this.drainingNativePromise = job;
+    return job;
   }
 
   private onVis = (): void => {
@@ -402,7 +408,7 @@ class ActiveWorkout {
         if (rec.samples.length > elSec + 1) rec.trimTo(elSec);
         rec.tick(el, 0, s.endMs);
         await this.drainNativeTelemetry(s.startMs, 900);
-        meta = rec.finalize();
+        meta = await rec.finalizeAsync();
         meta.seconds = elSec;
       } else {
         const prevMeta = await getMeta(s.id);
@@ -410,10 +416,10 @@ class ActiveWorkout {
           const prevSamples = await getSamples(s.id);
           const trimmed = prevSamples.length > elSec + 1 ? compactSamplesToDuration(prevSamples, elSec) : prevSamples;
           if (trimmed.length !== prevSamples.length) await replaceSamples(s.id, trimmed);
-          meta = new Recorder(
+          meta = await new Recorder(
             s.id, 'strength', 'strength', s.name, s.eventId, getSettings().hrMax,
             { meta: prevMeta, samples: trimmed },
-          ).finalize();
+          ).finalizeAsync();
           meta.startEpochMs = s.startMs;
           meta.seconds = elSec;
         } else {

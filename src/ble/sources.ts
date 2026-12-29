@@ -2,7 +2,7 @@ import { bikeLink, hrLink, spinLink, treadmillLink } from './devices';
 import { getNativeTelemetry, isNative } from '../native/service';
 import { getSettings } from '../store/settings';
 import type { GpsStatus } from '../workout/gps';
-import { bikeFresh, hrFresh, linkStatus, live, mergeNativeBikeFreshness, mergeNativeHr } from './telemetry';
+import { bikeFresh, hrFresh, linkStatus, live, mergeNativeBikeFreshness, mergeNativeHr, treadmillBleFresh } from './telemetry';
 
 export type BikeKind = 'airbike' | 'spin' | 'treadmill';
 
@@ -31,6 +31,9 @@ export function ensureSensors(opts: { bike: false | boolean | BikeKind; useRunSo
   if (opts.bike) {
     bikeKind = opts.bike === 'spin' ? 'spin' : opts.bike === 'treadmill' ? 'treadmill' : 'airbike';
     runSourceActive = bikeKind === 'treadmill' && !!opts.useRunSource;
+  } else {
+    runSourceActive = false;
+    releaseBike();
   }
   void hrLink.ensure();
   if (opts.bike) {
@@ -79,6 +82,7 @@ export async function onAppForegroundResume(): Promise<void> {
 }
 
 export function releaseBike(): void {
+  runSourceActive = false;
   bikeLink.release();
   spinLink.release();
   treadmillLink.release();
@@ -105,12 +109,20 @@ export function chipView(kind: ChipKind): ChipView {
     }
   }
   const link = kind === 'hr' ? hrLink : activeBikeLink();
+  if (kind === 'bike' && tread && !link.connected && live.dev === 'treadmill' && bikeFresh()) {
+    return { cls: 'on', text: `${(live.spd / 1.609344).toFixed(1)} MPH · LAN` };
+  }
   if (link.state === 'unsupported') return { cls: 'na', text: kind === 'hr' ? '♥ NO BLE' : 'NO BLE' };
   if (link.connected) {
     if (kind === 'hr') return { cls: 'on', text: hrFresh() ? `♥ ${live.hr}` : '♥ …' };
     // Live watts (Spin), speed MPH (Treadmill), or pedal RPM (AirBike) on the chip doubles as alive confirmation.
     return bikeFresh()
-      ? { cls: 'on', text: tread ? `${(live.spd / 1.609344).toFixed(1)} MPH` : spin ? `${Math.round(live.w)} W` : `${Math.round(live.cad)} RPM` }
+      ? {
+          cls: 'on',
+          text: tread
+            ? `${(live.spd / 1.609344).toFixed(1)} MPH${!treadmillBleFresh() ? ' · LAN' : ''}`
+            : spin ? `${Math.round(live.w)} W` : `${Math.round(live.cad)} RPM`,
+        }
       : { cls: 'busy', text: tread ? 'TREAD …' : spin ? 'SPIN …' : 'BIKE …' };
   }
   if (link.state === 'connecting' || link.state === 'lost') {
@@ -146,6 +158,7 @@ export function bikeStatusNote(): string {
     }
   }
   const link = activeBikeLink();
+  if (bikeKind === 'treadmill' && live.dev === 'treadmill' && bikeFresh()) return '';
   if (link.connected) return bikeFresh() ? '' : 'Connected · waiting for the first reading…';
   const raw = link.diag();
   const d = bikeKind === 'treadmill' ? raw.replace('BIKE chip', 'TREAD chip') : raw;

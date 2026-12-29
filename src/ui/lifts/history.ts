@@ -54,7 +54,7 @@ export function historyScreen(root: HTMLElement): () => void {
         if (!sel && mk !== lastMonth) { html += `<h2 class="sec">${mk.toUpperCase()}</h2>`; lastMonth = mk; }
         html += sessionRow(entry.s);
       }
-      root.innerHTML = `<header class="bar"><a class="icon-btn" href="#/strength" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></a><h1>History</h1></header>
+      root.innerHTML = `<header class="bar"><a class="icon-btn" href="#/strength" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></a><h1>Strength History</h1></header>
         <main class="page has-tabs">
           <section class="card cal-month">
             <div class="cm-h"><button class="stp" data-nav="-1" aria-label="Previous month">‹</button><b>${new Date(y, m, 1).toLocaleDateString([], { month: 'long', year: 'numeric' })}</b><button class="stp" data-nav="1" aria-label="Next month">›</button></div>
@@ -80,16 +80,45 @@ export function historyScreen(root: HTMLElement): () => void {
   });
 }
 
+function fmtStrengthDateHeader(ms: number): string {
+  const d = new Date(ms);
+  const datePart = d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+  const timePart = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  return `${datePart} · ${timePart}`;
+}
+
 /** One finished workout: every set, PRs, videos, share, edit, repeat, delete. */
 export function workoutScreen(root: HTMLElement, args: string[]): () => void {
   return mount(() => {
-    const id = args[0];
+    let currentId = args[0];
     let dead = false;
     let gen = 0;
     let loadedHr: { avg: number; max: number; kcal?: number | null } | null | undefined;
+    let slideAnim: '' | 'slide-l' | 'slide-r' = '';
+
+    const orderedFinished = (): LiftSession[] => [...lifts.finished()].sort((a, b) => b.startMs - a.startMs);
+
+    const switchByDelta = (delta: number): void => {
+      const list = orderedFinished();
+      const idx = list.findIndex((x) => x.id === currentId);
+      if (idx < 0) return;
+      const nextIdx = idx + delta;
+      if (nextIdx < 0 || nextIdx >= list.length) return;
+      currentId = list[nextIdx].id;
+      loadedHr = undefined;
+      slideAnim = delta > 0 ? 'slide-l' : 'slide-r';
+      try {
+        history.replaceState(null, '', `#/strength/workout/${currentId}`);
+      } catch {
+        // ignore history errors in sandboxed frames
+      }
+      window.scrollTo(0, 0);
+      paint();
+    };
+
     const paint = (): void => {
       if (dead) return;
-      const s = lifts.sessions.get(id);
+      const s = lifts.sessions.get(currentId);
       if (!s || s.status !== 'done') {
         location.replace('#/strength/history');
         return;
@@ -99,6 +128,11 @@ export function workoutScreen(root: HTMLElement, args: string[]): () => void {
       const st = sessionStats(s, lifts.exOrStub);
       const prs = lifts.prs();
       const pr = sessionPRs(s, prs);
+      const list = orderedFinished();
+      const curIdx = list.findIndex((x) => x.id === s.id);
+      const hasPrev = curIdx > 0;
+      const hasNext = curIdx >= 0 && curIdx < list.length - 1;
+      const countLabel = list.length > 1 ? `${curIdx + 1} / ${list.length} · Swipe cards` : '1 / 1';
 
       const exHtml = s.exs.map((e) => {
         const ex = lifts.exOrStub(e.exId);
@@ -117,17 +151,30 @@ export function workoutScreen(root: HTMLElement, args: string[]): () => void {
         return `<section class="card wex"><div class="wex-h"><a href="#/strength/exercise/${e.exId}"><b>${esc(ex.name)}</b></a><small>${esc(condenseSets(e, ex, unit))}</small></div>${rows}</section>`;
       }).join('');
 
-      root.innerHTML = `<header class="bar"><a class="icon-btn" href="#/strength/history" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></a><h1>${esc(s.name)}</h1>
+      const deckCls = slideAnim ? `wk-card-deck ${slideAnim}` : 'wk-card-deck';
+      slideAnim = '';
+
+      root.innerHTML = `<header class="bar"><a class="icon-btn" href="#/strength/history" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></a><h1>Strength History</h1>
           <div class="chips"><button class="icon-btn" data-act="share" aria-label="Share">${LI.share}</button><button class="icon-btn" data-act="menu" aria-label="More">${LI.more}</button></div></header>
-        <main class="page">
-          <div class="sum-sub">${new Date(s.startMs).toLocaleString([], { weekday: 'long', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</div>
-          <section class="stats four"><button class="stat-btn" type="button" data-act="edittime" aria-label="Edit workout duration"><small>TIME ✎</small><b>${fmtDuration(st.durationSec)}</b></button>${stat('SETS', String(st.sets))}${stat('VOLUME', fmtVolume(st.volumeKg, unit).replace(` ${unit}`, ''))}${stat('PRs', String(pr.count))}</section>
-          <div id="hrline"></div>
-          ${s.note ? `<section class="card"><p class="note-p">${esc(s.note)}</p></section>` : ''}
-          ${exHtml}
-          <a class="btn primary big" href="#/strength/compare/session/${esc(s.id)}">⇄ Compare vs Previous</a>
-          <button class="btn big" data-act="repeat">Do this workout again</button>
-          <a class="btn big" href="#/strength/session/${s.id}">Edit sets</a>
+        <main class="page wk-detail">
+          <div class="wk-datebar" aria-label="Browse workouts">
+            <button class="wk-nav-btn" type="button" data-wk-step="-1" aria-label="Newer workout" ${hasPrev ? '' : 'disabled'}>‹</button>
+            <div class="wk-datebar-mid">
+              <b class="wk-db-title">${esc(s.name)}</b>
+              <span class="wk-db-date">${esc(fmtStrengthDateHeader(s.startMs))}</span>
+              <small class="wk-db-meta">${esc(countLabel)}</small>
+            </div>
+            <button class="wk-nav-btn" type="button" data-wk-step="1" aria-label="Older workout" ${hasNext ? '' : 'disabled'}>›</button>
+          </div>
+          <div class="${deckCls}">
+            <section class="stats four"><button class="stat-btn" type="button" data-act="edittime" aria-label="Edit workout duration"><small>TIME ✎</small><b>${fmtDuration(st.durationSec)}</b></button>${stat('SETS', String(st.sets))}${stat('VOLUME', fmtVolume(st.volumeKg, unit).replace(` ${unit}`, ''))}${stat('PRs', String(pr.count))}</section>
+            <div id="hrline"></div>
+            ${s.note ? `<section class="card"><p class="note-p">${esc(s.note)}</p></section>` : ''}
+            ${exHtml}
+            <a class="btn primary big" href="#/strength/compare/session/${esc(s.id)}">⇄ Compare vs Previous</a>
+            <button class="btn big" data-act="repeat">Do this workout again</button>
+            <a class="btn big" href="#/strength/session/${s.id}">Edit sets</a>
+          </div>
         </main>`;
 
       void (async () => {
@@ -150,6 +197,35 @@ export function workoutScreen(root: HTMLElement, args: string[]): () => void {
     paint();
     const offStore = lifts.changed.on(paint);
 
+    let swipeStartX = 0;
+    let swipeStartY = 0;
+    let swipeActive = false;
+    const onTouchStart = (e: TouchEvent): void => {
+      if (dead || e.touches.length !== 1) {
+        swipeActive = false;
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('input, textarea, select, .lmodal, .modal')) {
+        swipeActive = false;
+        return;
+      }
+      swipeStartX = e.touches[0].clientX;
+      swipeStartY = e.touches[0].clientY;
+      swipeActive = true;
+    };
+    const onTouchEnd = (e: TouchEvent): void => {
+      if (dead || !swipeActive || e.changedTouches.length !== 1) return;
+      swipeActive = false;
+      const dx = e.changedTouches[0].clientX - swipeStartX;
+      const dy = e.changedTouches[0].clientY - swipeStartY;
+      if (Math.abs(dx) > 56 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+        switchByDelta(dx < 0 ? 1 : -1);
+      }
+    };
+    root.addEventListener('touchstart', onTouchStart, { passive: true });
+    root.addEventListener('touchend', onTouchEnd, { passive: true });
+
     const editTime = async (sess: LiftSession): Promise<void> => {
       const nextSec = await openEditTimeSheet(sess, { initialSec: sessionStats(sess, lifts.exOrStub).durationSec });
       if (nextSec != null && (await updateFinishedDuration(sess.id, nextSec))) {
@@ -157,10 +233,15 @@ export function workoutScreen(root: HTMLElement, args: string[]): () => void {
       }
     };
 
-    root.addEventListener('click', async (e) => {
-      const s = lifts.sessions.get(id);
-      if (!s) return;
+    const onClick = async (e: Event): Promise<void> => {
       const t = e.target as HTMLElement;
+      const stepBtn = t.closest<HTMLButtonElement>('[data-wk-step]');
+      if (stepBtn && !stepBtn.disabled) {
+        switchByDelta(Number(stepBtn.dataset.wkStep));
+        return;
+      }
+      const s = lifts.sessions.get(currentId);
+      if (!s) return;
       const findTarget = (key?: string) => {
         if (!key) return undefined;
         const [exUid, setId] = key.split(':');
@@ -227,7 +308,15 @@ export function workoutScreen(root: HTMLElement, args: string[]): () => void {
           location.hash = '#/strength/history';
         }
       }
-    });
-    return () => { dead = true; gen++; offStore(); };
+    };
+    root.addEventListener('click', onClick);
+    return () => {
+      dead = true;
+      gen++;
+      offStore();
+      root.removeEventListener('touchstart', onTouchStart);
+      root.removeEventListener('touchend', onTouchEnd);
+      root.removeEventListener('click', onClick);
+    };
   });
 }

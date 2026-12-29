@@ -41,6 +41,7 @@ public class WorkoutForegroundService extends Service {
     static final String ACTION_CARDIO_SET = "com.froriep.armoryfit.CARDIO_SET";
     static final String ACTION_CARDIO_CLEAR = "com.froriep.armoryfit.CARDIO_CLEAR";
     static final String ACTION_APP_VISIBILITY = "com.froriep.armoryfit.APP_VISIBILITY";
+    static final String ACTION_REPROMOTE_FGS = "com.froriep.armoryfit.REPROMOTE_FGS";
 
     private static final String TAG = "ArmoryWorkoutSvc";
     private static final long STALE_WATCHDOG_MS = 8L * 60L * 60L * 1000L;
@@ -66,6 +67,8 @@ public class WorkoutForegroundService extends Service {
         double incline;
         boolean allOut;
         boolean openGate;
+        boolean hasRampUp;
+        boolean rampUp;
         int color;
     }
 
@@ -103,6 +106,7 @@ public class WorkoutForegroundService extends Service {
     private CardioOverlay cardioOverlay;
 
     private boolean workoutActive = false;
+    private int currentFgsType = 0;
     private long lastActivityElapsedMs = 0L;
     private String workoutTitle = "Armory Fit";
     private String workoutText = "Workout active";
@@ -127,6 +131,7 @@ public class WorkoutForegroundService extends Service {
     private int cardioWarnSec = 5;
     private long cardioBaseElapsedRealtimeMs = 0L;
     private final List<CardioSeg> cardioSegs = new ArrayList<>();
+    private CardioOverlay.GaugeConfig cardioGaugeCfg = new CardioOverlay.GaugeConfig();
     private int cardioLastNotifiedIdx = -1;
     private int cardioWarnedIdx = -1;
     private int cardioPreRampedIdx = -1;
@@ -188,7 +193,6 @@ public class WorkoutForegroundService extends Service {
         @Override
         public void run() {
             if (!workoutActive && !restActive && !cardioActive) return;
-            touchActivity();
             NativeTelemetryTap.attachAll();
             handler.postDelayed(this, TELEMETRY_TAP_MS);
         }
@@ -245,6 +249,7 @@ public class WorkoutForegroundService extends Service {
                 if (t != null) workoutTitle = t;
                 if (x != null) workoutText = x;
                 if (sm > 0L) workoutStartEpochMs = sm;
+                repromoteIfNeeded();
                 if (restActive) {
                     long rem = restEndElapsedMs - SystemClock.elapsedRealtime();
                     notifySafe(WorkoutNotif.buildRest(this, restLabel, workoutText, restEndEpochMs, rem, restFired, false));
@@ -313,7 +318,14 @@ public class WorkoutForegroundService extends Service {
                 break;
             }
             case ACTION_APP_VISIBILITY: {
+                if (appVisible) repromoteIfNeeded();
                 syncOverlayLoop();
+                break;
+            }
+            case ACTION_REPROMOTE_FGS: {
+                if (workoutActive || restActive || cardioActive) {
+                    promoteForeground();
+                }
                 break;
             }
         }
@@ -371,15 +383,20 @@ public class WorkoutForegroundService extends Service {
             NativeTelemetryTap.LiveSnapshot snap = NativeTelemetryTap.getLiveSnapshot(System.currentTimeMillis());
             double liveMph = snap.spdKmhAvg / 1.609344;
             CardioOverlay.GaugeState gauge = CardioOverlay.computeGauge(
+                    cur.kind,
                     cur.rpm,
                     cur.watts,
                     cur.mph,
                     cur.allOut,
                     next != null,
+                    next != null ? next.kind : null,
                     next != null ? next.rpm : -1.0,
                     next != null ? next.watts : -1,
                     next != null ? next.mph : -1.0,
                     next != null && next.allOut,
+                    cur.hasRampUp,
+                    cur.rampUp,
+                    cardioGaugeCfg,
                     preWarn,
                     false,
                     snap.bikeFresh,
@@ -438,6 +455,10 @@ public class WorkoutForegroundService extends Service {
                 seg.incline = o.optDouble("incline", -1.0);
                 seg.allOut = o.optBoolean("allOut", false);
                 seg.openGate = o.optBoolean("openGate", false);
+                if (o.has("rampUp") && !o.isNull("rampUp")) {
+                    seg.hasRampUp = true;
+                    seg.rampUp = o.optBoolean("rampUp", false);
+                }
                 seg.color = (int) o.optLong("color", 0xFF1E9BFFL);
                 parsed.add(seg);
             }
@@ -445,7 +466,23 @@ public class WorkoutForegroundService extends Service {
                 clearCardio();
                 return;
             }
+            CardioOverlay.GaugeConfig parsedGaugeCfg = new CardioOverlay.GaugeConfig();
+            double cw = root.optDouble("corridorWatts", CardioOverlay.CORRIDOR_WATTS);
+            double cr = root.optDouble("corridorRpm", CardioOverlay.CORRIDOR_RPM);
+            double cm = root.optDouble("corridorMph", CardioOverlay.CORRIDOR_MPH);
+            double ow = root.optDouble("overshootWatts", CardioOverlay.OVERSHOOT_WATTS);
+            double om = root.optDouble("overshootMph", CardioOverlay.OVERSHOOT_MPH);
+            double or = root.optDouble("overshootRpm", CardioOverlay.OVERSHOOT_RPM);
+            double slc = root.optDouble("spinLowCadence", CardioOverlay.SPIN_LOW_CADENCE);
+            if (!Double.isNaN(cw) && cw > 0.0) parsedGaugeCfg.corridorWatts = cw;
+            if (!Double.isNaN(cr) && cr > 0.0) parsedGaugeCfg.corridorRpm = cr;
+            if (!Double.isNaN(cm) && cm > 0.0) parsedGaugeCfg.corridorMph = cm;
+            if (!Double.isNaN(ow) && ow > 0.0) parsedGaugeCfg.overshootWatts = ow;
+            if (!Double.isNaN(om) && om > 0.0) parsedGaugeCfg.overshootMph = om;
+            if (!Double.isNaN(or) && or > 0.0) parsedGaugeCfg.overshootRpm = or;
+            if (!Double.isNaN(slc) && slc > 0.0) parsedGaugeCfg.spinLowCadence = slc;
             synchronized (cardioSegs) {
+                cardioGaugeCfg = parsedGaugeCfg;
                 cardioTitle = root.optString("title", workoutTitle);
                 cardioEquipment = root.optString("equipment", "airbike");
                 cardioSpinDeviceId = root.optString("spinDeviceId", "");
@@ -803,14 +840,15 @@ public class WorkoutForegroundService extends Service {
         restEndElapsedMs = 0L;
         restFired = false;
         handler.removeCallbacks(fireRestRunnable);
-        handler.removeCallbacks(overlayTickRunnable);
-        overlay.hide();
+        if (overlay != null) overlay.hide();
         if (emit) WorkoutServicePlugin.emitRestSync("clear", 0L, 0);
-        if (workoutActive) {
+        syncOverlayLoop();
+        if (cardioActive && !cardioSegs.isEmpty()) {
+            evaluateCardioSchedule(false);
+        } else if (workoutActive) {
             notifySafe(WorkoutNotif.build(this, workoutTitle, workoutText, workoutStartEpochMs));
         } else {
-            stopForeground(true);
-            stopSelf();
+            stopServiceCleanly();
         }
     }
 
@@ -838,6 +876,8 @@ public class WorkoutForegroundService extends Service {
     }
 
     private void stopServiceCleanly() {
+        currentFgsType = 0;
+        NativeTelemetryTap.resetSilenceTracking();
         handler.removeCallbacks(watchdogRunnable);
         handler.removeCallbacks(telemetryTapRunnable);
         handler.removeCallbacks(cardioEventRunnable);
@@ -851,6 +891,30 @@ public class WorkoutForegroundService extends Service {
         WorkoutServicePlugin.syncKeepScreenOnFromService(false);
         stopForeground(true);
         stopSelf();
+    }
+
+    private boolean hasBluetoothConnectPermission() {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.S
+                || ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT)
+                        == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean hasLocationPermission() {
+        return ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED
+                || ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION)
+                        == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void repromoteIfNeeded() {
+        if (Build.VERSION.SDK_INT < 29 || (!workoutActive && !restActive && !cardioActive)) return;
+        boolean wantBt = hasBluetoothConnectPermission();
+        boolean wantLoc = hasLocationPermission();
+        boolean missingBt = wantBt && (currentFgsType & ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE) == 0;
+        boolean missingLoc = wantLoc && (currentFgsType & ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION) == 0;
+        if (missingBt || missingLoc) {
+            promoteForeground();
+        }
     }
 
     private void promoteForeground() {
@@ -874,28 +938,46 @@ public class WorkoutForegroundService extends Service {
             n = WorkoutNotif.build(this, workoutTitle, workoutText, workoutStartEpochMs);
         }
         try {
-            boolean hasBt = Build.VERSION.SDK_INT < Build.VERSION_CODES.S
-                    || ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT)
-                            == PackageManager.PERMISSION_GRANTED;
-            // Outdoor ruck GPS keeps running with the screen off only if the service also holds the
-            // `location` type. Only claim it when location permission is actually granted (Android 14 throws otherwise).
-            boolean hasLoc = Build.VERSION.SDK_INT >= 29
-                    && ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
-                            == PackageManager.PERMISSION_GRANTED;
+            boolean hasBt = hasBluetoothConnectPermission();
+            // Outdoor ruck/run GPS keeps running with the screen off only if the service also holds the
+            // `location` type. Only claim it when location permission is actually granted (Android 14+ throws otherwise).
+            boolean hasLoc = Build.VERSION.SDK_INT >= 29 && hasLocationPermission();
             int fgsType = 0;
             if (hasBt) fgsType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE;
             if (hasLoc) fgsType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION;
+            if (fgsType == 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE;
+            }
             if (Build.VERSION.SDK_INT >= 29 && fgsType != 0) {
-                startForeground(WorkoutNotif.ID, n, fgsType);
+                try {
+                    startForeground(WorkoutNotif.ID, n, fgsType);
+                    currentFgsType = fgsType;
+                } catch (SecurityException se) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+                            && fgsType != ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE) {
+                        Log.w(TAG, "promoteForeground retrying with SPECIAL_USE fallback", se);
+                        startForeground(WorkoutNotif.ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+                        currentFgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE;
+                    } else {
+                        throw se;
+                    }
+                }
             } else {
                 startForeground(WorkoutNotif.ID, n);
+                currentFgsType = 0;
             }
         } catch (Exception e) {
             Log.w(TAG, "promoteForeground failed", e);
+            WorkoutServicePlugin.emitServiceError(
+                    "promoteForeground",
+                    e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()
+            );
             notifySafe(n);
             workoutActive = false;
             restActive = false;
-            stopSelf();
+            cardioActive = false;
+            currentFgsType = 0;
+            stopServiceCleanly();
         }
     }
 
@@ -937,6 +1019,8 @@ public class WorkoutForegroundService extends Service {
     public void onDestroy() {
         if (activeInstance == this) activeInstance = null;
         running = false;
+        currentFgsType = 0;
+        NativeTelemetryTap.resetSilenceTracking();
         restActive = false;
         cardioActive = false;
         workoutActive = false;

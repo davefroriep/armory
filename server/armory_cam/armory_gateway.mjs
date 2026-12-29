@@ -12,6 +12,10 @@ const LISTEN_HOST = process.env.ARMORY_GATEWAY_HOST || "0.0.0.0";
 const LISTEN_PORT = Number(process.env.ARMORY_GATEWAY_PORT || 8766);
 const CAM_ROOT = process.env.ARMORY_CAM_ROOT || "S:\\ArmoryCam";
 const SUPERVISOR_STATE_PATH = path.join(CAM_ROOT, "logs", "supervisor_state.json");
+const SUPERVISOR_PORT = Number(process.env.ARMORY_SUPERVISOR_PORT || 8771);
+const MATTER_BRIDGE_PORT = Number(process.env.ARMORY_MATTER_BRIDGE_PORT || 8787);
+const NORMAL_API_TIMEOUT_MS = 30_000;
+const HEAVY_ROUTE_TIMEOUT_MS = 90_000;
 
 export const PORTS = {
   voice: Number(process.env.ARMORY_VOICE_PORT || 8768),
@@ -135,6 +139,29 @@ function isLongLivedStreamPath(rawUrl) {
   );
 }
 
+export function resolveUpstreamTimeoutMs(rawUrl) {
+  if (isLongLivedStreamPath(rawUrl)) return 0;
+  const p = splitPathname(rawUrl);
+  if (
+    hasPrefix(p, "/api/clip") ||
+    hasPrefix(p, "/api/clips") ||
+    hasPrefix(p, "/clips") ||
+    hasPrefix(p, "/api/tape") ||
+    p === "/api/tapes" ||
+    hasPrefix(p, "/api/backup247") ||
+    p === "/api/config/backup" ||
+    hasPrefix(p, "/api/shares") ||
+    hasPrefix(p, "/shares") ||
+    hasPrefix(p, "/api/shows") ||
+    hasPrefix(p, "/api/calibration") ||
+    hasPrefix(p, "/api/legacy") ||
+    hasPrefix(p, "/api/photo-vault")
+  ) {
+    return HEAVY_ROUTE_TIMEOUT_MS;
+  }
+  return NORMAL_API_TIMEOUT_MS;
+}
+
 function isLoopbackAddr(addr) {
   const s = String(addr || "").trim();
   return s === "127.0.0.1" || s === "::1" || s === "::ffff:127.0.0.1";
@@ -211,14 +238,15 @@ function addCorsFallbackHeaders(req, headersObj) {
   headersObj["Cache-Control"] = "no-store";
 }
 
-function probeBackendHealth(service, port, timeoutMs = 900) {
+function probeHttpJson(service, port, urlPath, timeoutMs = 900, opts = {}) {
+  const requireOkFlag = opts.requireOkFlag !== false;
   return new Promise((resolve) => {
     const t0 = performance.now();
     const req = http.get(
       {
         hostname: "127.0.0.1",
         port,
-        path: "/internal/health",
+        path: urlPath,
         timeout: timeoutMs,
       },
       (res) => {
@@ -233,10 +261,14 @@ function probeBackendHealth(service, port, timeoutMs = 900) {
           try {
             parsed = JSON.parse(body);
           } catch {}
+          const okStatus = res.statusCode === 200;
+          const up = requireOkFlag
+            ? okStatus && Boolean(parsed?.ok)
+            : okStatus && parsed !== null && parsed?.ok !== false;
           resolve({
             service,
             port,
-            up: res.statusCode === 200 && Boolean(parsed?.ok),
+            up,
             httpStatus: res.statusCode || 0,
             latencyMs,
             critical: WORKOUT_CRITICAL_SERVICES.has(service),
@@ -263,15 +295,28 @@ function probeBackendHealth(service, port, timeoutMs = 900) {
   });
 }
 
+function probeBackendHealth(service, port, timeoutMs = 900) {
+  return probeHttpJson(service, port, "/internal/health", timeoutMs, { requireOkFlag: true });
+}
+
 async function handleServicesHealth(req, res) {
   const entries = Object.entries(PORTS);
-  const probes = await Promise.all(entries.map(([svc, port]) => probeBackendHealth(svc, port)));
-  let supState = null;
+  let supDiskState = null;
   try {
     if (fs.existsSync(SUPERVISOR_STATE_PATH)) {
-      supState = JSON.parse(fs.readFileSync(SUPERVISOR_STATE_PATH, "utf8"));
+      supDiskState = JSON.parse(fs.readFileSync(SUPERVISOR_STATE_PATH, "utf8"));
     }
   } catch {}
+
+  const effSupPort = Number(process.env.ARMORY_SUPERVISOR_PORT || supDiskState?.controlPort || SUPERVISOR_PORT);
+  const [probes, supProbe, matterProbe] = await Promise.all([
+    Promise.all(entries.map(([svc, port]) => probeBackendHealth(svc, port))),
+    probeHttpJson("supervisor", effSupPort, "/internal/supervisor/status", 1000, { requireOkFlag: true }),
+    probeHttpJson("matter_bridge", MATTER_BRIDGE_PORT, "/api/status", 1000, { requireOkFlag: false }),
+  ]);
+
+  const supLive = supProbe.up && supProbe.detail ? supProbe.detail : null;
+  const supState = supLive || supDiskState;
 
   const servicesMap = {};
   let allHealthy = true;
@@ -296,7 +341,26 @@ async function handleServicesHealth(req, res) {
     allHealthy,
     workoutCriticalHealthy,
     supervisorPid: supState?.supervisorPid || null,
-    supervisorControlPort: supState?.controlPort || null,
+    supervisorControlPort: supState?.controlPort || effSupPort,
+    supervisor: {
+      up: supProbe.up,
+      port: effSupPort,
+      httpStatus: supProbe.httpStatus,
+      latencyMs: supProbe.latencyMs,
+      pid: supLive?.supervisorPid || supDiskState?.supervisorPid || null,
+      uptimeSec: supLive?.uptimeSec ?? null,
+      staleDiskState: !supProbe.up && Boolean(supDiskState),
+      error: supProbe.error || null,
+    },
+    matterBridge: {
+      up: matterProbe.up,
+      port: MATTER_BRIDGE_PORT,
+      httpStatus: matterProbe.httpStatus,
+      latencyMs: matterProbe.latencyMs,
+      detail: matterProbe.detail || null,
+      error: matterProbe.error || null,
+    },
+    externalHealthy: Boolean(supProbe.up && matterProbe.up),
     services: servicesMap,
   };
 
@@ -366,76 +430,124 @@ export function createGatewayServer() {
     }
 
     const streaming = isLongLivedStreamPath(rawUrl);
-    const proxyReq = http.request(
-      {
-        hostname: "127.0.0.1",
-        port: target.port,
-        path: rawUrl,
-        method: req.method || "GET",
-        headers: buildProxyHeaders(req),
-        agent: streaming ? false : keepAliveAgent,
-      },
-      (proxyRes) => {
-        proxyRes.socket?.setNoDelay?.(true);
-        const outHeaders = { ...proxyRes.headers, "x-armory-service": target.service };
-        delete outHeaders["transfer-encoding"];
-        delete outHeaders["connection"];
-        delete outHeaders["keep-alive"];
-        res.writeHead(proxyRes.statusCode || 502, proxyRes.statusMessage, outHeaders);
-        proxyRes.pipe(res);
-        proxyRes.on("error", () => {
-          if (!res.destroyed) res.destroy();
+    const upstreamTimeoutMs = resolveUpstreamTimeoutMs(rawUrl);
+    const method = (req.method || "GET").toUpperCase();
+    const canRetryIdempotent = !streaming && (method === "GET" || method === "HEAD");
+    const proxyHeaders = buildProxyHeaders(req);
+    let activeProxyReq = null;
+    let clientClosed = false;
+    let retried = false;
+
+    const sendProxyAttempt = (attempt) => {
+      const proxyReq = http.request(
+        {
+          hostname: "127.0.0.1",
+          port: target.port,
+          path: rawUrl,
+          method,
+          headers: proxyHeaders,
+          agent: streaming ? false : keepAliveAgent,
+        },
+        (proxyRes) => {
+          proxyRes.socket?.setNoDelay?.(true);
+          const outHeaders = { ...proxyRes.headers, "x-armory-service": target.service };
+          delete outHeaders["transfer-encoding"];
+          delete outHeaders["connection"];
+          delete outHeaders["keep-alive"];
+          res.writeHead(proxyRes.statusCode || 502, proxyRes.statusMessage, outHeaders);
+          proxyRes.pipe(res);
+          proxyRes.on("error", () => {
+            if (!res.destroyed) res.destroy();
+          });
+        }
+      );
+      activeProxyReq = proxyReq;
+
+      if (upstreamTimeoutMs > 0) {
+        proxyReq.setTimeout(upstreamTimeoutMs, () => {
+          const tErr = new Error(`Upstream timeout after ${upstreamTimeoutMs}ms`);
+          tErr.code = "ETIMEDOUT";
+          proxyReq.destroy(tErr);
         });
+      } else {
+        proxyReq.setTimeout(0);
       }
-    );
 
-    proxyReq.setTimeout(0);
-    proxyReq.on("socket", (sock) => {
-      sock.setNoDelay(true);
-    });
+      proxyReq.on("socket", (sock) => {
+        sock.setNoDelay(true);
+      });
 
-    proxyReq.on("error", (err) => {
-      if (!res.headersSent) {
-        const hdrs = {
-          "Content-Type": "application/json; charset=utf-8",
-          "Retry-After": "2",
-          "X-Armory-Service": target.service,
-          Connection: "close",
-        };
-        addCorsFallbackHeaders(req, hdrs);
-        res.writeHead(503, hdrs);
-        res.end(
-          JSON.stringify({
-            ok: false,
-            restarting: true,
-            service: target.service,
-            error: `Armory backend '${target.service}' (127.0.0.1:${target.port}) temporarily unavailable: ${err.code || err.message}`,
-          })
-        );
-      } else if (!res.destroyed) {
-        res.destroy();
+      proxyReq.on("error", (err) => {
+        if (
+          attempt === 0 &&
+          canRetryIdempotent &&
+          !retried &&
+          !clientClosed &&
+          !res.headersSent &&
+          !res.destroyed &&
+          err &&
+          err.code === "ECONNRESET"
+        ) {
+          retried = true;
+          sendProxyAttempt(1);
+          return;
+        }
+        if (!res.headersSent) {
+          const isTimeout = Boolean(err && err.code === "ETIMEDOUT");
+          const hdrs = {
+            "Content-Type": "application/json; charset=utf-8",
+            "Retry-After": "2",
+            "X-Armory-Service": target.service,
+            Connection: "close",
+          };
+          addCorsFallbackHeaders(req, hdrs);
+          res.writeHead(isTimeout ? 504 : 503, hdrs);
+          res.end(
+            JSON.stringify({
+              ok: false,
+              restarting: !isTimeout,
+              timeout: isTimeout,
+              service: target.service,
+              error: isTimeout
+                ? `Armory backend '${target.service}' (127.0.0.1:${target.port}) timed out after ${upstreamTimeoutMs}ms`
+                : `Armory backend '${target.service}' (127.0.0.1:${target.port}) temporarily unavailable: ${err.code || err.message}`,
+            })
+          );
+        } else if (!res.destroyed) {
+          res.destroy();
+        }
+      });
+
+      if (attempt === 0) {
+        req.pipe(proxyReq);
+      } else {
+        proxyReq.end();
       }
-    });
+    };
 
     res.on("close", () => {
-      if (!res.writableEnded && !proxyReq.destroyed) {
-        proxyReq.destroy();
+      clientClosed = true;
+      if (!res.writableEnded && activeProxyReq && !activeProxyReq.destroyed) {
+        activeProxyReq.destroy();
       }
     });
 
     res.on("error", () => {
-      if (!proxyReq.destroyed) proxyReq.destroy();
+      clientClosed = true;
+      if (activeProxyReq && !activeProxyReq.destroyed) activeProxyReq.destroy();
     });
 
     req.on("aborted", () => {
-      if (!proxyReq.destroyed) proxyReq.destroy();
+      clientClosed = true;
+      if (activeProxyReq && !activeProxyReq.destroyed) activeProxyReq.destroy();
     });
 
     req.on("error", () => {
-      if (!proxyReq.destroyed) proxyReq.destroy();
+      clientClosed = true;
+      if (activeProxyReq && !activeProxyReq.destroyed) activeProxyReq.destroy();
     });
 
-    req.pipe(proxyReq);
+    sendProxyAttempt(0);
   });
 
   server.requestTimeout = 0;

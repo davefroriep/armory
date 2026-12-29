@@ -41,10 +41,20 @@ _SHARE_MIME = {
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
     ".png": "image/png",
+    ".webp": "image/webp",
     ".css": "text/css; charset=utf-8",
     ".js": "application/javascript; charset=utf-8",
     ".json": "application/json; charset=utf-8",
 }
+
+_SHARE_VIDEO_MIME = {
+    ".mp4": "video/mp4",
+    ".m4v": "video/mp4",
+    ".webm": "video/webm",
+}
+
+_IMMUTABLE_ASSET_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".css", ".js"}
+_IMMUTABLE_CACHE_CONTROL = "public, max-age=86400, immutable"
 
 
 def create_shares_app(root_dir: Path | None = None) -> Flask:
@@ -80,12 +90,23 @@ def create_shares_app(root_dir: Path | None = None) -> Flask:
         if not target.is_file():
             return Response(status=404)
         ext = target.suffix.lower()
-        if ext == ".mp4":
+        video_mime = _SHARE_VIDEO_MIME.get(ext)
+        if video_mime is not None:
             rel_safe = target.relative_to(base).as_posix()
-            return serve_range_file(shares_root, rel_safe, mimetype="video/mp4", cache_control="no-store")
+            resp = serve_range_file(
+                shares_root,
+                rel_safe,
+                mimetype=video_mime,
+                cache_control=_IMMUTABLE_CACHE_CONTROL,
+            )
+            resp.headers["X-Robots-Tag"] = "noindex, nofollow"
+            return resp
         mime = _SHARE_MIME.get(ext, "application/octet-stream")
         resp = Response(target.read_bytes(), status=200, mimetype=mime)
-        resp.headers["Cache-Control"] = "no-store"
+        if ext in _IMMUTABLE_ASSET_EXTS:
+            resp.headers["Cache-Control"] = _IMMUTABLE_CACHE_CONTROL
+        else:
+            resp.headers["Cache-Control"] = "no-cache"
         resp.headers["X-Robots-Tag"] = "noindex, nofollow"
         return resp
 

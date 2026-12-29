@@ -1,3 +1,7 @@
+import {
+  CORRIDOR_MPH, CORRIDOR_RPM, CORRIDOR_WATTS, OVERSHOOT_MPH, OVERSHOOT_RPM, OVERSHOOT_WATTS, SPIN_LOW_CADENCE,
+  isRampUpTransition,
+} from './pacer';
 import { PHASE_COLOR, fmtRpm, targetWatts, type PhaseKind, type Program, type Segment } from './programs';
 
 export interface NativeCardioSegment {
@@ -14,6 +18,7 @@ export interface NativeCardioSegment {
   incline: number;
   allOut: boolean;
   openGate: boolean;
+  rampUp: boolean;
   color: number;
 }
 
@@ -26,6 +31,13 @@ export interface NativeCardioSchedule {
   sound: boolean;
   volume: number;
   warnSec: number;
+  corridorWatts: number;
+  corridorRpm: number;
+  corridorMph: number;
+  overshootWatts: number;
+  overshootMph: number;
+  overshootRpm: number;
+  spinLowCadence: number;
   segments: NativeCardioSegment[];
 }
 
@@ -96,6 +108,7 @@ export function buildNativeCardioSchedule(args: {
         incline: g.incline != null ? g.incline : -1,
         allOut: !!g.allOut,
         openGate: i === openGateIndex,
+        rampUp: isRampUpTransition(g, segments[i + 1] ?? null),
         color: hexColorToArgb(PHASE_COLOR[g.kind]),
       });
     }
@@ -115,6 +128,7 @@ export function buildNativeCardioSchedule(args: {
       incline: -1,
       allOut: false,
       openGate: false,
+      rampUp: false,
       color: hexColorToArgb(PHASE_COLOR.steady),
     });
   } else {
@@ -130,6 +144,13 @@ export function buildNativeCardioSchedule(args: {
     sound,
     volume: Math.max(0, Math.min(1, volume)),
     warnSec: Math.max(0, Math.round(warnSec)),
+    corridorWatts: CORRIDOR_WATTS,
+    corridorRpm: CORRIDOR_RPM,
+    corridorMph: CORRIDOR_MPH,
+    overshootWatts: OVERSHOOT_WATTS,
+    overshootMph: OVERSHOOT_MPH,
+    overshootRpm: OVERSHOOT_RPM,
+    spinLowCadence: SPIN_LOW_CADENCE,
     segments: outSegs,
   };
 }

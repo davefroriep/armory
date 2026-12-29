@@ -475,19 +475,50 @@ def format_wake_display(wake_word: str) -> str:
     return " ".join(w[0].upper() + w[1:] for w in clean.split(" "))
 
 
+_WAKE_REPEAT_LEAD_RE = re.compile(
+    r"^(?:hey|hi|ok|okay|yo|oh|uh|um|eh|a|the|and|meet|eat|beat|heat|mate|may|pay|say|way|my|they|we|me|he)\s+",
+    re.IGNORECASE,
+)
+_WAKE_REPEAT_CMD_VERBS = frozenset({
+    "open", "close", "shut", "turn", "play", "pause", "stop", "start", "resume",
+    "record", "clip", "replay", "log", "set", "add", "skip", "next", "prev",
+    "previous", "undo", "go", "show", "hide", "mute", "unmute", "volume", "switch",
+    "delete", "clear", "cancel", "finish", "welcome", "check", "done",
+})
+
+
 def strip_wake_word(text: str, wake_word: str = "armory") -> str:
-    """Strip any leading wake word + punctuation, returning the clean command tail."""
+    """Strip any leading (including repeated) wake word + punctuation, returning the clean command tail."""
     raw = re.sub(r"\s+", " ", str(text or "")).strip()
     if not raw:
         return ""
     pat = _wake_regex(wake_word)
-    # Strip leading occurrences of the wake word (and trailing comma/colon/period right after wake)
+    # Strip repeated leading occurrences of the wake word (including ASR-garbled repeats like "hey jarvis, meet jarvis, ...")
     cur = raw
-    for _ in range(2):
+    stripped_any = False
+    for _ in range(4):
         m = pat.match(cur)
-        if not m:
-            break
-        cur = cur[m.end():].lstrip(" ,.!?:;—–-")
+        if m:
+            cur = cur[m.end():].lstrip(" ,.!?:;—–-")
+            stripped_any = True
+            continue
+        lead = _WAKE_REPEAT_LEAD_RE.match(cur)
+        if lead:
+            rest = cur[lead.end():]
+            m2 = pat.match(rest)
+            if m2 and (stripped_any or len(rest[m2.end():].lstrip(" ,.!?:;—–-")) > 0):
+                cur = rest[m2.end():].lstrip(" ,.!?:;—–-")
+                stripped_any = True
+                continue
+        if stripped_any:
+            m_any = re.match(r"^([a-z']{1,7})\s+", cur, re.IGNORECASE)
+            if m_any and m_any.group(1).lower() not in _WAKE_REPEAT_CMD_VERBS:
+                rest = cur[m_any.end():]
+                m2 = pat.match(rest)
+                if m2:
+                    cur = rest[m2.end():].lstrip(" ,.!?:;—–-")
+                    continue
+        break
     return cur.strip()
 
 
@@ -505,12 +536,12 @@ def matches_any_wake_word(text: str, wake_words: Iterable[str]) -> bool:
 
 
 def strip_any_wake_word(text: str, wake_words: Iterable[str]) -> str:
-    """Strip any leading wake word in `wake_words` (iteratively up to 2 passes)."""
+    """Strip any leading (including repeated) wake word in `wake_words` (iteratively up to 4 passes)."""
     cur = re.sub(r"\s+", " ", str(text or "")).strip()
     if not cur:
         return ""
     wakes = [str(w).strip() for w in wake_words if str(w or "").strip()]
-    for _ in range(2):
+    for _ in range(4):
         matched = False
         for w in wakes:
             nxt = strip_wake_word(cur, w)
@@ -1080,6 +1111,23 @@ def _register_cuda_dll_dirs() -> list[str]:
     return added
 
 
+_WHISPER_GPU_LOCK = threading.RLock()
+
+
+def _instantiate_whisper_local_first(whisper_cls: Any, model_size: str, **kwargs: Any) -> Any:
+    """Load cached faster-whisper weights locally first to avoid HuggingFace WAN boot stalls."""
+    try:
+        return whisper_cls(model_size, local_files_only=True, **kwargs)
+    except Exception as local_exc:
+        logging.getLogger("armory-voice").info(
+            "Local faster-whisper cache miss for %s (%s), falling back to Hub download: %s",
+            model_size,
+            kwargs.get("device", ""),
+            local_exc,
+        )
+        return whisper_cls(model_size, **kwargs)
+
+
 def _load_whisper_model(model_size: str) -> tuple[Any, str]:
     """Load `faster-whisper` on CUDA (verified via warmup) when available, else CPU `int8`."""
     _register_cuda_dll_dirs()
@@ -1098,20 +1146,21 @@ def _load_whisper_model(model_size: str) -> tuple[Any, str]:
         wu_prompt, wu_hw = build_whisper_prompt("hey jarvis", workout_active=True)
         for ct in ("int8_float16", "float16"):
             try:
-                model = WhisperModel(model_size, device="cuda", compute_type=ct)
-                segs, _ = model.transcribe(
-                    warmup_pcm,
-                    language="en",
-                    beam_size=1,
-                    best_of=1,
-                    temperature=0.0,
-                    condition_on_previous_text=False,
-                    vad_filter=False,
-                    max_new_tokens=8,
-                    initial_prompt=wu_prompt,
-                    hotwords=wu_hw,
-                )
-                _ = list(segs)
+                model = _instantiate_whisper_local_first(WhisperModel, model_size, device="cuda", compute_type=ct)
+                with _WHISPER_GPU_LOCK:
+                    segs, _ = model.transcribe(
+                        warmup_pcm,
+                        language="en",
+                        beam_size=1,
+                        best_of=1,
+                        temperature=0.0,
+                        condition_on_previous_text=False,
+                        vad_filter=False,
+                        max_new_tokens=8,
+                        initial_prompt=wu_prompt,
+                        hotwords=wu_hw,
+                    )
+                    _ = list(segs)
                 return model, f"cuda/{ct}"
             except Exception as exc:
                 logging.getLogger("armory-voice").warning(
@@ -1121,7 +1170,7 @@ def _load_whisper_model(model_size: str) -> tuple[Any, str]:
                     exc,
                 )
 
-    model = WhisperModel(model_size, device="cpu", compute_type="int8", cpu_threads=4)
+    model = _instantiate_whisper_local_first(WhisperModel, model_size, device="cpu", compute_type="int8", cpu_threads=4)
     return model, "cpu/int8"
 
 
@@ -3424,6 +3473,7 @@ class RoomVoiceService:
         self._pc_ring_samples = 0
         self._pc_ring_lock = threading.Lock()
         self._preduck_lock = threading.Lock()
+        self._whisper_gpu_lock = _WHISPER_GPU_LOCK
         self._preduck_asr_fn: Callable[[np.ndarray, str], str] | None = None
         self._vocal = _get_vocal_stripper()
         self._parakeet = _get_parakeet()
@@ -3449,12 +3499,17 @@ class RoomVoiceService:
         self._stream_dev_index: int = -1
         self._stream_dev_name: str = ""
         self._stream_host_api: str = ""
+        self._stream_opened_mono: float = 0.0
+        self._last_mic_cb_mono: float = 0.0
         self._wasapi_probe_misses: int = 0
         self._host_api_diag_logged: bool = False
         self._aec_opened_mono: float = 0.0
         self._aec_last_reopen_mono: float = 0.0
         self._aec_consec_stalls: int = 0
         self._aec_stall_window_mono: float = 0.0
+        self._aec_degraded_mono: bool = False
+        self._aec_degraded_since_mono: float = 0.0
+        self._aec_mono_recovery_attempts: int = 0
         self._local_cmd_pool: concurrent.futures.ThreadPoolExecutor | None = None
         self._wake_duck_pool: concurrent.futures.ThreadPoolExecutor | None = None
         self._detector = UtteranceDetector(
@@ -4942,15 +4997,16 @@ class RoomVoiceService:
                 if fn is not None:
                     txt = str(fn(wav, prompt) or "").strip()
                 else:
-                    segs, _ = mdl.transcribe(
-                        wav,
-                        language="en",
-                        beam_size=1,
-                        initial_prompt=prompt,
-                        vad_filter=False,
-                        condition_on_previous_text=False,
-                    )
-                    txt = " ".join(s.text.strip() for s in segs).strip()
+                    with self._whisper_gpu_lock:
+                        segs, _ = mdl.transcribe(
+                            wav,
+                            language="en",
+                            beam_size=1,
+                            initial_prompt=prompt,
+                            vad_filter=False,
+                            condition_on_previous_text=False,
+                        )
+                        txt = " ".join(s.text.strip() for s in segs).strip()
         except Exception as exc:
             self.log.debug("Pre-duck ASR error: %s", exc)
             return None, "", (time.perf_counter() - t0) * 1000.0
@@ -6319,8 +6375,53 @@ class RoomVoiceService:
             )
             return entry
 
+        def _is_close_gym_cmd(text_in: str, res_in: dict[str, Any] | None = None) -> bool:
+            if isinstance(res_in, dict) and res_in.get("handled"):
+                tgt = str(res_in.get("target") or "").strip().lower()
+                act = str(res_in.get("action") or "").strip().lower()
+                if tgt == "close_gym" or (tgt == "gym" and act == "off"):
+                    return True
+            if not text_in:
+                return False
+            matcher = self._local_command_matcher
+            if matcher is not None:
+                try:
+                    k = str(matcher(text_in) or "").strip().lower()
+                    if "close_gym" in k or k.endswith(":gym:off"):
+                        return True
+                except Exception:
+                    pass
+                return False
+            tail_low = re.sub(r"[^a-z0-9\s]", " ", strip_any_wake_word(text_in, all_wakes).lower())
+            tail_low = re.sub(r"\s+", " ", tail_low).strip()
+            return bool(re.match(r"^(?:close|shut\s*down|turn\s+off)\s+(?:the\s+)?gym$|^gym\s+off$", tail_low))
+
+        def _cancel_or_end_wake_duck_for_shutdown(*, after_standby: bool = False) -> None:
+            self._cancel_wake_duck_release_timer()
+            with self.lock:
+                was_held = self._wake_duck_held
+                self._wake_duck_held = False
+                self._release_wake_duck_on_play_done = False
+                cancel_fn = self._wake_duck_cbs.get("cancel")
+                end_fn = self._wake_duck_cbs.get("end")
+            if not was_held:
+                return
+            if callable(cancel_fn):
+                try:
+                    cancel_fn()
+                except Exception:
+                    pass
+            elif not after_standby and callable(end_fn):
+                try:
+                    end_fn()
+                except Exception:
+                    pass
+
         local_res: dict[str, Any] | None = None
         if local_handler is not None:
+            if not show_running and _is_close_gym_cmd(display_clean):
+                # End/cancel wake duck immediately BEFORE close_gym sends PWSTANDBY so Denon never restores volume afterward.
+                _cancel_or_end_wake_duck_for_shutdown(after_standby=False)
             with self.lock:
                 self._last_local_meta = {
                     "source": log_source,
@@ -6439,7 +6540,13 @@ class RoomVoiceService:
                     and self.context_readback
                     and (always_rb or self.cfg.room_command_readback)
                 )
-            if do_readback and cue_kind == "record_chime":
+            is_close_gym_res = _is_close_gym_cmd("", local_res)
+            if is_close_gym_res:
+                # Never restore Denon volume after close_gym has issued PWSTANDBY.
+                _cancel_or_end_wake_duck_for_shutdown(after_standby=True)
+                if do_readback and speech_txt:
+                    self.speak_confirmation(speech_txt, allow_repeat=allow_repeat)
+            elif do_readback and cue_kind == "record_chime":
                 with self.lock:
                     if self._wake_duck_held:
                         self._release_wake_duck_on_play_done = True
@@ -7988,13 +8095,14 @@ class RoomVoiceService:
                 try:
                     if self._stop_event.is_set():
                         return
+                    cur_mono = time.monotonic()
+                    self._last_mic_cb_mono = cur_mono
                     mono = indata.mean(axis=1) if indata.ndim > 1 and indata.shape[1] > 1 else indata.reshape(-1)
                     if self._on_pcm_chunk is not None:
                         try:
                             self._on_pcm_chunk(mono.copy(), sr, time.time())
                         except Exception:
                             pass
-                    cur_mono = time.monotonic()
                     with self._ingest_lock:
                         if self._hot_mic_last_mono > 0.0 and (cur_mono - self._hot_mic_last_mono) < 0.75:
                             return
@@ -8034,6 +8142,8 @@ class RoomVoiceService:
                     self._stream_dev_index = int(dev["index"])
                     self._stream_dev_name = dev["name"]
                     self._stream_host_api = dev["hostApi"]
+                    self._stream_opened_mono = time.monotonic()
+                    self._last_mic_cb_mono = 0.0
                     if dev["hostApi"] == "Windows WASAPI":
                         self._wasapi_probe_misses = 0
                     self._detector.reset()
@@ -8120,16 +8230,39 @@ class RoomVoiceService:
                 self._aec.device_name = str(aec_dev["name"])
                 self._aec.host_api = str(aec_dev["hostApi"])
                 self._aec.last_error = None
-                self.log.info(
-                    "Line-In AEC ref open: %s [%s @ %d Hz, %d ch]",
-                    aec_dev["name"],
-                    aec_dev["hostApi"],
-                    aec_sr,
-                    ch,
-                )
+                if ch == 1 and aec_max_ch >= 2:
+                    self._aec_degraded_mono = True
+                    self._aec_degraded_since_mono = self._aec_opened_mono
+                    self.log.warning(
+                        "Line-In AEC ref open in degraded 1-ch fallback: %s [%s @ %d Hz, 1/%d ch] (will retry 2-ch once WASAPI settles)",
+                        aec_dev["name"],
+                        aec_dev["hostApi"],
+                        aec_sr,
+                        aec_max_ch,
+                    )
+                else:
+                    self._aec_degraded_mono = False
+                    self._aec_degraded_since_mono = 0.0
+                    self._aec_mono_recovery_attempts = 0
+                    self.log.info(
+                        "Line-In AEC ref open: %s [%s @ %d Hz, %d ch]",
+                        aec_dev["name"],
+                        aec_dev["hostApi"],
+                        aec_sr,
+                        ch,
+                    )
                 return
             except Exception as exc:
                 last_err = str(exc)
+                if ch >= 2 and 1 in aec_ch_order:
+                    self.log.warning(
+                        "Line-In AEC ref %d-ch open failed for %s [%s @ %d Hz] (%s); trying 1-ch fallback",
+                        ch,
+                        aec_dev["name"],
+                        aec_dev["hostApi"],
+                        aec_sr,
+                        exc,
+                    )
         self._aec.stream_open = False
         self._aec.last_error = last_err or f"Could not open AEC ref {aec_dev['name']}"
         self.log.warning("Line-In AEC ref unavailable (continuing S330-only): %s", self._aec.last_error)
@@ -8150,6 +8283,8 @@ class RoomVoiceService:
             self.log.info("Line-In AEC ref closed (%s)", self._aec.device_name or "idle")
         self._aec.stream_open = False
         self._aec_opened_mono = 0.0
+        self._aec_degraded_mono = False
+        self._aec_degraded_since_mono = 0.0
         self._aec.reset()
 
     def _check_and_recover_aec_stream(self, now_m: float, *, can_reinit_all: bool = True) -> bool:
@@ -8185,6 +8320,26 @@ class RoomVoiceService:
         if not aec_stale and (aec_active or (age is not None and age < 2.5)):
             if self._aec_consec_stalls > 0 and self._aec_opened_mono > 0.0 and (now_m - self._aec_opened_mono) >= 30.0:
                 self._aec_consec_stalls = 0
+            if (
+                self._aec_degraded_mono
+                and can_reinit_all
+                and self._aec_mono_recovery_attempts < 3
+                and self._aec_degraded_since_mono > 0.0
+                and (now_m - self._aec_degraded_since_mono) >= 15.0
+                and (now_m - self._aec_last_reopen_mono) >= 15.0
+            ):
+                self._aec_last_reopen_mono = now_m
+                self._aec_mono_recovery_attempts += 1
+                self.log.info(
+                    "Line-In AEC ref attempting clean 2-ch recovery from 1-ch fallback (%d/3)",
+                    self._aec_mono_recovery_attempts,
+                )
+                with self._audio_lock:
+                    if self._stream is not None:
+                        snap = list_audio_devices(force_refresh=True)
+                        self._open_aec_stream_locked(snap, main_dev_index=self._stream_dev_index)
+                with self.lock:
+                    self._bump_status_locked()
             return False
 
         if (now_m - self._aec_last_reopen_mono) < 5.0:
@@ -8234,6 +8389,8 @@ class RoomVoiceService:
             self._stream_dev_index = -1
             self._stream_dev_name = ""
             self._stream_host_api = ""
+            self._stream_opened_mono = 0.0
+            self._last_mic_cb_mono = 0.0
         self._detector.reset()
         self._aec_vad_detector.reset()
         with self.lock:
@@ -8241,11 +8398,60 @@ class RoomVoiceService:
                 self.listening = False
                 self._bump_status_locked()
 
+    def _probe_wasapi_input_available(self, device_match: str) -> bool:
+        """Non-destructively verify whether a usable Windows WASAPI input exists in a fresh subprocess."""
+        if not self._allow_hardware_audio:
+            return False
+        probe_script = (
+            "import sys, sounddevice as sd\n"
+            "raw_q = (sys.argv[1] if len(sys.argv) > 1 else '').strip().lower()\n"
+            "queries = [raw_q] if raw_q else ['powerconf', '']\n"
+            "if raw_q:\n"
+            "    for fb in ('powerconf', 'anker'):\n"
+            "        if fb not in raw_q: queries.append(fb)\n"
+            "devs = sd.query_devices()\n"
+            "hosts = {}\n"
+            "wasapi_in = []\n"
+            "for i, d in enumerate(devs):\n"
+            "    if int(d.get('max_input_channels') or 0) <= 0: continue\n"
+            "    hi = int(d.get('hostapi', -1))\n"
+            "    if hi not in hosts:\n"
+            "        try: hosts[hi] = str(sd.query_hostapis(hi).get('name', ''))\n"
+            "        except Exception: hosts[hi] = ''\n"
+            "    if hosts[hi] == 'Windows WASAPI':\n"
+            "        wasapi_in.append((i, str(d.get('name', '')), int(d.get('max_input_channels') or 1), int(round(float(d.get('default_samplerate') or 48000)))))\n"
+            "for q in queries:\n"
+            "    for idx, name, max_ch, sr in wasapi_in:\n"
+            "        if q and q not in name.lower(): continue\n"
+            "        for ch in (1, min(2, max_ch)):\n"
+            "            try:\n"
+            "                sd.check_input_settings(device=idx, channels=ch, samplerate=sr, dtype='float32')\n"
+            "                print('WASAPI_OK')\n"
+            "                sys.exit(0)\n"
+            "            except Exception:\n"
+            "                pass\n"
+            "sys.exit(1)\n"
+        )
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-c", probe_script, str(device_match or "")],
+                capture_output=True,
+                text=True,
+                timeout=4.0,
+                check=False,
+                **_no_window_kwargs(),
+            )
+            return proc.returncode == 0 and "WASAPI_OK" in (proc.stdout or "")
+        except Exception as exc:
+            self.log.debug("Non-destructive WASAPI probe failed: %s", exc)
+            return False
+
     def _capture_supervisor_loop(self) -> None:
         last_wasapi_probe = time.monotonic()
         last_denon_refresh = 0.0
         probe_intervals = (30.0, 120.0, 600.0)
         pending_force_reinit = False
+        mic_reopen_backoff = 1.0
         while not self._stop_event.is_set():
             now_m = time.monotonic()
             self._expire_stale_context_if_needed(now_m)
@@ -8300,15 +8506,31 @@ class RoomVoiceService:
                     pending_force_reinit = False
                     last_wasapi_probe = time.monotonic()
                 else:
-                    # Check stream health
+                    # Check stream health: tolerate transient `not active` unless callback age >= 2.0s or stream closed
+                    stream_err = False
                     try:
                         active = bool(self._stream.active)
                     except Exception:
                         active = False
-                    if not active:
+                        stream_err = True
+                    cb_ref = self._last_mic_cb_mono if self._last_mic_cb_mono > 0.0 else self._stream_opened_mono
+                    cb_age = (now_m - cb_ref) if cb_ref > 0.0 else (999.0 if not active else 0.0)
+                    if not active and (stream_err or cb_age >= 2.0):
+                        self.log.warning(
+                            "Room mic stream stalled/inactive (active=%s, age=%.2fs, dev=%s [%s]) -> reinit in %.1fs",
+                            active,
+                            cb_age,
+                            self._stream_dev_name or self.cfg.device_match,
+                            self._stream_host_api or "?",
+                            mic_reopen_backoff,
+                        )
+                        pending_force_reinit = True
                         self._close_stream()
-                        self._stop_event.wait(1.0)
+                        self._stop_event.wait(mic_reopen_backoff)
+                        mic_reopen_backoff = min(4.0, mic_reopen_backoff * 2.0)
                         continue
+                    if active and self._stream_opened_mono > 0.0 and (now_m - self._stream_opened_mono) >= 10.0 and cb_age < 2.0:
+                        mic_reopen_backoff = 1.0
                     probe_now_ms = int(time.time() * 1000)
                     voice_idle = (
                         not self._detector._in_speech
@@ -8323,7 +8545,7 @@ class RoomVoiceService:
                         self._close_stream()
                         self._stop_event.wait(0.5)
                         continue
-                    # If on WDM-KS fallback (RDP) and idle, probe WASAPI with exponential backoff (stop after 3 misses)
+                    # If on WDM-KS fallback (RDP) and idle, probe WASAPI non-destructively before tearing down live streams
                     if (
                         self._stream_host_api == "Windows WDM-KS"
                         and self._wasapi_probe_misses < len(probe_intervals)
@@ -8331,12 +8553,25 @@ class RoomVoiceService:
                     ):
                         interval = probe_intervals[self._wasapi_probe_misses]
                         if (time.monotonic() - last_wasapi_probe) >= interval:
-                            self._wasapi_probe_misses += 1
                             last_wasapi_probe = time.monotonic()
-                            pending_force_reinit = True
-                            self._close_stream()
-                            continue
+                            if self._probe_wasapi_input_available(self.cfg.device_match):
+                                self.log.info(
+                                    "WASAPI endpoint confirmed available for '%s' -> upgrading from WDM-KS",
+                                    self.cfg.device_match,
+                                )
+                                self._wasapi_probe_misses = 0
+                                pending_force_reinit = True
+                                self._close_stream()
+                                continue
+                            self._wasapi_probe_misses += 1
+                            self.log.debug(
+                                "Non-destructive WASAPI probe unavailable for '%s' (miss %d/%d); keeping live WDM-KS stream",
+                                self.cfg.device_match,
+                                self._wasapi_probe_misses,
+                                len(probe_intervals),
+                            )
             else:
+                mic_reopen_backoff = 1.0
                 if self._stream is not None:
                     self._close_stream()
 
@@ -8379,25 +8614,27 @@ class RoomVoiceService:
             use_remote_prep = remote_mic if as_remote_audio is None else bool(as_remote_audio)
             prepared = prepare_remote_mic_audio(audio16) if use_remote_prep else prepare_asr_audio(audio16)
             eff_beam = max(1, min(5, int(self.cfg.beam_size or 1)))
-            segs, _info = model.transcribe(
-                prepared,
-                language="en",
-                beam_size=eff_beam,
-                best_of=eff_beam,
-                temperature=0.0,
-                condition_on_previous_text=False,
-                vad_filter=False,
-                no_speech_threshold=(0.55 if from_rescue else 0.72),
-                log_prob_threshold=(-0.85 if from_rescue else -1.2),
-                repetition_penalty=1.15,
-                no_repeat_ngram_size=3,
-                max_new_tokens=36,
-                initial_prompt=eff_prompt,
-                hotwords=hotwords,
-            )
+            with self._whisper_gpu_lock:
+                segs, _info = model.transcribe(
+                    prepared,
+                    language="en",
+                    beam_size=eff_beam,
+                    best_of=eff_beam,
+                    temperature=0.0,
+                    condition_on_previous_text=False,
+                    vad_filter=False,
+                    no_speech_threshold=(0.55 if from_rescue else 0.72),
+                    log_prob_threshold=(-0.85 if from_rescue else -1.2),
+                    repetition_penalty=1.15,
+                    no_repeat_ngram_size=3,
+                    max_new_tokens=36,
+                    initial_prompt=eff_prompt,
+                    hotwords=hotwords,
+                )
+                seg_list = list(segs)
             kept: list[str] = []
             lps: list[float] = []
-            for s in list(segs):
+            for s in seg_list:
                 if from_rescue:
                     ns_prob = float(getattr(s, "no_speech_prob", 0.0) or 0.0)
                     avg_lp = float(getattr(s, "avg_logprob", 0.0) or 0.0)

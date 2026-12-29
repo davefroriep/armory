@@ -34,9 +34,11 @@ import cv2
 import numpy as np
 
 try:
+    from .file_locks import InterProcessFileLock
     from .room_audio import RoomAudioRecorder
     from .thumb_store import ThumbStore
 except ImportError:
+    from file_locks import InterProcessFileLock
     from room_audio import RoomAudioRecorder
     from thumb_store import ThumbStore
 
@@ -81,8 +83,8 @@ def parse_raw_chunk_start_ms(path: Path | str) -> int | None:
 
 
 def probe_media_info(path: Path, ffprobe_bin: str = "ffprobe") -> dict[str, Any]:
-    """Return `durationSec`, `hasAudio`, `width`, and `height` for a media file."""
-    out = {"durationSec": 0.0, "hasAudio": False, "width": 0, "height": 0}
+    """Return `durationSec`, `startTimeSec`, `hasAudio`, `width`, and `height` for a media file."""
+    out = {"durationSec": 0.0, "startTimeSec": 0.0, "hasAudio": False, "width": 0, "height": 0}
     if not path.is_file():
         return out
     try:
@@ -92,7 +94,7 @@ def probe_media_info(path: Path, ffprobe_bin: str = "ffprobe") -> dict[str, Any]
                 "-v",
                 "error",
                 "-show_entries",
-                "format=duration:stream=codec_type,width,height",
+                "format=duration,start_time:stream=codec_type,width,height,start_time,duration",
                 "-of",
                 "json",
                 str(path),
@@ -107,16 +109,58 @@ def probe_media_info(path: Path, ffprobe_bin: str = "ffprobe") -> dict[str, Any]
         dur = float(fmt.get("duration") or 0.0)
         if np.isfinite(dur) and dur > 0:
             out["durationSec"] = dur
+        fmt_st: float | None = None
+        if fmt.get("start_time") is not None:
+            try:
+                v = float(fmt["start_time"])
+                if np.isfinite(v):
+                    fmt_st = v
+            except (TypeError, ValueError):
+                pass
+        vid_st: float | None = None
+        seen_video = False
         for st in obj.get("streams") or []:
             ctype = str(st.get("codec_type") or "")
             if ctype == "audio":
                 out["hasAudio"] = True
-            elif ctype == "video" and not out["width"]:
+            elif ctype == "video" and not seen_video:
+                seen_video = True
                 out["width"] = int(st.get("width") or 0)
                 out["height"] = int(st.get("height") or 0)
+                if st.get("start_time") is not None:
+                    try:
+                        sv = float(st["start_time"])
+                        if np.isfinite(sv):
+                            vid_st = sv
+                    except (TypeError, ValueError):
+                        pass
+                if out["durationSec"] <= 0 and st.get("duration") is not None:
+                    try:
+                        sd = float(st["duration"])
+                        if np.isfinite(sd) and sd > 0:
+                            out["durationSec"] = sd
+                    except (TypeError, ValueError):
+                        pass
+        if vid_st is not None:
+            out["startTimeSec"] = vid_st
+        elif fmt_st is not None:
+            out["startTimeSec"] = fmt_st
     except Exception:
         pass
     return out
+
+
+def _load_raw247_audio_sync_offset_ms(root_dir: Path, default: int = 0) -> int:
+    """Read offline `raw247AudioSyncOffsetMs` from `config.json` (defaults to `0`, not live-ring `-920`)."""
+    cfg_path = Path(root_dir) / "config.json"
+    if cfg_path.is_file():
+        try:
+            raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and raw.get("raw247AudioSyncOffsetMs") is not None:
+                return max(-3000, min(3000, int(raw["raw247AudioSyncOffsetMs"])))
+        except Exception:
+            pass
+    return max(-3000, min(3000, int(default)))
 
 
 def _probe_ffmpeg_cuda(ffmpeg_bin: str) -> bool:
@@ -521,7 +565,7 @@ def _decode_chunk_keyframes(
     ffmpeg_bin: str,
     *,
     use_cuda: bool,
-    timeout_sec: float = 35.0,
+    timeout_sec: float = 90.0,
 ) -> list[np.ndarray]:
     frame_bytes = SCAN_FRAME_W * SCAN_FRAME_H * 3
     # NVDEC (-hwaccel cuda) combined with -skip_frame nokey corrupts H.264 reference surfaces
@@ -1065,16 +1109,57 @@ def _split_chunks_contiguous(
     return out
 
 
-def _unique_seg_path(out_dir: Path, start_ms: int) -> tuple[Path, int]:
-    cur_ms = int(start_ms)
-    for _ in range(120):
-        dt = datetime.fromtimestamp(cur_ms / 1000.0)
-        cand = out_dir / f"seg_{dt.strftime('%Y%m%d_%H%M%S')}.ts"
-        if not cand.exists():
-            return cand, cur_ms
-        cur_ms += 1000
-    dt = datetime.fromtimestamp(cur_ms / 1000.0)
-    return out_dir / f"seg_{dt.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:4]}.ts", cur_ms
+_SEG_OVERLAP_TOLERANCE_MS = 1200
+_TS_PROBE_OFFSET_SEC = 60.0
+
+
+def _load_existing_seg_timestamps(out_dir: Path) -> list[int]:
+    """Return sorted epoch-ms timestamps for all existing `seg_*.ts` files in `out_dir`."""
+    if not out_dir.is_dir():
+        return []
+    ac = _server_helpers()
+    ts_list: list[int] = []
+    for p in out_dir.glob("seg_*.ts"):
+        s_ms = ac.parse_segment_start_ms(p.name)
+        if s_ms is not None:
+            ts_list.append(int(s_ms))
+    ts_list.sort()
+    return ts_list
+
+
+def _has_nearby_seg(
+    sorted_ms: Sequence[int],
+    target_ms: int,
+    tolerance_ms: int = _SEG_OVERLAP_TOLERANCE_MS,
+) -> bool:
+    if not sorted_ms:
+        return False
+    idx = bisect.bisect_left(sorted_ms, int(target_ms))
+    if idx < len(sorted_ms) and abs(int(sorted_ms[idx]) - int(target_ms)) <= tolerance_ms:
+        return True
+    if idx > 0 and abs(int(sorted_ms[idx - 1]) - int(target_ms)) <= tolerance_ms:
+        return True
+    return False
+
+
+def _resolve_seg_path_checked(
+    out_dir: Path,
+    start_ms: int,
+    existing_ms: Sequence[int],
+    tolerance_ms: int = _SEG_OVERLAP_TOLERANCE_MS,
+) -> tuple[Path | None, int]:
+    """Return `(dest_path, used_ms)` if no existing segment is within `±tolerance_ms`, else `(None, used_ms)`."""
+    used_sec = int(round(float(start_ms) / 1000.0))
+    used_ms = used_sec * 1000
+    if _has_nearby_seg(existing_ms, int(start_ms), tolerance_ms) or _has_nearby_seg(
+        existing_ms, used_ms, tolerance_ms
+    ):
+        return None, used_ms
+    dt = datetime.fromtimestamp(used_sec)
+    cand = out_dir / f"seg_{dt.strftime('%Y%m%d_%H%M%S')}.ts"
+    if cand.exists():
+        return None, used_ms
+    return cand, used_ms
 
 
 def materialize_window_segments(
@@ -1086,6 +1171,8 @@ def materialize_window_segments(
     extra_audio_roots: Sequence[Path],
     ffmpeg_bin: str,
     ffprobe_bin: str,
+    *,
+    audio_sync_offset_ms: int = 0,
 ) -> tuple[list[dict[str, Any]], str]:
     """Slice raw chunks (`-c:v copy`) + mux aligned S330/cam audio into 2s MPEG-TS segments."""
     ws, we = int(win["startMs"]), int(win["endMs"])
@@ -1094,66 +1181,140 @@ def materialize_window_segments(
         return [], "none"
 
     out_cam_dir.mkdir(parents=True, exist_ok=True)
+    existing_seg_ms = _load_existing_seg_timestamps(out_cam_dir)
     created: list[dict[str, Any]] = []
     audio_source_used = "none"
 
     for span_s, span_e, grp in spans:
+        # CM-2: Probe exact stream duration & start_time on the 1-2 chunks in `grp` so dropped RTSP
+        # seconds or stale mtime estimates never shift slice offsets or S330 audio alignment.
+        probed_grp: list[dict[str, Any]] = []
+        for ch in grp:
+            c_path = Path(ch["path"])
+            c_s_ms = int(ch["startMs"])
+            p_info = probe_media_info(c_path, ffprobe_bin)
+            c_dur_sec = float(p_info.get("durationSec") or ch.get("durationSec") or 0.0)
+            if c_dur_sec <= 0.2:
+                c_dur_sec = max(0.0, (int(ch["endMs"]) - c_s_ms) / 1000.0)
+            if c_dur_sec <= 0.2:
+                continue
+            c_real_end_ms = c_s_ms + int(round(c_dur_sec * 1000.0))
+            if c_real_end_ms <= span_s + 200 or c_s_ms >= span_e - 200:
+                continue
+            probed_grp.append(
+                {
+                    "path": c_path,
+                    "startMs": c_s_ms,
+                    "realEndMs": c_real_end_ms,
+                    "durationSec": c_dur_sec,
+                    "startTimeSec": float(p_info.get("startTimeSec") or 0.0),
+                    "hasAudio": bool(p_info.get("hasAudio")) or bool(ch.get("hasAudio")),
+                }
+            )
+        if not probed_grp:
+            continue
+
+        eff_span_s = max(span_s, int(probed_grp[0]["startMs"]))
+        eff_span_e = min(span_e, int(probed_grp[-1]["realEndMs"]))
+        if eff_span_e - eff_span_s < 1000:
+            continue
+
         with tempfile.TemporaryDirectory(prefix="armory_compact_") as td_raw:
             td = Path(td_raw)
-            if len(grp) == 1:
-                inp_args = ["-i", str(grp[0]["path"])]
-            else:
-                concat_txt = td / "concat.txt"
-                lines = [
-                    "file '{}'".format(Path(c["path"]).resolve().as_posix().replace("'", r"'\''"))
-                    for c in grp
-                ]
-                concat_txt.write_text("\n".join(lines) + "\n", encoding="utf-8")
-                inp_args = ["-f", "concat", "-safe", "0", "-i", str(concat_txt)]
+            first_c = probed_grp[0]
+            last_c = probed_grp[-1]
+            first_s_ms = int(first_c["startMs"])
+            last_s_ms = int(last_c["startMs"])
+            first_st = float(first_c["startTimeSec"])
+            last_st = float(last_c["startTimeSec"])
+            first_dur = float(first_c["durationSec"])
+            last_dur = float(last_c["durationSec"])
 
-            first_s_ms = int(grp[0]["startMs"])
-            ss_sec = max(0.0, (span_s - first_s_ms) / 1000.0)
-            dur_sec = max(1.0, (span_e - span_s) / 1000.0)
+            ss_sec = max(0.0, (eff_span_s - first_s_ms) / 1000.0)
+            tail_sec = max(0.5, min(last_dur, (eff_span_e - last_s_ms) / 1000.0))
+            dur_sec = max(1.0, (eff_span_e - eff_span_s) / 1000.0)
+
+            # CM-1: Slice via FFmpeg concat demuxer `inpoint`/`outpoint` (in absolute stream PTS)
+            # and OMIT input-side `-ss` and `-t` on both `v_cmd` and camera-audio `mux_cmd`.
+            concat_txt = td / "concat.txt"
+            cat_lines: list[str] = []
+            for idx, c in enumerate(probed_grp):
+                esc_p = c["path"].resolve().as_posix().replace("'", r"'\''")
+                cat_lines.append(f"file '{esc_p}'")
+                if idx == 0 and ss_sec > 0.05:
+                    cat_lines.append(f"inpoint {first_st + ss_sec:.3f}")
+                if idx == len(probed_grp) - 1 and tail_sec < (last_dur - 0.1):
+                    cat_lines.append(f"outpoint {last_st + tail_sec:.3f}")
+            concat_txt.write_text("\n".join(cat_lines) + "\n", encoding="utf-8")
+
             tmp_vid = td / "vid.ts"
-
+            # Preserve exact keyframe snap delta (signed: negative on mkv, positive on ts) via
+            # `-copyts -muxdelay 0 -muxpreload 0 -output_ts_offset 60` so MPEG-TS never clamps negative deltas.
             v_cmd = [
                 ffmpeg_bin,
                 "-y",
                 "-hide_banner",
                 "-loglevel",
                 "error",
-                *(["-ss", f"{ss_sec:.3f}", "-noaccurate_seek"] if ss_sec > 0.05 else []),
-                *inp_args,
-                "-t",
-                f"{dur_sec:.3f}",
+                "-f",
+                "concat",
+                "-safe",
+                "0",
+                "-i",
+                str(concat_txt),
                 "-map",
                 "0:v:0",
                 "-c:v",
                 "copy",
                 "-an",
-                "-avoid_negative_ts",
-                "make_zero",
+                "-copyts",
+                "-muxdelay",
+                "0",
+                "-muxpreload",
+                "0",
+                "-output_ts_offset",
+                f"{_TS_PROBE_OFFSET_SEC:.3f}",
                 str(tmp_vid),
             ]
             vres = subprocess.run(v_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90)
             if vres.returncode != 0 or not tmp_vid.is_file() or tmp_vid.stat().st_size < 1024:
                 continue
 
+            # CM-2: Compute true slice start FORWARD from chunk 0's real keyframe PTS (never backward from span_e!)
             v_info = probe_media_info(tmp_vid, ffprobe_bin)
+            vid_first_pts = float(v_info.get("startTimeSec") or 0.0)
+            if vid_first_pts >= 5.0 and abs(vid_first_pts - _TS_PROBE_OFFSET_SEC) <= 15.0:
+                kf_delta_sec = vid_first_pts - _TS_PROBE_OFFSET_SEC
+            else:
+                kf_delta_sec = 0.0
+            actual_ss_sec = max(0.0, min(first_dur, ss_sec + kf_delta_sec))
+            actual_s_ms = first_s_ms + int(round(actual_ss_sec * 1000.0))
             actual_dur_ms = int(round(float(v_info.get("durationSec") or dur_sec) * 1000.0))
-            actual_s_ms = max(first_s_ms, span_e - actual_dur_ms) if ss_sec > 0.05 else span_s
+            audio_end_ms = max(eff_span_e, actual_s_ms + actual_dur_ms + 500)
 
-            # Align S330 audio to the true keyframe-aligned video start!
+            # Align S330 audio to the true keyframe-aligned video start using raw247AudioSyncOffsetMs (default 0)
             s330_m4a = td / "s330.m4a"
             has_s330 = False
             if room_audio is not None:
                 try:
-                    has_s330 = room_audio.extract_window_m4a(
-                        actual_s_ms,
-                        span_e,
-                        s330_m4a,
-                        extra_roots=extra_audio_roots,
-                    )
+                    eff_offset = int(audio_sync_offset_ms)
+                    if eff_offset == 0:
+                        has_s330 = room_audio.extract_window_m4a(
+                            actual_s_ms,
+                            audio_end_ms,
+                            s330_m4a,
+                            apply_sync_offset=False,
+                            extra_roots=extra_audio_roots,
+                        )
+                    else:
+                        has_s330 = room_audio.extract_window_m4a(
+                            actual_s_ms,
+                            audio_end_ms,
+                            s330_m4a,
+                            apply_sync_offset=True,
+                            sync_offset_ms_override=eff_offset,
+                            extra_roots=extra_audio_roots,
+                        )
                 except Exception:
                     has_s330 = False
 
@@ -1170,6 +1331,8 @@ def materialize_window_segments(
                     "-hide_banner",
                     "-loglevel",
                     "error",
+                    "-fflags",
+                    "+genpts",
                     "-i",
                     str(tmp_vid),
                     "-i",
@@ -1182,11 +1345,15 @@ def materialize_window_segments(
                     "copy",
                     "-c:a",
                     "copy",
+                    "-avoid_negative_ts",
+                    "make_zero",
                     "-shortest",
                     "-f",
                     "segment",
                     "-segment_time",
                     "2",
+                    "-segment_time_delta",
+                    "0.15",
                     "-segment_format",
                     "mpegts",
                     "-segment_list",
@@ -1197,7 +1364,7 @@ def materialize_window_segments(
                     "1",
                     seg_pat,
                 ]
-            elif any(c.get("hasAudio") for c in grp):
+            elif any(c["hasAudio"] for c in probed_grp):
                 audio_source_used = "camera"
                 mux_cmd = [
                     ffmpeg_bin,
@@ -1205,10 +1372,14 @@ def materialize_window_segments(
                     "-hide_banner",
                     "-loglevel",
                     "error",
-                    *(["-ss", f"{ss_sec:.3f}", "-noaccurate_seek"] if ss_sec > 0.05 else []),
-                    *inp_args,
-                    "-t",
-                    f"{dur_sec:.3f}",
+                    "-fflags",
+                    "+genpts",
+                    "-f",
+                    "concat",
+                    "-safe",
+                    "0",
+                    "-i",
+                    str(concat_txt),
                     "-map",
                     "0:v:0",
                     "-map",
@@ -1229,6 +1400,8 @@ def materialize_window_segments(
                     "segment",
                     "-segment_time",
                     "2",
+                    "-segment_time_delta",
+                    "0.15",
                     "-segment_format",
                     "mpegts",
                     "-segment_list",
@@ -1246,6 +1419,8 @@ def materialize_window_segments(
                     "-hide_banner",
                     "-loglevel",
                     "error",
+                    "-fflags",
+                    "+genpts",
                     "-i",
                     str(tmp_vid),
                     "-map",
@@ -1253,10 +1428,14 @@ def materialize_window_segments(
                     "-c:v",
                     "copy",
                     "-an",
+                    "-avoid_negative_ts",
+                    "make_zero",
                     "-f",
                     "segment",
                     "-segment_time",
                     "2",
+                    "-segment_time_delta",
+                    "0.15",
                     "-segment_format",
                     "mpegts",
                     "-segment_list",
@@ -1292,8 +1471,12 @@ def materialize_window_segments(
                 if not p_dur_ms:
                     p_info = probe_media_info(part, ffprobe_bin)
                     p_dur_ms = max(500, int(round(float(p_info.get("durationSec") or 2.0) * 1000.0)))
-                dst_path, used_ms = _unique_seg_path(out_cam_dir, cur_ms)
+                dst_path, used_ms = _resolve_seg_path_checked(out_cam_dir, cur_ms, existing_seg_ms)
+                if dst_path is None:
+                    cur_ms += p_dur_ms
+                    continue
                 shutil.move(str(part), str(dst_path))
+                bisect.insort(existing_seg_ms, used_ms)
                 created.append(
                     {
                         "path": dst_path,
@@ -1302,7 +1485,7 @@ def materialize_window_segments(
                         "endMs": used_ms + p_dur_ms,
                     }
                 )
-                cur_ms = used_ms + p_dur_ms
+                cur_ms += p_dur_ms
 
     return created, audio_source_used
 
@@ -1314,8 +1497,10 @@ def populate_thumbs_for_segments(
     forced_ts_ms: Sequence[int] = (),
     *,
     cached_frames: Sequence[tuple[int, int, bytes]] | None = None,
+    batch_buffer: list[tuple[str, str, str, int, bytes]] | None = None,
+    batch_size: int = 200,
 ) -> int:
-    """Populate daily SQLite `raw720` scrub thumbnails for compacted 2s segments."""
+    """Populate daily SQLite `raw720` scrub thumbnails for compacted 2s segments in batched transactions."""
     if not seg_records:
         return 0
     ac = _server_helpers()
@@ -1325,6 +1510,8 @@ def populate_thumbs_for_segments(
     forced_set = [int(t) for t in forced_ts_ms if t]
     c_entries = sorted(cached_frames, key=lambda r: r[0]) if cached_frames else []
     c_starts = [r[0] for r in c_entries]
+    flush_sz = max(1, int(batch_size))
+    pending = batch_buffer if batch_buffer is not None else []
 
     for seg in seg_records:
         s_ms = int(seg["startMs"])
@@ -1369,10 +1556,16 @@ def populate_thumbs_for_segments(
             frame = cv2.resize(frame, (ac.THUMB_RAW_MAX_W, nh), interpolation=cv2.INTER_AREA)
         ok_jpg, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), ac.THUMB_RAW_QUALITY])
         if ok_jpg:
-            thumb_store.put(cam_slug, ac.THUMB_RAW_KEY, seg_path.stem, s_ms, buf.tobytes())
+            pending.append((cam_slug, ac.THUMB_RAW_KEY, seg_path.stem, s_ms, buf.tobytes()))
             saved += 1
             last_saved_ms = s_ms
             prev_gray = gray_small
+            if len(pending) >= flush_sz:
+                thumb_store.put_many(pending, batch_size=flush_sz)
+                pending.clear()
+    if batch_buffer is None and pending:
+        thumb_store.put_many(pending, batch_size=flush_sz)
+        pending.clear()
     return saved
 
 
@@ -1502,6 +1695,8 @@ def compact_day(
     post_roll_sec: int = DEFAULT_POST_ROLL_SEC,
     merge_gap_sec: int = DEFAULT_MERGE_GAP_SEC,
     progress_cb: Callable[[str, int], None] | None = None,
+    raw247_audio_sync_offset_ms: int | None = None,
+    lock_timeout_sec: float = 10.0,
 ) -> dict[str, Any]:
     """Compact raw 24/7 chunks on `S:` for `day_str` into `motion_YYYY-MM-DD` with baked-in audio."""
     t0 = time.perf_counter()
@@ -1513,334 +1708,375 @@ def compact_day(
     logs_root = root / "logs"
     logs_root.mkdir(parents=True, exist_ok=True)
 
-    today_str = date.today().strftime("%Y-%m-%d")
-    allow_delete = bool(delete_raw) and (day_str < today_str)
-
-    def _prog(stage: str, pct: int) -> None:
-        if progress_cb is not None:
-            try:
-                progress_cb(stage, pct)
-            except Exception:
-                pass
-
-    _prog("Scanning workout overlap", 5)
+    # CM-4: OS-level cross-process lock prevents on-demand compaction from racing the 01:00 task.
+    compact_lock = InterProcessFileLock(root / "runtime" / "compact.lock", timeout_sec=lock_timeout_sec)
     try:
-        day_dt = datetime.strptime(day_str, "%Y-%m-%d")
-    except ValueError:
-        return {"ok": False, "day": day_str, "error": "Invalid YYYY-MM-DD date"}
-    day_start_ms = int(day_dt.timestamp() * 1000.0)
-    day_end_ms = day_start_ms + 86_400_000
+        compact_lock.acquire()
+    except TimeoutError:
+        logging.getLogger("armory-compactor").warning(
+            "Compaction lock busy (%s); skipping concurrent compact_day(%s)",
+            compact_lock.lock_path,
+            day_str,
+        )
+        return {
+            "ok": False,
+            "day": day_str,
+            "locked": True,
+            "alreadyRunning": True,
+            "error": "Another compaction process is already running",
+        }
 
-    phys_cams = [c for c in cameras if c.enabled and not str(c.source_slug or "").strip()]
+    try:
+        eff_raw_audio_offset_ms = (
+            max(-3000, min(3000, int(raw247_audio_sync_offset_ms)))
+            if raw247_audio_sync_offset_ms is not None
+            else _load_raw247_audio_sync_offset_ms(root, default=0)
+        )
+        today_str = date.today().strftime("%Y-%m-%d")
+        allow_delete = bool(delete_raw) and (day_str < today_str)
 
-    chunks_by_slug: dict[str, list[dict[str, Any]]] = {}
-    total_chunks = 0
-    for pc in phys_cams:
-        c_list = list_raw_chunks_for_day(raw_root, pc.slug, day_str, ffprobe_bin=ffprobe_bin)
-        chunks_by_slug[pc.slug] = c_list
-        total_chunks += len(c_list)
+        def _prog(stage: str, pct: int) -> None:
+            if progress_cb is not None:
+                try:
+                    progress_cb(stage, pct)
+                except Exception:
+                    pass
 
-    if total_chunks == 0:
+        _prog("Scanning workout overlap", 5)
+        try:
+            day_dt = datetime.strptime(day_str, "%Y-%m-%d")
+        except ValueError:
+            return {"ok": False, "day": day_str, "error": "Invalid YYYY-MM-DD date"}
+        day_start_ms = int(day_dt.timestamp() * 1000.0)
+        day_end_ms = day_start_ms + 86_400_000
+
+        phys_cams = [c for c in cameras if c.enabled and not str(c.source_slug or "").strip()]
+
+        chunks_by_slug: dict[str, list[dict[str, Any]]] = {}
+        total_chunks = 0
+        for pc in phys_cams:
+            c_list = list_raw_chunks_for_day(raw_root, pc.slug, day_str, ffprobe_bin=ffprobe_bin)
+            chunks_by_slug[pc.slug] = c_list
+            total_chunks += len(c_list)
+
+        if total_chunks == 0:
+            summary = {
+                "ok": True,
+                "day": day_str,
+                "chunksScanned": 0,
+                "windowsKept": 0,
+                "personWindows": 0,
+                "nonPersonWindows": 0,
+                "segmentsCreated": 0,
+                "rawDeleted": 0,
+                "elapsedSec": round(time.perf_counter() - t0, 2),
+            }
+            _prog("No raw chunks for day", 100)
+            return summary
+
+        healed_workout_segs = heal_workout_tape_gaps_from_raw(
+            tapes_root,
+            raw_root,
+            day_str,
+            phys_cams,
+            ffmpeg_bin=ffmpeg_bin,
+            ffprobe_bin=ffprobe_bin,
+            chunks_by_slug=chunks_by_slug,
+        )
+        use_cuda = _probe_ffmpeg_cuda(ffmpeg_bin)
+        workout_intervals = load_workout_intervals_for_day(tapes_root, day_str)
+
+        # Also skip intervals already compacted in motion_YYYY-MM-DD (idempotent same-day re-runs)
+        motion_sid = f"motion_{day_str}"
+        sess_dir = tapes_root / motion_sid
+        existing_intervals: list[tuple[int, int]] = []
+        if sess_dir.is_dir():
+            for cam_d in sess_dir.iterdir():
+                if not cam_d.is_dir():
+                    continue
+                for p in cam_d.glob("seg_*.ts"):
+                    s_ms = ac.parse_segment_start_ms(p.name)
+                    if s_ms is not None:
+                        existing_intervals.append((s_ms, s_ms + 2500))
+        skip_intervals = _merge_intervals(workout_intervals + _merge_intervals(existing_intervals, gap_ms=6000), gap_ms=6000)
+
+        from concurrent.futures import ThreadPoolExecutor
+
+        all_samples: list[dict[str, Any]] = []
+        frame_cache: dict[str, list[tuple[int, int, bytes]]] = {}
+
+        def _chunk_fully_skipped(ch: dict[str, Any]) -> bool:
+            cs = int(ch["startMs"])
+            ce = int(ch["endMs"])
+            for sa, sb in skip_intervals:
+                if sa <= cs and ce <= sb:
+                    return True
+            return False
+
+        work_plan: list[tuple[Any, list[dict[str, Any]]]] = []
+        scan_total = 0
+        for pc in phys_cams:
+            pc_chunks = [c for c in chunks_by_slug.get(pc.slug, ()) if not _chunk_fully_skipped(c)]
+            work_plan.append((pc, pc_chunks))
+            scan_total += len(pc_chunks)
+
+        scanned = 0
+        if scan_total > 0:
+            # CM-4: max_workers=2 keeps sequential-friendly reads on mechanical S: HDD (avoids 35s seek-thrash timeouts).
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                for pc, pc_chunks in work_plan:
+                    # 24/7 Surveillance scans ONLY the 2 physical cameras full-frame (never 5 virtual workout crops)
+                    prev_by_view: dict[tuple[str, int, float], tuple[int, np.ndarray]] = {}
+                    for b_start in range(0, len(pc_chunks), 4):
+                        batch = pc_chunks[b_start : b_start + 4]
+                        futs = [
+                            pool.submit(
+                                _decode_chunk_keyframes,
+                                Path(ch["path"]),
+                                ffmpeg_bin,
+                                use_cuda=use_cuda,
+                            )
+                            for ch in batch
+                        ]
+                        for ch, fut in zip(batch, futs):
+                            _prog(f"Scanning {pc.name}", 10 + int(45 * scanned / max(1, scan_total)))
+                            try:
+                                frames = fut.result()
+                            except Exception:
+                                frames = []
+                            if frames:
+                                all_samples.extend(
+                                    _score_chunk_frames(
+                                        ch,
+                                        frames,
+                                        [pc],
+                                        prev_by_view=prev_by_view,
+                                        full_frame_only=True,
+                                        frame_cache=frame_cache,
+                                    )
+                                )
+                            scanned += 1
+
+        _prog("Clustering motion windows", 58)
+        windows = build_motion_windows(
+            all_samples,
+            skip_intervals,
+            day_start_ms=day_start_ms,
+            day_end_ms=day_end_ms,
+            pre_roll_sec=pre_roll_sec,
+            post_roll_sec=post_roll_sec,
+            merge_gap_sec=merge_gap_sec,
+        )
+
+        _prog("Tagging person presence (YOLO)", 64)
+        pose_model = model_path if model_path is not None else _find_pose_model(root)
+        detect_persons_in_windows(
+            windows,
+            chunks_by_slug,
+            ffmpeg_bin,
+            pose_model,
+            frame_cache=frame_cache,
+        )
+
+        own_thumb = thumb_store is None
+        t_store = thumb_store or ThumbStore(thumbs_root)
+        extra_audio_roots = [raw_root / "s330_audio"]
+
+        new_motion_rows: list[dict[str, Any]] = []
+        new_v2_scores: dict[str, dict[str, float]] = {}
+        pending_thumbs: list[tuple[str, str, str, int, bytes]] = []
+        segments_created = 0
+        thumbs_saved = 0
+        audio_sources_seen: set[str] = set()
+
+        try:
+            if windows:
+                sess_dir.mkdir(parents=True, exist_ok=True)
+                meta_path = sess_dir / "session.json"
+                if not meta_path.is_file():
+                    meta_path.write_text(
+                        json.dumps(
+                            {
+                                "sessionId": motion_sid,
+                                "name": "24/7 Motion",
+                                "kind": "motion",
+                                "startedMs": int(windows[0]["startMs"]),
+                                "audioMuxed": True,
+                            },
+                            indent=2,
+                        ),
+                        encoding="utf-8",
+                    )
+
+            total_ops = max(1, len(windows) * max(1, len(phys_cams)))
+            op_i = 0
+            for win in windows:
+                win_audio_src = "none"
+                for pc in phys_cams:
+                    _prog("Muxing video + room audio", 72 + int(24 * op_i / total_ops))
+                    op_i += 1
+                    raw_chunks = chunks_by_slug.get(pc.slug, [])
+                    if not raw_chunks:
+                        continue
+                    created, a_src = materialize_window_segments(
+                        win,
+                        pc.slug,
+                        raw_chunks,
+                        sess_dir / pc.slug,
+                        room_audio,
+                        extra_audio_roots,
+                        ffmpeg_bin,
+                        ffprobe_bin,
+                        audio_sync_offset_ms=eff_raw_audio_offset_ms,
+                    )
+                    if a_src != "none":
+                        win_audio_src = a_src
+                        audio_sources_seen.add(a_src)
+                    if not created:
+                        continue
+                    segments_created += len(created)
+                    m_rows, v2_sc = _score_created_segments(
+                        created,
+                        [pc],
+                        all_samples,
+                        win.get("personTimestampsMs") or [],
+                    )
+                    new_motion_rows.extend(m_rows)
+                    for v_slug, sc_map in v2_sc.items():
+                        new_v2_scores.setdefault(v_slug, {}).update(sc_map)
+
+                    forced_peaks = [int(win["peakMs"])]
+                    if win.get("personPeakMs"):
+                        forced_peaks.append(int(win["personPeakMs"]))
+                    thumbs_saved += populate_thumbs_for_segments(
+                        pc.slug,
+                        created,
+                        t_store,
+                        forced_ts_ms=forced_peaks,
+                        cached_frames=frame_cache.get(pc.slug),
+                        batch_buffer=pending_thumbs,
+                        batch_size=200,
+                    )
+                win["audioSource"] = win_audio_src
+
+            if pending_thumbs:
+                t_store.put_many(pending_thumbs, batch_size=200)
+                pending_thumbs.clear()
+
+            if windows and segments_created > 0:
+                # Append motion.jsonl cleanly
+                motion_jsonl = sess_dir / "motion.jsonl"
+                existing_keys: set[tuple[str, str]] = set()
+                if motion_jsonl.is_file():
+                    for ln in motion_jsonl.read_text(encoding="utf-8", errors="ignore").splitlines():
+                        if not ln.strip():
+                            continue
+                        try:
+                            obj = json.loads(ln)
+                            existing_keys.add((str(obj.get("slug") or ""), str(obj.get("file") or "")))
+                        except json.JSONDecodeError:
+                            pass
+                with motion_jsonl.open("a", encoding="utf-8") as fh:
+                    for row in new_motion_rows:
+                        dk = (str(row["slug"]), str(row["file"]))
+                        if dk not in existing_keys:
+                            existing_keys.add(dk)
+                            fh.write(json.dumps(row) + "\n")
+
+                # Merge motion_v2.json
+                v2_path = sess_dir / "motion_v2.json"
+                v2_doc: dict[str, Any] = {"version": ac.MOTION_RESCAN_VERSION, "views": {}}
+                if v2_path.is_file():
+                    try:
+                        loaded = json.loads(v2_path.read_text(encoding="utf-8"))
+                        if isinstance(loaded, dict) and isinstance(loaded.get("views"), dict):
+                            v2_doc = loaded
+                    except Exception:
+                        pass
+                views_map = v2_doc.setdefault("views", {})
+                for v_slug, sc_map in new_v2_scores.items():
+                    entry = views_map.setdefault(v_slug, {"cropKey": "full", "scores": {}})
+                    entry["cropKey"] = "full"
+                    if isinstance(entry.get("scores"), dict):
+                        entry["scores"].update(sc_map)
+                v2_tmp = sess_dir / f".motion_v2.{os.getpid()}.tmp"
+                v2_tmp.write_text(json.dumps(v2_doc), encoding="utf-8")
+                v2_tmp.replace(v2_path)
+
+                # Merge motion_events.json (rich YOLO + audio event metadata)
+                ev_path = sess_dir / "motion_events.json"
+                prev_events: list[dict[str, Any]] = []
+                if ev_path.is_file():
+                    try:
+                        old_ev = json.loads(ev_path.read_text(encoding="utf-8"))
+                        if isinstance(old_ev, dict) and isinstance(old_ev.get("events"), list):
+                            prev_events = old_ev["events"]
+                    except Exception:
+                        pass
+                merged_events = prev_events + [
+                    {
+                        "startMs": int(w["startMs"]),
+                        "endMs": int(w["endMs"]),
+                        "durationSec": max(1, int(round((int(w["endMs"]) - int(w["startMs"])) / 1000.0))),
+                        "actionStartMs": int(w.get("actionStartMs") or w["startMs"]),
+                        "peakMs": int(w["peakMs"]),
+                        "peakEnergy": float(w["peakEnergy"]),
+                        "triggerCameras": w["triggerCameras"],
+                        "personDetected": bool(w["personDetected"]),
+                        "personCount": int(w["personCount"]),
+                        "personMaxConf": float(w["personMaxConf"]),
+                        "personPeakMs": w["personPeakMs"],
+                        "audioSource": w.get("audioSource", "none"),
+                    }
+                    for w in windows
+                ]
+                merged_events.sort(key=lambda e: int(e["startMs"]))
+                ev_tmp = sess_dir / f".motion_events.{os.getpid()}.tmp"
+                ev_tmp.write_text(json.dumps({"version": 1, "events": merged_events}, indent=2), encoding="utf-8")
+                ev_tmp.replace(ev_path)
+        finally:
+            if pending_thumbs:
+                try:
+                    t_store.put_many(pending_thumbs, batch_size=200)
+                    pending_thumbs.clear()
+                except Exception:
+                    pass
+            if own_thumb:
+                t_store.close_all()
+
+        raw_deleted = 0
+        if allow_delete:
+            _prog("Cleaning yesterday raw buffer", 97)
+            raw_deleted = _delete_raw_for_day(raw_root, day_str)
+
+        person_wins = sum(1 for w in windows if w["personDetected"])
         summary = {
             "ok": True,
             "day": day_str,
-            "chunksScanned": 0,
-            "windowsKept": 0,
-            "personWindows": 0,
-            "nonPersonWindows": 0,
-            "segmentsCreated": 0,
-            "rawDeleted": 0,
+            "chunksScanned": total_chunks,
+            "windowsKept": len(windows),
+            "personWindows": person_wins,
+            "nonPersonWindows": len(windows) - person_wins,
+            "segmentsCreated": segments_created,
+            "thumbsSaved": thumbs_saved,
+            "audioSources": sorted(audio_sources_seen),
+            "workoutGapSegmentsHealed": healed_workout_segs,
+            "rawDeleted": raw_deleted,
+            "usedCuda": use_cuda,
             "elapsedSec": round(time.perf_counter() - t0, 2),
+            "finishedAt": datetime.now().astimezone().isoformat(timespec="seconds"),
         }
-        _prog("No raw chunks for day", 100)
+        try:
+            st_path = logs_root / "last_compact_status.json"
+            st_tmp = logs_root / f".last_compact.{os.getpid()}.tmp"
+            st_tmp.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+            st_tmp.replace(st_path)
+        except OSError:
+            pass
+        _prog("Done", 100)
         return summary
-
-    healed_workout_segs = heal_workout_tape_gaps_from_raw(
-        tapes_root,
-        raw_root,
-        day_str,
-        phys_cams,
-        ffmpeg_bin=ffmpeg_bin,
-        ffprobe_bin=ffprobe_bin,
-        chunks_by_slug=chunks_by_slug,
-    )
-    use_cuda = _probe_ffmpeg_cuda(ffmpeg_bin)
-    workout_intervals = load_workout_intervals_for_day(tapes_root, day_str)
-
-    # Also skip intervals already compacted in motion_YYYY-MM-DD (idempotent same-day re-runs)
-    motion_sid = f"motion_{day_str}"
-    sess_dir = tapes_root / motion_sid
-    existing_intervals: list[tuple[int, int]] = []
-    if sess_dir.is_dir():
-        for cam_d in sess_dir.iterdir():
-            if not cam_d.is_dir():
-                continue
-            for p in cam_d.glob("seg_*.ts"):
-                s_ms = ac.parse_segment_start_ms(p.name)
-                if s_ms is not None:
-                    existing_intervals.append((s_ms, s_ms + 2500))
-    skip_intervals = _merge_intervals(workout_intervals + _merge_intervals(existing_intervals, gap_ms=6000), gap_ms=6000)
-
-    from concurrent.futures import ThreadPoolExecutor
-
-    all_samples: list[dict[str, Any]] = []
-    frame_cache: dict[str, list[tuple[int, int, bytes]]] = {}
-
-    def _chunk_fully_skipped(ch: dict[str, Any]) -> bool:
-        cs = int(ch["startMs"])
-        ce = int(ch["endMs"])
-        for sa, sb in skip_intervals:
-            if sa <= cs and ce <= sb:
-                return True
-        return False
-
-    work_plan: list[tuple[Any, list[dict[str, Any]]]] = []
-    scan_total = 0
-    for pc in phys_cams:
-        pc_chunks = [c for c in chunks_by_slug.get(pc.slug, ()) if not _chunk_fully_skipped(c)]
-        work_plan.append((pc, pc_chunks))
-        scan_total += len(pc_chunks)
-
-    scanned = 0
-    if scan_total > 0:
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            for pc, pc_chunks in work_plan:
-                # 24/7 Surveillance scans ONLY the 2 physical cameras full-frame (never 5 virtual workout crops)
-                prev_by_view: dict[tuple[str, int, float], tuple[int, np.ndarray]] = {}
-                for b_start in range(0, len(pc_chunks), 6):
-                    batch = pc_chunks[b_start : b_start + 6]
-                    futs = [
-                        pool.submit(
-                            _decode_chunk_keyframes,
-                            Path(ch["path"]),
-                            ffmpeg_bin,
-                            use_cuda=use_cuda,
-                        )
-                        for ch in batch
-                    ]
-                    for ch, fut in zip(batch, futs):
-                        _prog(f"Scanning {pc.name}", 10 + int(45 * scanned / max(1, scan_total)))
-                        try:
-                            frames = fut.result()
-                        except Exception:
-                            frames = []
-                        if frames:
-                            all_samples.extend(
-                                _score_chunk_frames(
-                                    ch,
-                                    frames,
-                                    [pc],
-                                    prev_by_view=prev_by_view,
-                                    full_frame_only=True,
-                                    frame_cache=frame_cache,
-                                )
-                            )
-                        scanned += 1
-
-    _prog("Clustering motion windows", 58)
-    windows = build_motion_windows(
-        all_samples,
-        skip_intervals,
-        day_start_ms=day_start_ms,
-        day_end_ms=day_end_ms,
-        pre_roll_sec=pre_roll_sec,
-        post_roll_sec=post_roll_sec,
-        merge_gap_sec=merge_gap_sec,
-    )
-
-    _prog("Tagging person presence (YOLO)", 64)
-    pose_model = model_path if model_path is not None else _find_pose_model(root)
-    detect_persons_in_windows(
-        windows,
-        chunks_by_slug,
-        ffmpeg_bin,
-        pose_model,
-        frame_cache=frame_cache,
-    )
-
-    own_thumb = thumb_store is None
-    t_store = thumb_store or ThumbStore(thumbs_root)
-    extra_audio_roots = [raw_root / "s330_audio"]
-
-    new_motion_rows: list[dict[str, Any]] = []
-    new_v2_scores: dict[str, dict[str, float]] = {}
-    segments_created = 0
-    thumbs_saved = 0
-    audio_sources_seen: set[str] = set()
-
-    try:
-        if windows:
-            sess_dir.mkdir(parents=True, exist_ok=True)
-            meta_path = sess_dir / "session.json"
-            if not meta_path.is_file():
-                meta_path.write_text(
-                    json.dumps(
-                        {
-                            "sessionId": motion_sid,
-                            "name": "24/7 Motion",
-                            "kind": "motion",
-                            "startedMs": int(windows[0]["startMs"]),
-                            "audioMuxed": True,
-                        },
-                        indent=2,
-                    ),
-                    encoding="utf-8",
-                )
-
-        total_ops = max(1, len(windows) * max(1, len(phys_cams)))
-        op_i = 0
-        for win in windows:
-            win_audio_src = "none"
-            for pc in phys_cams:
-                _prog("Muxing video + room audio", 72 + int(24 * op_i / total_ops))
-                op_i += 1
-                raw_chunks = chunks_by_slug.get(pc.slug, [])
-                if not raw_chunks:
-                    continue
-                created, a_src = materialize_window_segments(
-                    win,
-                    pc.slug,
-                    raw_chunks,
-                    sess_dir / pc.slug,
-                    room_audio,
-                    extra_audio_roots,
-                    ffmpeg_bin,
-                    ffprobe_bin,
-                )
-                if a_src != "none":
-                    win_audio_src = a_src
-                    audio_sources_seen.add(a_src)
-                if not created:
-                    continue
-                segments_created += len(created)
-                m_rows, v2_sc = _score_created_segments(
-                    created,
-                    [pc],
-                    all_samples,
-                    win.get("personTimestampsMs") or [],
-                )
-                new_motion_rows.extend(m_rows)
-                for v_slug, sc_map in v2_sc.items():
-                    new_v2_scores.setdefault(v_slug, {}).update(sc_map)
-
-                forced_peaks = [int(win["peakMs"])]
-                if win.get("personPeakMs"):
-                    forced_peaks.append(int(win["personPeakMs"]))
-                thumbs_saved += populate_thumbs_for_segments(
-                    pc.slug,
-                    created,
-                    t_store,
-                    forced_ts_ms=forced_peaks,
-                    cached_frames=frame_cache.get(pc.slug),
-                )
-            win["audioSource"] = win_audio_src
-
-        if windows and segments_created > 0:
-            # Append motion.jsonl cleanly
-            motion_jsonl = sess_dir / "motion.jsonl"
-            existing_keys: set[tuple[str, str]] = set()
-            if motion_jsonl.is_file():
-                for ln in motion_jsonl.read_text(encoding="utf-8", errors="ignore").splitlines():
-                    if not ln.strip():
-                        continue
-                    try:
-                        obj = json.loads(ln)
-                        existing_keys.add((str(obj.get("slug") or ""), str(obj.get("file") or "")))
-                    except json.JSONDecodeError:
-                        pass
-            with motion_jsonl.open("a", encoding="utf-8") as fh:
-                for row in new_motion_rows:
-                    dk = (str(row["slug"]), str(row["file"]))
-                    if dk not in existing_keys:
-                        existing_keys.add(dk)
-                        fh.write(json.dumps(row) + "\n")
-
-            # Merge motion_v2.json
-            v2_path = sess_dir / "motion_v2.json"
-            v2_doc: dict[str, Any] = {"version": ac.MOTION_RESCAN_VERSION, "views": {}}
-            if v2_path.is_file():
-                try:
-                    loaded = json.loads(v2_path.read_text(encoding="utf-8"))
-                    if isinstance(loaded, dict) and isinstance(loaded.get("views"), dict):
-                        v2_doc = loaded
-                except Exception:
-                    pass
-            views_map = v2_doc.setdefault("views", {})
-            for v_slug, sc_map in new_v2_scores.items():
-                entry = views_map.setdefault(v_slug, {"cropKey": "full", "scores": {}})
-                entry["cropKey"] = "full"
-                if isinstance(entry.get("scores"), dict):
-                    entry["scores"].update(sc_map)
-            v2_tmp = sess_dir / f".motion_v2.{os.getpid()}.tmp"
-            v2_tmp.write_text(json.dumps(v2_doc), encoding="utf-8")
-            v2_tmp.replace(v2_path)
-
-            # Merge motion_events.json (rich YOLO + audio event metadata)
-            ev_path = sess_dir / "motion_events.json"
-            prev_events: list[dict[str, Any]] = []
-            if ev_path.is_file():
-                try:
-                    old_ev = json.loads(ev_path.read_text(encoding="utf-8"))
-                    if isinstance(old_ev, dict) and isinstance(old_ev.get("events"), list):
-                        prev_events = old_ev["events"]
-                except Exception:
-                    pass
-            merged_events = prev_events + [
-                {
-                    "startMs": int(w["startMs"]),
-                    "endMs": int(w["endMs"]),
-                    "durationSec": max(1, int(round((int(w["endMs"]) - int(w["startMs"])) / 1000.0))),
-                    "actionStartMs": int(w.get("actionStartMs") or w["startMs"]),
-                    "peakMs": int(w["peakMs"]),
-                    "peakEnergy": float(w["peakEnergy"]),
-                    "triggerCameras": w["triggerCameras"],
-                    "personDetected": bool(w["personDetected"]),
-                    "personCount": int(w["personCount"]),
-                    "personMaxConf": float(w["personMaxConf"]),
-                    "personPeakMs": w["personPeakMs"],
-                    "audioSource": w.get("audioSource", "none"),
-                }
-                for w in windows
-            ]
-            merged_events.sort(key=lambda e: int(e["startMs"]))
-            ev_tmp = sess_dir / f".motion_events.{os.getpid()}.tmp"
-            ev_tmp.write_text(json.dumps({"version": 1, "events": merged_events}, indent=2), encoding="utf-8")
-            ev_tmp.replace(ev_path)
     finally:
-        if own_thumb:
-            t_store.close_all()
-
-    raw_deleted = 0
-    if allow_delete:
-        _prog("Cleaning yesterday raw buffer", 97)
-        raw_deleted = _delete_raw_for_day(raw_root, day_str)
-
-    person_wins = sum(1 for w in windows if w["personDetected"])
-    summary = {
-        "ok": True,
-        "day": day_str,
-        "chunksScanned": total_chunks,
-        "windowsKept": len(windows),
-        "personWindows": person_wins,
-        "nonPersonWindows": len(windows) - person_wins,
-        "segmentsCreated": segments_created,
-        "thumbsSaved": thumbs_saved,
-        "audioSources": sorted(audio_sources_seen),
-        "workoutGapSegmentsHealed": healed_workout_segs,
-        "rawDeleted": raw_deleted,
-        "usedCuda": use_cuda,
-        "elapsedSec": round(time.perf_counter() - t0, 2),
-        "finishedAt": datetime.now().astimezone().isoformat(timespec="seconds"),
-    }
-    try:
-        st_path = logs_root / "last_compact_status.json"
-        st_tmp = logs_root / f".last_compact.{os.getpid()}.tmp"
-        st_tmp.write_text(json.dumps(summary, indent=2), encoding="utf-8")
-        st_tmp.replace(st_path)
-    except OSError:
-        pass
-    _prog("Done", 100)
-    return summary
+        compact_lock.release()
 
 
 def find_pending_past_days(raw_backup_root: Path, today_str: str | None = None) -> list[str]:

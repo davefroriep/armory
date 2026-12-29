@@ -38,9 +38,11 @@ import numpy as np
 from scipy.signal import butter, fftconvolve, resample_poly, sosfilt, sosfiltfilt
 
 try:
+    from .adb_pool import AdbDevicePool
     from .display_control import _strip_wake_prefix, normalize_youtube_tv_url
     from .house_audio import db_to_denon_mv
 except ImportError:
+    from adb_pool import AdbDevicePool  # type: ignore
     from display_control import _strip_wake_prefix, normalize_youtube_tv_url
     from house_audio import db_to_denon_mv
 
@@ -3368,6 +3370,11 @@ class ShowDirector:
         self.house_audio = house_audio
         self.displays = displays
         self.adb = adb_controller
+        self._adb_pool: AdbDevicePool = (
+            getattr(adb_controller, "pool", None)
+            or getattr(displays, "_adb_pool", None)
+            or AdbDevicePool()
+        )
         self._wallboard_cfg_fn = wallboard_cfg_fn
         self._stage_base_url_fn = stage_base_url_fn
         self.ffmpeg_bin = str(ffmpeg_bin or "").strip()
@@ -3394,7 +3401,6 @@ class ShowDirector:
         self.recent_cues: deque[dict[str, Any]] = deque(maxlen=30)
 
         self._run_lock = threading.Lock()
-        self.log = logging.getLogger("armory-shows")
         self._http_fail_until: dict[str, float] = {}
         self._mdns_ipv4_cache: dict[str, tuple[str, float]] = {}
         self._mdns_neg_cache: dict[str, float] = {}
@@ -3546,12 +3552,30 @@ class ShowDirector:
             "ready": bool(a.get("ready")),
         }
 
+    def _get_adb_pool(self) -> AdbDevicePool:
+        p = getattr(self.adb, "pool", None)
+        if isinstance(p, AdbDevicePool):
+            return p
+        p2 = getattr(self.displays, "_adb_pool", None)
+        if isinstance(p2, AdbDevicePool):
+            return p2
+        return self._adb_pool
+
+    def _adb_disconnect_fn(self, ser: str) -> None:
+        if self.adb is not None and hasattr(self.adb, "disconnect_serial"):
+            try:
+                self.adb.disconnect_serial(ser)
+            except Exception:
+                pass
+
     def _ensure_show_denon_music_5ch(
         self,
         *,
         blast_guard: bool,
         set_monitor_auto: bool = True,
         force_preset: bool = False,
+        allow_blind_monitor_fallback: bool = False,
+        pre_status: dict[str, Any] | None = None,
         cancel_ev: threading.Event | None = None,
     ) -> dict[str, Any]:
         """Confirm Denon AVR is ON, on MPLAY, in full Music 5ch preset, and optionally Monitor Out AUTO."""
@@ -3559,7 +3583,10 @@ class ShowDirector:
         was_standby = False
         if self.house_audio is not None:
             denon = self.house_audio.denon
-            d_st = denon.get_status()
+            if isinstance(pre_status, dict) and pre_status.get("ok"):
+                d_st = dict(pre_status)
+            else:
+                d_st = denon.get_status()
             cur_inp = str(d_st.get("input") or "").strip().upper()
             if d_st.get("ok") and d_st.get("power") != "ON":
                 was_standby = True
@@ -3582,13 +3609,39 @@ class ShowDirector:
                 and live_cache.get("ok")
                 and str(live_cache.get("activePreset") or "").strip().lower() == "music_5ch"
             )
+            daemon_clean_music = False
+            if (
+                getattr(denon, "_daemon_connected", False)
+                and getattr(denon, "_daemon_hydrated", False)
+                and hasattr(denon, "_daemon_lock")
+                and hasattr(denon, "_daemon_state")
+            ):
+                with denon._daemon_lock:
+                    ds = dict(denon._daemon_state)
+                    cv_map = dict(ds.get("cvDb") or {})
+                ds_pwr = str(ds.get("power") or "").upper()
+                ds_inp = str(ds.get("input") or "").upper()
+                ds_surr = str(ds.get("surround") or "").upper()
+                ds_dco = str(ds.get("dco") or "").upper()
+                ds_drc = str(ds.get("drc") or "").upper()
+                cv_flat = all(abs(float(v)) < 0.25 for v in cv_map.values()) if cv_map else True
+                if (
+                    ds_pwr == "ON"
+                    and ds_inp == "MPLAY"
+                    and "MCH" in ds_surr
+                    and ds_dco in ("", "OFF")
+                    and ds_drc in ("", "OFF", "AUTO")
+                    and cv_flat
+                ):
+                    daemon_clean_music = True
+
             already_clean = (
                 (not force_preset)
                 and (not was_standby)
                 and bool(d_st.get("ok"))
                 and ("MCH" in surr_u)
                 and (not night_on)
-                and cache_is_music
+                and (cache_is_music or daemon_clean_music)
             )
             if already_clean:
                 res_d["avrMode"] = {"ok": True, "preset": "music_5ch", "alreadyActive": True}
@@ -3610,10 +3663,27 @@ class ShowDirector:
             res_d["avrMode"] = self.displays._control_avr("music_mode")
 
         if set_monitor_auto and self.displays is not None:
-            try:
-                res_d["avrMonitor"] = self.displays.set_denon_monitor_out("AUTO")
-            except Exception as exc:
-                res_d["avrMonitor"] = {"ok": False, "error": str(exc)}
+            confirmed_m = float(getattr(self.displays, "_denon_monitor_confirmed_mono", 0.0) or 0.0)
+            last_mon = str(getattr(self.displays, "last_denon_monitor_out", "") or "").strip().upper()
+            spin_last = getattr(self.displays, "_spin_last_power_on", None)
+            if (
+                not was_standby
+                and last_mon == "AUTO"
+                and confirmed_m > 0.0
+                and (time.monotonic() - confirmed_m) < 120.0
+                and spin_last is not False
+            ):
+                res_d["avrMonitor"] = {"ok": True, "monitorOut": "AUTO", "via": "cached_ttl_skip"}
+            else:
+                try:
+                    try:
+                        res_d["avrMonitor"] = self.displays.set_denon_monitor_out(
+                            "AUTO", allow_blind_fallback=allow_blind_monitor_fallback
+                        )
+                    except TypeError:
+                        res_d["avrMonitor"] = self.displays.set_denon_monitor_out("AUTO")
+                except Exception as exc:
+                    res_d["avrMonitor"] = {"ok": False, "error": str(exc)}
         res_d["ok"] = bool((res_d.get("avrMode") or {}).get("ok", True))
         return res_d
 
@@ -3715,7 +3785,7 @@ class ShowDirector:
 
         if relaunch_any:
             with self._event_lock:
-                stage_ev = dict(self._last_stage_event) if isinstance(self._last_stage_event, dict) else None
+                stage_ev = dict(self._stage_state) if isinstance(self._stage_state, dict) else None
             if stage_ev and stage_ev.get("type") == "stage_arm" and int(stage_ev.get("runId") or 0) == run_id:
                 with self._event_lock:
                     subs = list(self._event_subs)
@@ -3775,39 +3845,34 @@ class ShowDirector:
                     time.sleep(0.25)
         if not self._tcp_port_open(h_host, h_port, timeout=0.65):
             return {"ok": False, "state": "offline", "error": f"{h_ser} unreachable"}
-        st_h, detail_h = self.adb._connect_and_status(h_ser)
-        if st_h != "device":
-            return {"ok": False, "state": st_h, "error": detail_h}
-        try:
-            if hasattr(self.adb, "apply_no_deep_sleep"):
-                try:
-                    self.adb.apply_no_deep_sleep(h_ser, disable_screensaver=False)
-                except Exception:
-                    pass
-            armed_q = "&armed=1" if armed else ""
-            scene_q = f"&scene={urllib.parse.quote(scene, safe='')}" if scene else ""
-            vid_q = f"&videoUrl={urllib.parse.quote(video_url, safe='')}" if video_url else ""
-            h_url = f"{base_url}/stage?role=hisense&muted=1{armed_q}&mode={h_role}&runId={run_id}{vid_q}{scene_q}"
-            cmd_h = (
-                "input keyevent 224; media volume --stream 3 --set 0; "
-                f"am start -a android.intent.action.VIEW -d {shlex.quote(h_url)} "
-                "-n com.froriep.armorywallboard/.WallboardActivity"
-            )
-            rc_h, out_h, err_h = self.adb._run(["-s", h_ser, "shell", cmd_h], timeout=5.0)
-            h_txt = f"{out_h} {err_h}".lower()
-            if rc_h == 0 and "error:" not in h_txt and "exception" not in h_txt:
-                if hasattr(self.displays, "touch_primary_activity"):
-                    self.displays.touch_primary_activity()
-                return {"ok": True, "url": h_url, "nativeStage": True, "role": h_role}
-            return {"ok": False, "error": (err_h or out_h).strip() or f"rc={rc_h}"}
-        except Exception as exc:
-            return {"ok": False, "error": str(exc)}
-        finally:
-            if hasattr(self.adb, "disconnect_serial"):
-                try:
-                    self.adb.disconnect_serial(h_ser)
-                except Exception:
-                    pass
+        with self._get_adb_pool().session(h_ser, disconnect_fn=self._adb_disconnect_fn, idle_disconnect_sec=0.0):
+            st_h, detail_h = self.adb._connect_and_status(h_ser)
+            if st_h != "device":
+                return {"ok": False, "state": st_h, "error": detail_h}
+            try:
+                if hasattr(self.adb, "apply_no_deep_sleep"):
+                    try:
+                        self.adb.apply_no_deep_sleep(h_ser, disable_screensaver=False)
+                    except Exception:
+                        pass
+                armed_q = "&armed=1" if armed else ""
+                scene_q = f"&scene={urllib.parse.quote(scene, safe='')}" if scene else ""
+                vid_q = f"&videoUrl={urllib.parse.quote(video_url, safe='')}" if video_url else ""
+                h_url = f"{base_url}/stage?role=hisense&muted=1{armed_q}&mode={h_role}&runId={run_id}{vid_q}{scene_q}"
+                cmd_h = (
+                    "input keyevent 224; media volume --stream 3 --set 0; "
+                    f"am start -a android.intent.action.VIEW -d {shlex.quote(h_url)} "
+                    "-n com.froriep.armorywallboard/.WallboardActivity"
+                )
+                rc_h, out_h, err_h = self.adb._run(["-s", h_ser, "shell", cmd_h], timeout=5.0)
+                h_txt = f"{out_h} {err_h}".lower()
+                if rc_h == 0 and "error:" not in h_txt and "exception" not in h_txt:
+                    if hasattr(self.displays, "touch_primary_activity"):
+                        self.displays.touch_primary_activity()
+                    return {"ok": True, "url": h_url, "nativeStage": True, "role": h_role}
+                return {"ok": False, "error": (err_h or out_h).strip() or f"rc={rc_h}"}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
 
     def _launch_wallboard_stage(
         self,
@@ -3833,15 +3898,15 @@ class ShowDirector:
                     time.sleep(0.25)
             if not woke:
                 return {"ok": False, "state": "offline", "wake": wk, "error": f"{wb_ser} unreachable"}
-        st, detail = self.adb._connect_and_status(wb_ser)
-        if st != "device" and self.displays is not None:
-            wk = self.displays.execute("wallboard", "on")
+        with self._get_adb_pool().session(wb_ser, disconnect_fn=self._adb_disconnect_fn, idle_disconnect_sec=0.0):
             st, detail = self.adb._connect_and_status(wb_ser)
+            if st != "device" and self.displays is not None:
+                wk = self.displays.execute("wallboard", "on")
+                st, detail = self.adb._connect_and_status(wb_ser)
+                if st != "device":
+                    return {"ok": False, "state": st, "wake": wk, "error": detail}
             if st != "device":
-                return {"ok": False, "state": st, "wake": wk, "error": detail}
-        if st != "device":
-            return {"ok": False, "state": st, "error": detail}
-        try:
+                return {"ok": False, "state": st, "error": detail}
             if hasattr(self.adb, "apply_no_deep_sleep"):
                 try:
                     self.adb.apply_no_deep_sleep(wb_ser, disable_screensaver=True)
@@ -3866,12 +3931,6 @@ class ShowDirector:
             )
             rc, out, err = self.adb._run(["-s", wb_ser, "shell", cmd], timeout=5.0)
             return {"ok": rc == 0, "url": wb_url, "out": (out or err).strip()}
-        finally:
-            if hasattr(self.adb, "disconnect_serial"):
-                try:
-                    self.adb.disconnect_serial(wb_ser)
-                except Exception:
-                    pass
 
     def _launch_cube_stage(
         self,
@@ -3889,10 +3948,10 @@ class ShowDirector:
         """Wake Fire TV Cube and open /stage WebView (armed crest or live show)."""
         if not cube_ser or self.adb is None:
             return {"ok": False, "skipped": True}
-        st, detail = self.adb._connect_and_status(cube_ser)
-        if st != "device":
-            return {"ok": False, "state": st, "error": detail}
-        try:
+        with self._get_adb_pool().session(cube_ser, disconnect_fn=self._adb_disconnect_fn, idle_disconnect_sec=0.0):
+            st, detail = self.adb._connect_and_status(cube_ser)
+            if st != "device":
+                return {"ok": False, "state": st, "error": detail}
             cube_is_comp = (routing.get("spin") == "companion" and bool(comp_audio_url))
             cube_init_url = comp_audio_url if cube_is_comp else video_url
             cube_mode_q = "&mode=companion" if cube_is_comp else ""
@@ -3927,12 +3986,6 @@ class ShowDirector:
                 timeout=5.0,
             )
             return {"ok": rc == 0, "url": stage_url, "out": (out or err).strip()}
-        finally:
-            if hasattr(self.adb, "disconnect_serial"):
-                try:
-                    self.adb.disconnect_serial(cube_ser)
-                except Exception:
-                    pass
 
     def _companion_payload_for_spec(self, spec: ShowSpec, *, intro_dur: float) -> dict[str, Any]:
         comp_path = self.companion_mp4_path(spec.id)
@@ -8022,17 +8075,18 @@ class ShowDirector:
                 wb_ser = f"{wb_host}:{wb_port}" if ":" not in wb_host else wb_host
                 try:
                     results["wallboardWake"] = self.displays.execute("wallboard", "on")
-                    st, _ = self.adb._connect_and_status(wb_ser)
-                    if st == "device":
-                        self.adb._run(["-s", wb_ser, "shell", "media", "volume", "--stream", "3", "--set", "0"], timeout=4.0)
-                        cmd = f"am start -a android.intent.action.VIEW -d {shlex.quote(url)} com.amazon.firetv.youtube"
-                        rc, out, err = self.adb._run(["-s", wb_ser, "shell", cmd], timeout=6.0)
-                        if rc != 0:
-                            cmd_fb = f"am start -a android.intent.action.VIEW -d {shlex.quote(url)}"
-                            rc, out, err = self.adb._run(["-s", wb_ser, "shell", cmd_fb], timeout=6.0)
-                        results["wallboardVideo"] = {"ok": rc == 0, "url": url, "out": (out or err).strip()}
-                    else:
-                        results["wallboardVideo"] = {"ok": False, "state": st}
+                    with self._get_adb_pool().session(wb_ser, disconnect_fn=self._adb_disconnect_fn, idle_disconnect_sec=0.0):
+                        st, _ = self.adb._connect_and_status(wb_ser)
+                        if st == "device":
+                            self.adb._run(["-s", wb_ser, "shell", "media", "volume", "--stream", "3", "--set", "0"], timeout=4.0)
+                            cmd = f"am start -a android.intent.action.VIEW -d {shlex.quote(url)} com.amazon.firetv.youtube"
+                            rc, out, err = self.adb._run(["-s", wb_ser, "shell", cmd], timeout=6.0)
+                            if rc != 0:
+                                cmd_fb = f"am start -a android.intent.action.VIEW -d {shlex.quote(url)}"
+                                rc, out, err = self.adb._run(["-s", wb_ser, "shell", cmd_fb], timeout=6.0)
+                            results["wallboardVideo"] = {"ok": rc == 0, "url": url, "out": (out or err).strip()}
+                        else:
+                            results["wallboardVideo"] = {"ok": False, "state": st}
                 except Exception as exc:
                     results["wallboardVideo"] = {"ok": False, "error": str(exc)}
 
@@ -8051,14 +8105,15 @@ class ShowDirector:
         if cube_host and self.adb is not None:
             c_ser = f"{cube_host}:{cube_port}" if ":" not in cube_host else cube_host
             try:
-                st, detail = self.adb._connect_and_status(c_ser)
-                if st == "device":
-                    self.adb._run(["-s", c_ser, "shell", "input", "keyevent", "224"], timeout=4.0)
-                    cmd = f"am start -a android.intent.action.VIEW -d {shlex.quote(url)} com.amazon.firetv.youtube"
-                    rc, out, err = self.adb._run(["-s", c_ser, "shell", cmd], timeout=6.0)
-                    results["cubeVideo"] = {"ok": rc == 0, "url": url, "out": (out or err).strip()}
-                else:
-                    results["cubeVideo"] = {"ok": False, "state": st, "error": detail}
+                with self._get_adb_pool().session(c_ser):
+                    st, detail = self.adb._connect_and_status(c_ser)
+                    if st == "device":
+                        self.adb._run(["-s", c_ser, "shell", "input", "keyevent", "224"], timeout=4.0)
+                        cmd = f"am start -a android.intent.action.VIEW -d {shlex.quote(url)} com.amazon.firetv.youtube"
+                        rc, out, err = self.adb._run(["-s", c_ser, "shell", cmd], timeout=6.0)
+                        results["cubeVideo"] = {"ok": rc == 0, "url": url, "out": (out or err).strip()}
+                    else:
+                        results["cubeVideo"] = {"ok": False, "state": st, "error": detail}
             except Exception as exc:
                 results["cubeVideo"] = {"ok": False, "error": str(exc)}
 
@@ -8092,15 +8147,10 @@ class ShowDirector:
             return {"ok": False, "state": "offline", "error": f"{wb_host}:{wb_port} unreachable"}
         wb_ser = f"{wb_host}:{wb_port}" if ":" not in wb_host else wb_host
         wb_url = f"{self._resolve_stage_base_url()}/wallboard"
-        st, detail = self.adb._connect_and_status(wb_ser)
-        if st != "device":
-            if hasattr(self.adb, "disconnect_serial"):
-                try:
-                    self.adb.disconnect_serial(wb_ser)
-                except Exception:
-                    pass
-            return {"ok": False, "state": st, "error": detail}
-        try:
+        with self._get_adb_pool().session(wb_ser, disconnect_fn=self._adb_disconnect_fn, idle_disconnect_sec=0.0):
+            st, detail = self.adb._connect_and_status(wb_ser)
+            if st != "device":
+                return {"ok": False, "state": st, "error": detail}
             if force_stop_youtube:
                 self.adb._run(
                     ["-s", wb_ser, "shell", "am", "force-stop", "com.amazon.firetv.youtube"],
@@ -8117,40 +8167,56 @@ class ShowDirector:
                 cmd_args = ["-s", wb_ser, "shell", cmd]
             rc, out, err = self.adb._run(cmd_args, timeout=6.0)
             return {"ok": rc == 0, "url": wb_url, "out": (out or err).strip()}
-        finally:
-            if hasattr(self.adb, "disconnect_serial"):
-                try:
-                    self.adb.disconnect_serial(wb_ser)
-                except Exception:
-                    pass
 
     # ---------- Anti-Roller-Coaster Live Execution ----------
 
-    def _restore_denon_down(self, from_db: float, to_db: float, *, fast: bool = False) -> bool:
+    def _restore_denon_down(
+        self,
+        from_db: float,
+        to_db: float,
+        *,
+        fast: bool = False,
+        clear_guard: bool = True,
+    ) -> bool:
         if self.house_audio is None:
             return False
-        steps = 3 if fast else 6
-        step_ms = 50 if fast else 135
+        denon = self.house_audio.denon
         try:
+            if clear_guard:
+                rel_fn = getattr(denon, "release_show_volume", None)
+                if callable(rel_fn):
+                    res = rel_fn(to_db, fast=fast, from_db=from_db)
+                    ok = bool(isinstance(res, dict) and res.get("ok"))
+                    if not ok:
+                        self.log.warning("Show Denon volume restore failed (%s -> %s dB)", from_db, to_db)
+                    return ok
+            steps = 3 if fast else 6
+            step_ms = 50 if fast else 135
             if abs(from_db - to_db) > 0.4:
-                ramp_retry = getattr(self.house_audio.denon, "_ramp_volume_retry", None)
+                ramp_retry = getattr(denon, "_ramp_volume_retry", None)
                 if callable(ramp_retry):
                     ok = bool(ramp_retry(from_db, to_db, steps, step_ms, attempts=3))
                 else:
-                    ok = bool(self.house_audio.denon._ramp_volume(from_db, to_db, steps=steps, step_ms=step_ms))
+                    ok = bool(denon._ramp_volume(from_db, to_db, steps=steps, step_ms=step_ms))
             else:
                 ok = False
                 for attempt in range(3):
-                    res = self.house_audio.denon.send_command(db_to_denon_mv(to_db))
+                    res = denon.send_command(db_to_denon_mv(to_db))
                     if res.get("ok"):
                         ok = True
                         break
                     if attempt < 2:
                         time.sleep(0.3)
             if ok:
-                clear_fn = getattr(self.house_audio.denon, "clear_volume_guard", None)
-                if callable(clear_fn):
-                    clear_fn()
+                if clear_guard:
+                    clear_fn = getattr(denon, "clear_volume_guard", None)
+                    if callable(clear_fn):
+                        clear_fn()
+                elif hasattr(denon, "_show_current_db"):
+                    try:
+                        denon._show_current_db = float(to_db)
+                    except Exception:
+                        pass
             else:
                 self.log.warning("Show Denon volume restore failed (%s -> %s dB)", from_db, to_db)
             return ok
@@ -8329,9 +8395,12 @@ class ShowDirector:
         t_seq0 = time.monotonic()
         hisense_native_armed = False
         try:
+            denon_check_ms = 0
+            heal_ms = 0
             prestage_ms = 0
             stage_ready_ms = 0
             pre_cover_done = False
+            thunder_cover_played = False
 
             if armed_ctx:
                 prev_db = armed_ctx.get("prevDb")
@@ -8342,14 +8411,26 @@ class ShowDirector:
                 video_url = str(armed_ctx.get("videoUrl") or video_url)
                 hisense_native_armed = bool(armed_ctx.get("hisenseNativeStage"))
 
-                # Always confirm Denon is still in clean Music 5ch + MPLAY + Monitor Out AUTO on armed fire!
+                # Confirm Denon is still in clean Music 5ch + MPLAY; skip Monitor Out write if arm_show
+                # already confirmed AUTO within TTL, and NEVER blind-fire VSMONIAUTO on armed fire!
+                armed_at_m = float(armed_ctx.get("armedAtMono") or 0.0)
+                armed_age_s = (time.monotonic() - armed_at_m) if armed_at_m > 0.0 else 9999.0
+                disp_mon = (
+                    str(getattr(self.displays, "last_denon_monitor_out", "") or "").strip().upper()
+                    if self.displays is not None
+                    else ""
+                )
+                disp_spin = getattr(self.displays, "_spin_last_power_on", None) if self.displays is not None else None
+                need_mon_auto = not (armed_age_s < 120.0 and disp_mon == "AUTO" and disp_spin is not False)
                 t_den_chk = time.monotonic()
                 den_chk = self._ensure_show_denon_music_5ch(
                     blast_guard=False,
-                    set_monitor_auto=True,
+                    set_monitor_auto=need_mon_auto,
                     force_preset=False,
+                    allow_blind_monitor_fallback=False,
                     cancel_ev=cancel_ev,
                 )
+                denon_check_ms = int(round((time.monotonic() - t_den_chk) * 1000))
                 if cancel_ev.is_set():
                     return {"ok": False, "canceled": True}
                 live_st = den_chk.get("status") if isinstance(den_chk, dict) else None
@@ -8366,6 +8447,7 @@ class ShowDirector:
                 dropped_roles = [r for r in expected_armed if live_conn.get(r, 0) <= 0]
                 healed_armed: dict[str, Any] = {}
                 if dropped_roles and self.allow_network:
+                    t_heal0 = time.monotonic()
                     self.log.warning(
                         "ShowDirector armed handoff (%s): re-staging dropped screen(s): %s",
                         spec.id,
@@ -8436,7 +8518,8 @@ class ShowDirector:
                             cancel_ev=cancel_ev,
                             timeout_sec=2.0,
                         )
-                prestage_ms = int(round((time.monotonic() - t_den_chk) * 1000)) if healed_armed else 0
+                    heal_ms = int(round((time.monotonic() - t_heal0) * 1000))
+                prestage_ms = int(round((time.monotonic() - t_den_chk) * 1000))
                 out_res["prestage"] = {
                     "armedReuse": True,
                     "screens": dict(armed_ctx.get("screens") or {}),
@@ -8446,8 +8529,10 @@ class ShowDirector:
                 out_res["stageReady"] = {"armed": True}
             else:
                 # 1. Snapshot Denon AVR baseline BEFORE raising volume or changing inputs
+                cold_den_st: dict[str, Any] | None = None
                 if self.house_audio is not None:
                     st = self.house_audio.denon.get_status()
+                    cold_den_st = st if isinstance(st, dict) else None
                     if st.get("ok") and st.get("volumeDb") is not None:
                         prev_db = float(st["volumeDb"])
                         has_baseline = True
@@ -8474,7 +8559,7 @@ class ShowDirector:
                                     allow_default_fallback=False, swell_sec=0.15, fade_out_sec=1.2, sr=SHOW_SR
                                 )
                                 if r_pcm is not None:
-                                    self.house_audio.cube.play_wav_bytes(
+                                    cov_res = self.house_audio.cube.play_wav_bytes(
                                         cfg_ha.cube_host,
                                         cfg_ha.cube_port,
                                         encode_stereo_pcm16_wav(r_pcm * 0.45, sr=SHOW_SR),
@@ -8484,6 +8569,7 @@ class ShowDirector:
                                         max_sec=5,
                                         sync=False,
                                     )
+                                    thunder_cover_played = bool(not isinstance(cov_res, dict) or cov_res.get("ok", True))
                         except Exception:
                             pass
 
@@ -8528,13 +8614,21 @@ class ShowDirector:
                     cube_port = hcfg.cube_adb_port
                 cube_ser = f"{cube_host}:{cube_port}" if (cube_host and ":" not in cube_host) else cube_host
 
+                denon_chk_holder = [0]
+
                 def _prep_denon() -> dict[str, Any]:
-                    return self._ensure_show_denon_music_5ch(
-                        blast_guard=False,
-                        set_monitor_auto=True,
-                        force_preset=True,
-                        cancel_ev=cancel_ev,
-                    )
+                    t_d0 = time.monotonic()
+                    try:
+                        return self._ensure_show_denon_music_5ch(
+                            blast_guard=False,
+                            set_monitor_auto=True,
+                            force_preset=False,
+                            allow_blind_monitor_fallback=False,
+                            pre_status=cold_den_st,
+                            cancel_ev=cancel_ev,
+                        )
+                    finally:
+                        denon_chk_holder[0] = int(round((time.monotonic() - t_d0) * 1000))
 
                 def _prep_hisense() -> dict[str, Any]:
                     h_role = routing.get("hisense", "main")
@@ -8559,31 +8653,28 @@ class ShowDirector:
                                         break
                                     time.sleep(0.25)
                         if h_ser and self._tcp_port_open(h_host, h_port, timeout=0.65):
-                            st_h, _ = self.adb._connect_and_status(h_ser)
-                            if st_h == "device":
-                                try:
-                                    scene_q = f"&scene={urllib.parse.quote(spec.theater_scene, safe='')}" if spec.theater_scene else ""
-                                    h_url = (
-                                        f"{base_url}/stage?role=hisense&muted=1&mode={h_role}"
-                                        f"&runId={run_id}&videoUrl={urllib.parse.quote(video_url, safe='')}{scene_q}"
-                                    )
-                                    cmd_h = (
-                                        "input keyevent 224; media volume --stream 3 --set 0; "
-                                        f"am start -a android.intent.action.VIEW -d {shlex.quote(h_url)} "
-                                        "-n com.froriep.armorywallboard/.WallboardActivity"
-                                    )
-                                    rc_h, out_h, err_h = self.adb._run(["-s", h_ser, "shell", cmd_h], timeout=5.0)
-                                    h_txt = f"{out_h} {err_h}".lower()
-                                    if rc_h == 0 and "error:" not in h_txt and "exception" not in h_txt:
-                                        return {"ok": True, "url": h_url, "nativeStage": True, "role": h_role}
-                                except Exception:
-                                    pass
-                                finally:
-                                    if hasattr(self.adb, "disconnect_serial"):
-                                        try:
-                                            self.adb.disconnect_serial(h_ser)
-                                        except Exception:
-                                            pass
+                            with self._get_adb_pool().session(
+                                h_ser, disconnect_fn=self._adb_disconnect_fn, idle_disconnect_sec=0.0
+                            ):
+                                st_h, _ = self.adb._connect_and_status(h_ser)
+                                if st_h == "device":
+                                    try:
+                                        scene_q = f"&scene={urllib.parse.quote(spec.theater_scene, safe='')}" if spec.theater_scene else ""
+                                        h_url = (
+                                            f"{base_url}/stage?role=hisense&muted=1&mode={h_role}"
+                                            f"&runId={run_id}&videoUrl={urllib.parse.quote(video_url, safe='')}{scene_q}"
+                                        )
+                                        cmd_h = (
+                                            "input keyevent 224; media volume --stream 3 --set 0; "
+                                            f"am start -a android.intent.action.VIEW -d {shlex.quote(h_url)} "
+                                            "-n com.froriep.armorywallboard/.WallboardActivity"
+                                        )
+                                        rc_h, out_h, err_h = self.adb._run(["-s", h_ser, "shell", cmd_h], timeout=5.0)
+                                        h_txt = f"{out_h} {err_h}".lower()
+                                        if rc_h == 0 and "error:" not in h_txt and "exception" not in h_txt:
+                                            return {"ok": True, "url": h_url, "nativeStage": True, "role": h_role}
+                                    except Exception:
+                                        pass
                     if self.displays is None:
                         return {"ok": False, "skipped": True}
                     if hasattr(self.displays, "ensure_primary_hdmi_ready"):
@@ -8606,10 +8697,12 @@ class ShowDirector:
                         return {"ok": False, "skipped": True}
                     if not self._has_custom_sleep and self.has_stage_client("cube"):
                         return {"ok": True, "alreadyActive": True, "prevMedia": {}}
-                    st, detail = self.adb._connect_and_status(cube_ser)
-                    if st != "device":
-                        return {"ok": False, "state": st, "error": detail}
-                    try:
+                    with self._get_adb_pool().session(
+                        cube_ser, disconnect_fn=self._adb_disconnect_fn, idle_disconnect_sec=0.0
+                    ):
+                        st, detail = self.adb._connect_and_status(cube_ser)
+                        if st != "device":
+                            return {"ok": False, "state": st, "error": detail}
                         cube_is_comp = (routing.get("spin") == "companion" and bool(comp_audio_url))
                         cube_init_url = comp_audio_url if cube_is_comp else video_url
                         cube_mode_q = "&mode=companion" if cube_is_comp else ""
@@ -8676,12 +8769,6 @@ class ShowDirector:
                         self.adb._run(["-s", cube_ser, "shell", "input", "keyevent", "127"], timeout=4.0)
                         rc, out, err = self.adb._run(["-s", cube_ser, "shell", am_cmd], timeout=6.0)
                         return {"ok": rc == 0, "url": stage_url, "out": (out or err).strip(), "prevMedia": snap_info}
-                    finally:
-                        if hasattr(self.adb, "disconnect_serial"):
-                            try:
-                                self.adb.disconnect_serial(cube_ser)
-                            except Exception:
-                                pass
 
                 def _prep_wallboard() -> dict[str, Any]:
                     if routing.get("wallboard") == "off":
@@ -8700,15 +8787,17 @@ class ShowDirector:
                                 time.sleep(0.25)
                         if not woke:
                             return {"ok": False, "state": "offline", "wake": wk, "error": f"{wb_ser} unreachable"}
-                    st, detail = self.adb._connect_and_status(wb_ser)
-                    if st != "device" and self.displays is not None:
-                        wk = self.displays.execute("wallboard", "on")
+                    with self._get_adb_pool().session(
+                        wb_ser, disconnect_fn=self._adb_disconnect_fn, idle_disconnect_sec=0.0
+                    ):
                         st, detail = self.adb._connect_and_status(wb_ser)
+                        if st != "device" and self.displays is not None:
+                            wk = self.displays.execute("wallboard", "on")
+                            st, detail = self.adb._connect_and_status(wb_ser)
+                            if st != "device":
+                                return {"ok": False, "state": st, "wake": wk, "error": detail}
                         if st != "device":
-                            return {"ok": False, "state": st, "wake": wk, "error": detail}
-                    if st != "device":
-                        return {"ok": False, "state": st, "error": detail}
-                    try:
+                            return {"ok": False, "state": st, "error": detail}
                         self.adb._run(["-s", wb_ser, "shell", "input", "keyevent", "224"], timeout=4.0)
                         self.adb._run(["-s", wb_ser, "shell", "media", "volume", "--stream", "3", "--set", "0"], timeout=4.0)
                         rc_act, out_act, _ = self.adb._run(
@@ -8728,12 +8817,6 @@ class ShowDirector:
                         )
                         rc, out, err = self.adb._run(["-s", wb_ser, "shell", cmd], timeout=6.0)
                         return {"ok": rc == 0, "url": wb_url, "launched": True, "out": (out or err).strip()}
-                    finally:
-                        if hasattr(self.adb, "disconnect_serial"):
-                            try:
-                                self.adb.disconnect_serial(wb_ser)
-                            except Exception:
-                                pass
 
                 t_pre0 = time.monotonic()
                 prestage: dict[str, Any] = {}
@@ -8777,6 +8860,7 @@ class ShowDirector:
                 finally:
                     ex.shutdown(wait=False, cancel_futures=True)
 
+                denon_check_ms = int(denon_chk_holder[0])
                 prestage_ms = int(round((time.monotonic() - t_pre0) * 1000))
                 out_res["prestage"] = prestage
                 cube_stage_launched = bool(prestage.get("cube", {}).get("ok"))
@@ -8808,14 +8892,35 @@ class ShowDirector:
                 )
             fx_ms = int(round((time.monotonic() - t_fx0) * 1000))
 
-            # 6. Ramp Denon to show target, then fire clock-synced `stage_play` across stage screens immediately!
-            if self.house_audio is not None and has_baseline and prev_db is not None:
-                save_guard = getattr(self.house_audio.denon, "save_volume_guard", None)
-                if callable(save_guard):
-                    save_guard(prev_db)
-                self.house_audio.denon._ramp_volume(prev_db, target_db, steps=3, step_ms=20)
+            # 6. Ramp Denon to show target, stop cold-fire thunder cover, then fire clock-synced `stage_play`!
+            duck_active = bool(
+                self.house_audio is not None
+                and getattr(self.house_audio.denon, "_duck_depth", 0) > 0
+                and getattr(self.house_audio.denon, "_saved_db", None) is not None
+            )
+            if self.house_audio is not None and ((has_baseline and prev_db is not None) or duck_active):
+                acq_fn = getattr(self.house_audio.denon, "acquire_show_volume", None)
+                if callable(acq_fn):
+                    acq = acq_fn(target_db, baseline_db=(prev_db if has_baseline else None), steps=3, step_ms=20)
+                    if isinstance(acq, dict) and acq.get("hasBaseline") and acq.get("baselineDb") is not None:
+                        prev_db = float(acq["baselineDb"])
+                        has_baseline = True
+                else:
+                    save_guard = getattr(self.house_audio.denon, "save_volume_guard", None)
+                    if callable(save_guard) and prev_db is not None:
+                        save_guard(prev_db)
+                    if prev_db is not None:
+                        self.house_audio.denon._ramp_volume(prev_db, target_db, steps=3, step_ms=20)
                 current_db = target_db
                 denon_raised = True
+
+            if pre_cover_done and thunder_cover_played and self.house_audio is not None:
+                try:
+                    cfg_ha = self.house_audio.get_config()
+                    if cfg_ha.cube_host:
+                        self.house_audio.cube.stop(cfg_ha.cube_host, cfg_ha.cube_port)
+                except Exception:
+                    pass
 
             lead_sec = 0.0 if self._has_custom_sleep else (0.09 if armed_ctx else 0.12)
             start_at_ms = int(time.time() * 1000) + int(round(lead_sec * 1000))
@@ -8860,14 +8965,18 @@ class ShowDirector:
 
             total_to_play_ms = int(round((time.monotonic() - t_seq0) * 1000))
             out_res["timingsMs"] = {
+                "denonCheckMs": denon_check_ms,
+                "healMs": heal_ms,
                 "prestageMs": prestage_ms,
                 "stageReadyMs": stage_ready_ms,
                 "fxMs": fx_ms,
                 "totalToPlayMs": total_to_play_ms,
             }
             self.log.info(
-                "ShowDirector timing(%s): prestageMs=%d stageReadyMs=%d fxMs=%d totalToPlayMs=%d",
+                "ShowDirector timing(%s): denonCheckMs=%d healMs=%d prestageMs=%d stageReadyMs=%d fxMs=%d totalToPlayMs=%d",
                 spec.id,
+                denon_check_ms,
+                heal_ms,
                 prestage_ms,
                 stage_ready_ms,
                 fx_ms,
@@ -9028,7 +9137,7 @@ class ShowDirector:
                 elif kind == "denon_drop":
                     p_vol = int(payload.get("vol") or 55)
                     post_db = _clamp(float(p_vol) - 80.0, -50.0, -5.0)
-                    self._restore_denon_down(current_db, post_db, fast=False)
+                    self._restore_denon_down(current_db, post_db, fast=False, clear_guard=False)
                     current_db = post_db
                     self._emit_cue(
                         "denon_drop",
@@ -9163,7 +9272,15 @@ class ShowDirector:
                     return {"ok": False, "canceled": True}
 
             if not any_post_denon and spec.post_overlay_denon_vol <= 0 and denon_raised and has_baseline and prev_db is not None:
-                self._restore_denon_down(current_db, prev_db, fast=False)
+                self._restore_denon_down(current_db, prev_db, fast=False, clear_guard=True)
+            elif denon_raised and self.house_audio is not None:
+                rel_fn = getattr(self.house_audio.denon, "release_show_volume", None)
+                if callable(rel_fn):
+                    rel_fn(restore_db=None, skip_ramp=True)
+                else:
+                    clr_fn = getattr(self.house_audio.denon, "clear_volume_guard", None)
+                    if callable(clr_fn):
+                        clr_fn()
             denon_restored = True
             self._emit_cue("ended", "(SHOW COMPLETE)", show_id=spec.id, duration_ms=1200)
             return out_res
@@ -9185,7 +9302,7 @@ class ShowDirector:
                     led_fx_used=led_fx_used,
                 )
                 if denon_raised and not denon_restored and has_baseline and prev_db is not None and self.house_audio is not None:
-                    self._restore_denon_down(current_db, prev_db, fast=True)
+                    self._restore_denon_down(current_db, prev_db, fast=True, clear_guard=True)
                 if self.displays is not None:
                     try:
                         self.displays.sync_denon_monitor_for_spin()
@@ -9209,74 +9326,72 @@ class ShowDirector:
                         h_port = int(self.displays.get_config().primary.adb_port or 5555)
                         h_ser = f"{h_host}:{h_port}" if (h_host and ":" not in h_host) else h_host
                         if h_ser:
-                            st_h, _ = self.adb._connect_and_status(h_ser)
-                            if st_h == "device":
-                                self.adb._run(["-s", h_ser, "shell", "am force-stop com.froriep.armorywallboard"], timeout=4.0)
-                                if hasattr(self.adb, "disconnect_serial"):
-                                    self.adb.disconnect_serial(h_ser)
+                            with self._get_adb_pool().session(
+                                h_ser, disconnect_fn=self._adb_disconnect_fn, idle_disconnect_sec=0.0
+                            ):
+                                st_h, _ = self.adb._connect_and_status(h_ser)
+                                if st_h == "device":
+                                    self.adb._run(["-s", h_ser, "shell", "am force-stop com.froriep.armorywallboard"], timeout=4.0)
                         self.displays._control_primary("hdmi2")
                     except Exception:
                         pass
                 if cube_stage_launched and cube_ser and self.adb is not None:
                     try:
-                        st, _ = self.adb._connect_and_status(cube_ser)
-                        if st == "device":
-                            self.adb._run(["-s", cube_ser, "shell", "input", "keyevent", "4"], timeout=4.0)
-                            self.adb._run(["-s", cube_ser, "shell", "am", "force-stop", "com.froriep.armorywallboard"], timeout=4.0)
-                            target_comp = str(prev_media.get("focusedComponent") or "").strip()
-                            target_pkg = str(prev_media.get("focusedPackage") or prev_media.get("mediaPackage") or "").strip()
-                            if target_comp or target_pkg:
-                                _, win_out, _ = self.adb._run(
-                                    ["-s", cube_ser, "shell", "dumpsys window windows | grep -E 'mCurrentFocus|mFocusedApp'"],
-                                    timeout=4.0,
-                                )
-                                cur_win = parse_cube_media_snapshot("---ARMORY_WIN---\n" + (win_out or ""))
-                                cur_pkg = str(cur_win.get("focusedPackage") or "")
-                                if target_pkg and cur_pkg != target_pkg:
-                                    if target_comp:
-                                        self.adb._run(
-                                            ["-s", cube_ser, "shell", f"am start -n {shlex.quote(target_comp)}"],
-                                            timeout=5.0,
-                                        )
-                                    elif target_pkg:
-                                        self.adb._run(
-                                            [
-                                                "-s",
-                                                cube_ser,
-                                                "shell",
-                                                f"monkey -p {shlex.quote(target_pkg)} -c android.intent.category.LAUNCHER 1",
-                                            ],
-                                            timeout=5.0,
-                                        )
-                            if prev_media.get("wasPlaying"):
-                                if not self._has_custom_sleep:
-                                    self._sleep(0.7)
-                                _, ms_out, _ = self.adb._run(
-                                    ["-s", cube_ser, "shell", "dumpsys", "media_session"], timeout=4.5
-                                )
-                                cur_ms = parse_cube_media_snapshot(ms_out or "")
-                                if not cur_ms.get("wasPlaying"):
-                                    self.adb._run(["-s", cube_ser, "shell", "input", "keyevent", "126"], timeout=4.0)
+                        with self._get_adb_pool().session(
+                            cube_ser, disconnect_fn=self._adb_disconnect_fn, idle_disconnect_sec=0.0
+                        ):
+                            st, _ = self.adb._connect_and_status(cube_ser)
+                            if st == "device":
+                                self.adb._run(["-s", cube_ser, "shell", "input", "keyevent", "4"], timeout=4.0)
+                                self.adb._run(["-s", cube_ser, "shell", "am", "force-stop", "com.froriep.armorywallboard"], timeout=4.0)
+                                target_comp = str(prev_media.get("focusedComponent") or "").strip()
+                                target_pkg = str(prev_media.get("focusedPackage") or prev_media.get("mediaPackage") or "").strip()
+                                if target_comp or target_pkg:
+                                    _, win_out, _ = self.adb._run(
+                                        ["-s", cube_ser, "shell", "dumpsys window windows | grep -E 'mCurrentFocus|mFocusedApp'"],
+                                        timeout=4.0,
+                                    )
+                                    cur_win = parse_cube_media_snapshot("---ARMORY_WIN---\n" + (win_out or ""))
+                                    cur_pkg = str(cur_win.get("focusedPackage") or "")
+                                    if target_pkg and cur_pkg != target_pkg:
+                                        if target_comp:
+                                            self.adb._run(
+                                                ["-s", cube_ser, "shell", f"am start -n {shlex.quote(target_comp)}"],
+                                                timeout=5.0,
+                                            )
+                                        elif target_pkg:
+                                            self.adb._run(
+                                                [
+                                                    "-s",
+                                                    cube_ser,
+                                                    "shell",
+                                                    f"monkey -p {shlex.quote(target_pkg)} -c android.intent.category.LAUNCHER 1",
+                                                ],
+                                                timeout=5.0,
+                                            )
+                                if prev_media.get("wasPlaying"):
                                     if not self._has_custom_sleep:
-                                        self._sleep(0.75)
-                                    _, ms_out2, _ = self.adb._run(
+                                        self._sleep(0.7)
+                                    _, ms_out, _ = self.adb._run(
                                         ["-s", cube_ser, "shell", "dumpsys", "media_session"], timeout=4.5
                                     )
-                                    cur_ms2 = parse_cube_media_snapshot(ms_out2 or "")
-                                    if not cur_ms2.get("wasPlaying") and cur_ms2.get("mediaState") == 2:
-                                        rc_disp, _, _ = self.adb._run(
-                                            ["-s", cube_ser, "shell", "cmd media_session dispatch play"], timeout=4.0
+                                    cur_ms = parse_cube_media_snapshot(ms_out or "")
+                                    if not cur_ms.get("wasPlaying"):
+                                        self.adb._run(["-s", cube_ser, "shell", "input", "keyevent", "126"], timeout=4.0)
+                                        if not self._has_custom_sleep:
+                                            self._sleep(0.75)
+                                        _, ms_out2, _ = self.adb._run(
+                                            ["-s", cube_ser, "shell", "dumpsys", "media_session"], timeout=4.5
                                         )
-                                        if rc_disp != 0:
-                                            self.adb._run(["-s", cube_ser, "shell", "input", "keyevent", "85"], timeout=4.0)
+                                        cur_ms2 = parse_cube_media_snapshot(ms_out2 or "")
+                                        if not cur_ms2.get("wasPlaying") and cur_ms2.get("mediaState") == 2:
+                                            rc_disp, _, _ = self.adb._run(
+                                                ["-s", cube_ser, "shell", "cmd media_session dispatch play"], timeout=4.0
+                                            )
+                                            if rc_disp != 0:
+                                                self.adb._run(["-s", cube_ser, "shell", "input", "keyevent", "85"], timeout=4.0)
                     except Exception:
                         pass
-                    finally:
-                        if hasattr(self.adb, "disconnect_serial"):
-                            try:
-                                self.adb.disconnect_serial(cube_ser)
-                            except Exception:
-                                pass
             with self._lock:
                 if self._active_run_id == run_id:
                     self._active_state = {
@@ -9360,6 +9475,7 @@ class ShowDirector:
                         blast_guard=False,
                         set_monitor_auto=False,
                         force_preset=was_standby,
+                        pre_status=st,
                         cancel_ev=cancel_ev,
                     )
                     if cancel_ev.is_set():
@@ -9403,11 +9519,24 @@ class ShowDirector:
                     cube_started = bool(c_res.get("ok"))
 
             # 5. Ramp Denon smoothly up to show target level immediately
-            if self.house_audio is not None and has_baseline and prev_db is not None:
-                save_guard = getattr(self.house_audio.denon, "save_volume_guard", None)
-                if callable(save_guard):
-                    save_guard(prev_db)
-                self.house_audio.denon._ramp_volume(prev_db, target_db, steps=3, step_ms=20)
+            duck_active = bool(
+                self.house_audio is not None
+                and getattr(self.house_audio.denon, "_duck_depth", 0) > 0
+                and getattr(self.house_audio.denon, "_saved_db", None) is not None
+            )
+            if self.house_audio is not None and ((has_baseline and prev_db is not None) or duck_active):
+                acq_fn = getattr(self.house_audio.denon, "acquire_show_volume", None)
+                if callable(acq_fn):
+                    acq = acq_fn(target_db, baseline_db=(prev_db if has_baseline else None), steps=3, step_ms=20)
+                    if isinstance(acq, dict) and acq.get("hasBaseline") and acq.get("baselineDb") is not None:
+                        prev_db = float(acq["baselineDb"])
+                        has_baseline = True
+                else:
+                    save_guard = getattr(self.house_audio.denon, "save_volume_guard", None)
+                    if callable(save_guard) and prev_db is not None:
+                        save_guard(prev_db)
+                    if prev_db is not None:
+                        self.house_audio.denon._ramp_volume(prev_db, target_db, steps=3, step_ms=20)
                 current_db = target_db
                 denon_raised = True
             total_to_play_ms = int(round((time.monotonic() - t_seq0) * 1000))
@@ -9538,9 +9667,9 @@ class ShowDirector:
                         if fog_u:
                             self._fire_http_hook_async(fog_u)
                     elif fx_type == "rgb":
-                        rv = int(payload.get("r") or 0)
-                        gv = int(payload.get("g") or 0)
-                        bv = int(payload.get("b") or 0)
+                        rv = int(fc.get("r") or 0)
+                        gv = int(fc.get("g") or 0)
+                        bv = int(fc.get("b") or 0)
                         rgb_u = fx.resolve_theater_rgb_url(rv, gv, bv)
                         self._emit_cue(
                             "rgb",
@@ -9553,10 +9682,10 @@ class ShowDirector:
                             led_fx_used = True
                             self._fire_http_hook_async(rgb_u)
                     elif fx_type == "ws":
-                        wm = int(payload.get("wsMode", 1))
-                        rv = int(payload.get("r") or 0)
-                        gv = int(payload.get("g") or 0)
-                        bv = int(payload.get("b") or 0)
+                        wm = int(fc.get("wsMode", 1))
+                        rv = int(fc.get("r") or 0)
+                        gv = int(fc.get("g") or 0)
+                        bv = int(fc.get("b") or 0)
                         ws_u = fx.resolve_theater_ws_url(wm, rv, gv, bv)
                         self._emit_cue(
                             "ws",
@@ -9569,8 +9698,8 @@ class ShowDirector:
                             led_fx_used = True
                             self._fire_http_hook_async(ws_u)
                     elif fx_type == "scene":
-                        sc_name = str(payload.get("scene") or "").strip().lower()
-                        sc_fog = int(round(float(payload.get("fogSec") or 0.0) * 1000))
+                        sc_name = str(fc.get("scene") or "").strip().lower()
+                        sc_fog = int(round(float(fc.get("fogSec") or 0.0) * 1000))
                         sc_u = fx.resolve_theater_scene_url(sc_name, duration_ms=int(max(1000, dur_fx * 1000)), fog_ms=sc_fog)
                         if sc_u:
                             theater_started = True
@@ -9683,7 +9812,7 @@ class ShowDirector:
                         # Step Denon down to post_overlay_denon_vol (55) during 1.4s silent tail BEFORE un-duck!
                         if spec.post_overlay_denon_vol > 0:
                             post_db = _clamp(float(spec.post_overlay_denon_vol) - 80.0, -50.0, -5.0)
-                            self._restore_denon_down(current_db, post_db, fast=False)
+                            self._restore_denon_down(current_db, post_db, fast=False, clear_guard=False)
                             current_db = post_db
                             self._emit_cue(
                                 "denon_drop",
@@ -9704,7 +9833,15 @@ class ShowDirector:
                         return {"ok": False, "canceled": True}
 
                 if spec.post_overlay_denon_vol <= 0 and denon_raised and has_baseline and prev_db is not None:
-                    self._restore_denon_down(current_db, prev_db, fast=False)
+                    self._restore_denon_down(current_db, prev_db, fast=False, clear_guard=True)
+                elif denon_raised and self.house_audio is not None:
+                    rel_fn = getattr(self.house_audio.denon, "release_show_volume", None)
+                    if callable(rel_fn):
+                        rel_fn(restore_db=None, skip_ramp=True)
+                    else:
+                        clr_fn = getattr(self.house_audio.denon, "clear_volume_guard", None)
+                        if callable(clr_fn):
+                            clr_fn()
                 denon_restored = True
                 if self.displays is not None:
                     try:
@@ -9718,7 +9855,7 @@ class ShowDirector:
                 with self._lock:
                     self._active_state["phase"] = "restoring_denon"
                 if denon_raised and has_baseline and prev_db is not None:
-                    self._restore_denon_down(current_db, prev_db, fast=False)
+                    self._restore_denon_down(current_db, prev_db, fast=False, clear_guard=True)
                 denon_restored = True
                 self._wait_cancelable(cancel_ev, 0.35)
 
@@ -9743,7 +9880,7 @@ class ShowDirector:
                 )
                 # Emergency safety guarantee: ALWAYS ramp Denon back down FIRST before stopping Cube!
                 if denon_raised and not denon_restored and has_baseline and prev_db is not None and self.house_audio is not None:
-                    self._restore_denon_down(current_db, prev_db, fast=True)
+                    self._restore_denon_down(current_db, prev_db, fast=True, clear_guard=True)
                 if wallboard_youtube_launched:
                     try:
                         self._restore_wallboard_tv(force_stop_youtube=True)
@@ -9870,6 +10007,7 @@ class ShowDirector:
                 blast_guard=True,
                 set_monitor_auto=True,
                 force_preset=True,
+                allow_blind_monitor_fallback=False,
             )
 
         def _arm_hisense() -> dict[str, Any]:
@@ -10059,9 +10197,12 @@ class ShowDirector:
                             h_port = int(self.displays.get_config().primary.adb_port or 5555)
                             h_ser = f"{h_host}:{h_port}" if (h_host and ":" not in h_host) else h_host
                             if h_ser:
-                                st_h, _ = self.adb._connect_and_status(h_ser)
-                                if st_h == "device":
-                                    self.adb._run(["-s", h_ser, "shell", "am force-stop com.froriep.armorywallboard"], timeout=4.0)
+                                with self._get_adb_pool().session(
+                                    h_ser, disconnect_fn=self._adb_disconnect_fn, idle_disconnect_sec=0.0
+                                ):
+                                    st_h, _ = self.adb._connect_and_status(h_ser)
+                                    if st_h == "device":
+                                        self.adb._run(["-s", h_ser, "shell", "am force-stop com.froriep.armorywallboard"], timeout=4.0)
                             self.displays._control_primary("hdmi2")
                         except Exception:
                             pass
@@ -10069,20 +10210,17 @@ class ShowDirector:
             if cube_launched and cube_ser and self.adb is not None:
                 def _do_cube() -> None:
                     try:
-                        st, _ = self.adb._connect_and_status(cube_ser)
-                        if st == "device":
-                            self.adb._run(
-                                ["-s", cube_ser, "shell", "input keyevent 4; am force-stop com.froriep.armorywallboard"],
-                                timeout=4.0,
-                            )
+                        with self._get_adb_pool().session(
+                            cube_ser, disconnect_fn=self._adb_disconnect_fn, idle_disconnect_sec=0.0
+                        ):
+                            st, _ = self.adb._connect_and_status(cube_ser)
+                            if st == "device":
+                                self.adb._run(
+                                    ["-s", cube_ser, "shell", "input keyevent 4; am force-stop com.froriep.armorywallboard"],
+                                    timeout=4.0,
+                                )
                     except Exception:
                         pass
-                    finally:
-                        if hasattr(self.adb, "disconnect_serial"):
-                            try:
-                                self.adb.disconnect_serial(cube_ser)
-                            except Exception:
-                                pass
                 tasks.append(_do_cube)
             if len(tasks) == 1:
                 tasks[0]()

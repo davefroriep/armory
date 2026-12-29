@@ -12,10 +12,7 @@ import { initSetupLinks } from './setup';
 import { calendar } from './intervals/calendar';
 import { forceCloseApp, isNative } from './native/service';
 import { appUpdater } from './native/appUpdater';
-import { initWidgetSync, pushWidgetCalendarNow } from './native/widgetSync';
 import { ensureDailyBackup, initAutoBackup } from './store/backup';
-import { syncCoachPatches } from './store/coachPatch';
-import { repairDec24GallowayLocal, repairDec25AirbikeHrLocal } from './workout/repair';
 import { onAppForegroundResume, releaseBike } from './ble/sources';
 import { workoutKeepAlive } from './workout/keepAlive';
 import { consumeBackInterceptor, parentHash } from './nav';
@@ -166,37 +163,45 @@ function promptExit(): void {
 
 initSetupLinks();
 initAutoBackup();
-initWidgetSync();
 appUpdater.init();
 voice.init();
 initRemoteCommands();
 voice.toasted.on(({ msg, kind }) => toast(msg, kind ? { kind } : {}));
 initWallboardSync();
-// Coming back to the app (or the phone waking up) retries a stalled sensor link immediately.
-document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) {
+
+// Single debounced foreground-resume handler (250ms coalesce) so visibilitychange + appStateChange never double-fire.
+let resumeCoalesceTimer: ReturnType<typeof setTimeout> | null = null;
+let resumeNeedsNativeWork = false;
+function handleForegroundResume(fromNativeAppState: boolean): void {
+  if (fromNativeAppState) resumeNeedsNativeWork = true;
+  if (resumeCoalesceTimer) return;
+  resumeCoalesceTimer = setTimeout(() => {
+    resumeCoalesceTimer = null;
+    const doNative = resumeNeedsNativeWork || isNative();
+    resumeNeedsNativeWork = false;
     void onAppForegroundResume();
     workoutKeepAlive.onForegroundResume();
     void gymCam.probe(1800);
-    void syncCoachPatches({ silent: true });
+    void import('./store/coachPatch').then((m) => m.syncCoachPatches({ silent: true })).catch(() => {});
     shareJobs.onForegroundResume();
-  }
+    if (doNative) {
+      calendar.checkDayRollover(true);
+      ensureDailyBackup();
+      void appUpdater.onAppResume();
+      wallboard.pushNow();
+      void import('./native/widgetSync').then((m) => m.pushWidgetCalendarNow()).catch(() => {});
+    }
+  }, 250);
+}
+
+// Coming back to the app (or the phone waking up) retries a stalled sensor link immediately.
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) handleForegroundResume(false);
 });
 window.addEventListener('hashchange', route);
 if (isNative()) {
   void App.addListener('appStateChange', ({ isActive }) => {
-    if (isActive) {
-      void onAppForegroundResume();
-      workoutKeepAlive.onForegroundResume();
-      calendar.checkDayRollover(true);
-      ensureDailyBackup();
-      void gymCam.probe(1800);
-      void syncCoachPatches({ silent: true });
-      shareJobs.onForegroundResume();
-      void appUpdater.onAppResume();
-      wallboard.pushNow();
-      void pushWidgetCalendarNow();
-    }
+    if (isActive) handleForegroundResume(true);
   });
   void App.addListener('backButton', () => {
     const modals = document.querySelectorAll<HTMLElement>('.lmodal:not([hidden]), .modal:not([hidden])');
@@ -221,12 +226,21 @@ if (isNative()) {
 }
 route();
 
-// Silently probe OptiPlex Gym Cam & check for zero-APK Coach Patch updates in the background.
-void repairDec24GallowayLocal();
-void repairDec25AirbikeHrLocal();
+// Defer non-critical background startup work off the cold-start render path.
+if (isNative()) {
+  setTimeout(() => {
+    void import('./native/widgetSync').then((m) => m.initWidgetSync()).catch(() => {});
+  }, 400);
+}
+setTimeout(() => {
+  void import('./workout/repair').then((m) => {
+    void m.repairDec24GallowayLocal();
+    void m.repairDec25AirbikeHrLocal();
+  }).catch(() => {});
+  void import('./store/coachPatch').then((m) => m.syncCoachPatches({ silent: true })).catch(() => {});
+}, 1200);
 void gymCam.probe(1800).then(() => shareJobs.resumePending());
 shareJobs.resumePending();
-void syncCoachPatches({ silent: true });
 
 // Retry any workouts that were saved while offline / before the API key was set.
 const retry = () => {

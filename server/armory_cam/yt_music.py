@@ -173,10 +173,22 @@ def extract_youtube_playlist_id(url_or_id: str) -> str:
     return ""
 
 
-def _default_ytm_factory() -> Any:
-    from ytmusicapi import YTMusic  # type: ignore[import-untyped]
+_YTM_TLS = threading.local()
 
-    return YTMusic()
+
+def _get_ytmusic() -> Any:
+    """Return a thread-local pooled YTMusic() client to avoid fresh TLS handshakes on every call."""
+    client = getattr(_YTM_TLS, "client", None)
+    if client is None:
+        from ytmusicapi import YTMusic  # type: ignore[import-untyped]
+
+        client = YTMusic()
+        _YTM_TLS.client = client
+    return client
+
+
+def _default_ytm_factory() -> Any:
+    return _get_ytmusic()
 
 
 def _default_ytm_playlist_loader(playlist_id: str, limit: int = 50) -> dict[str, Any]:
@@ -728,6 +740,7 @@ class YtMusicManager:
         default_target: str | None = None,
         playlist_loader: Callable[[str, int], dict[str, Any]] | None = None,
         ytm_factory: Callable[[], Any] | None = None,
+        adb_keyevent_fn: Callable[[str], dict[str, Any]] | None = None,
     ) -> None:
         self.base_url = str(base_url or DEFAULT_YT_MUSIC_URL).rstrip("/")
         self.root_dir = Path(root_dir) if root_dir is not None else None
@@ -745,6 +758,7 @@ class YtMusicManager:
         self._playlist_loader = playlist_loader or _default_ytm_playlist_loader
         self._ytm_factory = ytm_factory or _default_ytm_factory
         self._has_custom_ytm = ytm_factory is not None
+        self._adb_keyevent_fn = adb_keyevent_fn
         self._allow_radio_autofill = bool(allow_network)
         self._browse_cache: dict[str, tuple[float, Any]] = {}
         self._lock = threading.RLock()
@@ -1331,6 +1345,11 @@ class YtMusicManager:
                 except Exception:
                     pass
 
+    def set_adb_fallback(self, fn: Callable[[str], dict[str, Any]] | None) -> None:
+        """Register an ADB media keyevent fallback used during transient Cube Lounge drops."""
+        with self._lock:
+            self._adb_keyevent_fn = fn
+
     def disconnect_cube(self) -> dict[str, Any]:
         if self._cube is None or not hasattr(self._cube, "disconnect"):
             return {"ok": True, "skipped": True}
@@ -1601,7 +1620,59 @@ class YtMusicManager:
         if self.get_target() == "cube" and self._cube is not None:
             if act_low in ("toggle", "play"):
                 cur_st = self._cube.get_state()
-                if not cur_st.get("online") or not cur_st.get("song"):
+                if not cur_st.get("online"):
+                    # Check DIAL before assuming YouTube is stopped: never hijack an active song
+                    # into play_gym_mix(force=True) during a transient Lounge drop!
+                    dial_running = False
+                    if hasattr(self._cube, "probe_dial"):
+                        try:
+                            dial = self._cube.probe_dial(force=True)
+                            dial_running = bool(isinstance(dial, dict) and dial.get("running"))
+                        except Exception:
+                            dial_running = False
+                    elif str(cur_st.get("cubeState") or "").lower() == "running":
+                        dial_running = True
+                    if dial_running:
+                        reconnected = False
+                        if hasattr(self._cube, "ensure_connected"):
+                            try:
+                                conn = self._cube.ensure_connected(auto_launch=False)
+                                reconnected = bool(isinstance(conn, dict) and conn.get("ok"))
+                            except Exception:
+                                reconnected = False
+                        if reconnected:
+                            if (
+                                isinstance(self._cube, CubeYouTubeClient)
+                                and self._cube._loop is not None
+                                and self._cube._loop.is_running()
+                            ):
+                                deadline = time.monotonic() + 0.45
+                                while time.monotonic() < deadline:
+                                    with self._cube._lock:
+                                        if self._cube._video_id or self._cube._play_state in (1, 2, 3):
+                                            break
+                                    time.sleep(0.05)
+                            st2 = self._cube.get_state()
+                            if st2.get("online") and st2.get("song"):
+                                return self._cube.control(action, payload)
+                        adb_fb = self._adb_keyevent_fn
+                        if callable(adb_fb):
+                            try:
+                                fb_res = adb_fb(act_low)
+                                if isinstance(fb_res, dict) and fb_res.get("ok"):
+                                    return {**fb_res, "action": act_low, "via": "adb_media_keyevent", "target": "cube"}
+                            except Exception:
+                                pass
+                        if reconnected:
+                            return self._cube.control(action, payload)
+                        return {
+                            "ok": False,
+                            "target": "cube",
+                            "action": act_low,
+                            "error": "YouTube is running on Cube; Lounge reconnecting",
+                        }
+                    return self.play_gym_mix(force=True)
+                if not cur_st.get("song"):
                     return self.play_gym_mix(force=True)
             return self._cube.control(action, payload)
         act = str(action or "").strip().lower()
@@ -2613,9 +2684,37 @@ class YtMusicManager:
             m = "now"
         if self.get_target() == "cube" and self._cube is not None:
             if m == "now" and self._can_radio_autofill():
+                if hasattr(self._cube, "append_videos"):
+                    # Start track 1 immediately on Cube, then fetch Watch Radio asynchronously
+                    # and append via atomic append_videos (zero pre-play delay).
+                    res = self._cube.play_playlist([vid])
+                    if res.get("ok"):
+                        self._record_opener(vid)
+
+                        def _bg_video_radio() -> None:
+                            try:
+                                radio = self._fetch_radio_tracks(vid, limit=49, exclude={vid})
+                                add_ids = [t["videoId"] for t in radio[:49] if t.get("videoId")]
+                                if not add_ids:
+                                    return
+                                if isinstance(self._cube, CubeYouTubeClient):
+                                    with self._cube._lock:
+                                        cur_v = self._cube._video_id
+                                    if cur_v and cur_v != vid:
+                                        return
+                                self._cube.append_videos(add_ids)
+                            except Exception:
+                                pass
+
+                        threading.Thread(
+                            target=_bg_video_radio,
+                            name="armory-video-radio-pad",
+                            daemon=True,
+                        ).start()
+                        return {**res, "videoId": vid, "mode": m, "radioAsync": True}
+                    return {**res, "videoId": vid, "mode": m}
                 try:
-                    # Playing a new song always generates a fresh Watch Radio auto-playlist
-                    # matching THAT song (replacing any previous unrelated playlist/genre).
+                    # Synchronous fallback for backends without append_videos
                     radio = self._fetch_radio_tracks(vid, limit=49, exclude={vid})
                     if radio:
                         vids = [vid] + [t["videoId"] for t in radio[:49]]

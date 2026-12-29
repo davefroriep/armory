@@ -6,7 +6,7 @@ import { getSettings } from '../store/settings';
 import { wallboard } from '../wallboard/sync';
 
 export type RoomAudioPresetId = 'music_5ch' | 'tv_movie' | 'treadmill' | 'night';
-export type RoomModality = 'home' | 'airbike' | 'spin' | 'treadmill' | 'strength' | 'ruck' | 'outdoor_ruck';
+export type RoomModality = 'home' | 'airbike' | 'spin' | 'treadmill' | 'outdoor_run' | 'strength' | 'ruck' | 'outdoor_ruck';
 export type MainTvInput = 'hdmi1' | 'hdmi2' | 'home' | '';
 
 export interface RoomPresetMeta {
@@ -117,11 +117,15 @@ export function roomBaseUrl(): string {
 export function inferRoomModality(
   hash: string = typeof location !== 'undefined' ? location.hash : '',
   ruckMode?: 'indoor' | 'outdoor',
+  runSource?: 'smart' | 'manual' | 'gps',
 ): RoomModality {
   const clean = hash.replace(/^#\/?/, '').split('?')[0].toLowerCase();
   if (clean.startsWith('airbike')) return 'airbike';
   if (clean.startsWith('spin')) return 'spin';
-  if (clean.startsWith('treadmill')) return 'treadmill';
+  if (clean.startsWith('treadmill')) {
+    const src = runSource ?? getSettings().runSource;
+    return src === 'gps' ? 'outdoor_run' : 'treadmill';
+  }
   if (clean.startsWith('strength/hr')) {
     const mode = ruckMode ?? loadRuckTarget().mode;
     return mode === 'indoor' ? 'ruck' : 'outdoor_ruck';
@@ -149,7 +153,7 @@ export function modalityLabel(modality: RoomModality): string {
 }
 
 export function isRoomAvailable(modality: RoomModality = inferRoomModality()): boolean {
-  if (modality === 'outdoor_ruck') return false;
+  if (modality === 'outdoor_ruck' || modality === 'outdoor_run') return false;
   return Boolean(gymCam.online || wallboard.relayOnline || roomStore.online);
 }
 

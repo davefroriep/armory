@@ -22,6 +22,7 @@ import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
+import android.os.ParcelFileDescriptor;
 import android.os.PowerManager;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
@@ -119,6 +120,7 @@ public class WorkoutServicePlugin extends Plugin {
         if (visible && p != null) {
             reapplyKeepScreenOn(p.getActivity());
         }
+        emitAppVisibility(visible);
         if (WorkoutForegroundService.running) {
             Intent i = new Intent(c, WorkoutForegroundService.class)
                     .setAction(WorkoutForegroundService.ACTION_APP_VISIBILITY);
@@ -127,6 +129,37 @@ public class WorkoutServicePlugin extends Plugin {
             } catch (Exception ignored) {
             }
         }
+    }
+
+    static void emitAppVisibility(boolean visible) {
+        WorkoutServicePlugin p = instance;
+        if (p == null) return;
+        JSObject ret = new JSObject();
+        ret.put("visible", visible);
+        p.notifyListeners("appVisibilityChanged", ret);
+    }
+
+    static void emitServiceError(String action, String error) {
+        WorkoutServicePlugin p = instance;
+        if (p == null) return;
+        JSObject ret = new JSObject();
+        ret.put("action", action != null ? action : "");
+        ret.put("error", error != null ? error : "Unknown service error");
+        p.notifyListeners("serviceError", ret);
+    }
+
+    static void emitBleSilence(String deviceId, String kind, long silentMs) {
+        WorkoutServicePlugin p = instance;
+        if (p == null) return;
+        if (!WorkoutForegroundService.appVisible) {
+            com.getcapacitor.Bridge bridge = p.getBridge();
+            ArmoryWebView.wakeIfNeeded(bridge != null ? bridge.getWebView() : null);
+        }
+        JSObject ret = new JSObject();
+        ret.put("deviceId", deviceId != null ? deviceId : "");
+        ret.put("kind", kind != null ? kind : "bike");
+        ret.put("silentMs", silentMs);
+        p.notifyListeners("bleSilenceDetected", ret);
     }
 
     static void deliverVoiceEvent(String transcript, boolean isFinal, String source, String state, String error) {
@@ -262,6 +295,26 @@ public class WorkoutServicePlugin extends Plugin {
                 .putExtra("startMs", startMs);
         if (WorkoutForegroundService.running) {
             c.startService(i);
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void getAppVisibility(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("visible", WorkoutForegroundService.appVisible);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void promoteForeground(PluginCall call) {
+        Context c = getContext();
+        if (WorkoutForegroundService.running) {
+            try {
+                c.startService(new Intent(c, WorkoutForegroundService.class)
+                        .setAction(WorkoutForegroundService.ACTION_REPROMOTE_FGS));
+            } catch (Exception ignored) {
+            }
         }
         call.resolve();
     }
@@ -1204,93 +1257,119 @@ public class WorkoutServicePlugin extends Plugin {
         new Thread(() -> {
             JSObject ret = new JSObject();
             String relPath = Environment.DIRECTORY_DOCUMENTS + "/ArmoryFit Backup";
+            if (bytes.length == 0) {
+                ret.put("saved", false);
+                ret.put("error", "Empty backup content");
+                call.resolve(ret);
+                return;
+            }
             boolean wrote = false;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 ContentResolver cr = c.getContentResolver();
                 Uri collection = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
-                Uri existing = null;
-                String sel = MediaStore.MediaColumns.DISPLAY_NAME + "=? AND ("
-                        + MediaStore.MediaColumns.RELATIVE_PATH + "=? OR "
-                        + MediaStore.MediaColumns.RELATIVE_PATH + "=?)";
-                String[] args = new String[] {fileName, relPath, relPath + "/"};
-                try (Cursor cur = cr.query(collection, new String[] {MediaStore.MediaColumns._ID}, sel, args, null)) {
-                    if (cur != null && cur.moveToFirst()) {
-                        long id = cur.getLong(0);
-                        existing = ContentUris.withAppendedId(collection, id);
+                String tmpName = fileName + ".tmp." + System.currentTimeMillis();
+                Uri stagedUri = null;
+                String finalDisplayName = fileName;
+                try {
+                    // Stage the complete payload into a new IS_PENDING=1 MediaStore item first so
+                    // an existing good backup is never truncated in place before the replacement is verified.
+                    ContentValues stageCv = new ContentValues();
+                    stageCv.put(MediaStore.MediaColumns.DISPLAY_NAME, tmpName);
+                    stageCv.put(MediaStore.MediaColumns.MIME_TYPE, "application/json");
+                    stageCv.put(MediaStore.MediaColumns.RELATIVE_PATH, relPath + "/");
+                    stageCv.put(MediaStore.MediaColumns.IS_PENDING, 1);
+                    stagedUri = cr.insert(collection, stageCv);
+                    if (stagedUri == null) {
+                        throw new IOException("MediaStore stage insert failed");
                     }
-                } catch (Exception ignored) {
-                }
-
-                Uri target = existing;
-                if (target != null) {
-                    ContentValues pendingCv = new ContentValues();
-                    pendingCv.put(MediaStore.MediaColumns.IS_PENDING, 1);
-                    ContentValues doneCv = new ContentValues();
-                    doneCv.put(MediaStore.MediaColumns.IS_PENDING, 0);
-                    try {
-                        try {
-                            cr.update(target, pendingCv, null, null);
-                        } catch (Exception ignored) {
-                        }
-                        try (OutputStream os = cr.openOutputStream(target, "wt")) {
-                            if (os != null) {
-                                os.write(bytes);
-                                os.flush();
-                                wrote = true;
-                            }
-                        }
-                    } catch (Exception ignored) {
-                        wrote = false;
-                        try {
-                            cr.delete(target, null, null);
-                        } catch (Exception ignored2) {
-                        }
-                        target = null;
-                    } finally {
-                        if (target != null && wrote) {
+                    try (OutputStream os = cr.openOutputStream(stagedUri, "w")) {
+                        if (os == null) throw new IOException("MediaStore stage stream unavailable");
+                        os.write(bytes);
+                        os.flush();
+                        if (os instanceof FileOutputStream fos) {
                             try {
-                                cr.update(target, doneCv, null, null);
+                                fos.getFD().sync();
                             } catch (Exception ignored) {
                             }
                         }
                     }
-                }
-                if (!wrote) {
-                    ContentValues cv = new ContentValues();
-                    cv.put(MediaStore.MediaColumns.DISPLAY_NAME, fileName);
-                    cv.put(MediaStore.MediaColumns.MIME_TYPE, "application/json");
-                    cv.put(MediaStore.MediaColumns.RELATIVE_PATH, relPath + "/");
-                    cv.put(MediaStore.MediaColumns.IS_PENDING, 1);
-                    try {
-                        target = cr.insert(collection, cv);
-                        if (target != null) {
-                            try (OutputStream os = cr.openOutputStream(target, "w")) {
-                                if (os != null) {
-                                    os.write(bytes);
-                                    os.flush();
-                                    wrote = true;
-                                }
-                            }
-                            if (wrote) {
-                                ContentValues doneCv = new ContentValues();
-                                doneCv.put(MediaStore.MediaColumns.IS_PENDING, 0);
-                                cr.update(target, doneCv, null, null);
-                            } else {
-                                cr.delete(target, null, null);
-                            }
+                    long verifiedSize = -1L;
+                    try (ParcelFileDescriptor pfd = cr.openFileDescriptor(stagedUri, "r")) {
+                        if (pfd != null) verifiedSize = pfd.getStatSize();
+                    } catch (Exception ignored) {
+                    }
+                    if (verifiedSize == 0L || (verifiedSize > 0L && verifiedSize < bytes.length)) {
+                        throw new IOException("Staged backup verification failed (" + verifiedSize + "/" + bytes.length + " bytes)");
+                    }
+
+                    // Delete prior copy(ies) ONLY after the new staged file is completely written and verified.
+                    List<Uri> existingUris = new ArrayList<>();
+                    String sel = MediaStore.MediaColumns.DISPLAY_NAME + "=? AND ("
+                            + MediaStore.MediaColumns.RELATIVE_PATH + "=? OR "
+                            + MediaStore.MediaColumns.RELATIVE_PATH + "=?)";
+                    String[] args = new String[] {fileName, relPath, relPath + "/"};
+                    try (Cursor cur = cr.query(collection, new String[] {MediaStore.MediaColumns._ID}, sel, args, null)) {
+                        while (cur != null && cur.moveToNext()) {
+                            Uri item = ContentUris.withAppendedId(collection, cur.getLong(0));
+                            if (!item.equals(stagedUri)) existingUris.add(item);
                         }
-                    } catch (Exception e) {
-                        ret.put("error", e.getMessage());
-                        if (target != null) {
-                            try {
-                                cr.delete(target, null, null);
-                            } catch (Exception ignored2) {
+                    } catch (Exception ignored) {
+                    }
+                    for (Uri oldUri : existingUris) {
+                        try {
+                            cr.delete(oldUri, null, null);
+                        } catch (SecurityException se) {
+                            // Existing file is likely owned by DriveSync; keep going and publish staged copy safely.
+                            Log.w("ArmoryBackup", "Could not delete existing backup owned by another app: " + oldUri, se);
+                        } catch (Exception ignored) {
+                        }
+                    }
+
+                    // Publish the staged file cleanly under the target name (MediaStore resolves collisions safely).
+                    ContentValues publishCv = new ContentValues();
+                    publishCv.put(MediaStore.MediaColumns.DISPLAY_NAME, fileName);
+                    publishCv.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                    try {
+                        int updated = cr.update(stagedUri, publishCv, null, null);
+                        wrote = updated > 0;
+                    } catch (Exception pubErr) {
+                        // Fallback: publish with unique JSON name so no valid backup is lost and no 0-byte file exists.
+                        String fallbackName = fileName.endsWith(".json")
+                                ? fileName.substring(0, fileName.length() - 5) + "-" + System.currentTimeMillis() + ".json"
+                                : fileName + "-" + System.currentTimeMillis();
+                        ContentValues fallbackCv = new ContentValues();
+                        fallbackCv.put(MediaStore.MediaColumns.DISPLAY_NAME, fallbackName);
+                        fallbackCv.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                        int updated = cr.update(stagedUri, fallbackCv, null, null);
+                        wrote = updated > 0;
+                        if (wrote) finalDisplayName = fallbackName;
+                    }
+                    if (wrote) {
+                        try (Cursor cur = cr.query(stagedUri, new String[] {MediaStore.MediaColumns.DISPLAY_NAME}, null, null, null)) {
+                            if (cur != null && cur.moveToFirst()) {
+                                String actual = cur.getString(0);
+                                if (actual != null && !actual.isEmpty()) finalDisplayName = actual;
                             }
+                        } catch (Exception ignored) {
+                        }
+                    } else {
+                        try {
+                            cr.delete(stagedUri, null, null);
+                        } catch (Exception ignored) {
+                        }
+                    }
+                } catch (Exception e) {
+                    wrote = false;
+                    ret.put("error", e.getMessage());
+                    if (stagedUri != null) {
+                        try {
+                            cr.delete(stagedUri, null, null);
+                        } catch (Exception ignored) {
                         }
                     }
                 }
                 ret.put("saved", wrote);
-                ret.put("path", relPath + "/" + fileName);
+                ret.put("path", relPath + "/" + finalDisplayName);
             } else {
                 File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), "ArmoryFit Backup");
                 File tmp = new File(dir, fileName + ".tmp");

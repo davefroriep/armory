@@ -24,9 +24,20 @@ export function parentHash(path: string): string | null {
   const [section, sub, arg] = parts;
   if (section === 'program' || section === 'review' || section === 'calendar') return '#/';
   if (section === 'wallboard') return '#/settings';
-  if (section === 'airbike' || section === 'spin' || section === 'treadmill') return sub === 'w' ? `#/${section}` : '#/';
+  if (section === 'airbike' || section === 'spin' || section === 'treadmill') {
+    if (!sub) return '#/';
+    if (sub === 'w') return `#/${section}/history`;
+    if (sub === 'history' || sub === 'progress') return `#/${section}`;
+    return '#/';
+  }
   if (section === 'strength') {
-    if (!sub || sub === 'hr' || sub === 'history' || sub === 'progress' || sub === 'exercises') return '#/';
+    if (!sub) return '#/';
+    if (sub === 'hr') {
+      if (arg === 'w') return '#/strength/hr/history';
+      if (arg === 'history' || arg === 'progress') return '#/strength/hr';
+      return '#/';
+    }
+    if (sub === 'history' || sub === 'progress' || sub === 'exercises') return '#/strength';
     if (sub === 'session') return arg ? `#/strength/workout/${arg}` : '#/';
     if (sub === 'summary' || sub === 'workout') return '#/strength/history';
     if (sub === 'exercise') return '#/strength/exercises';

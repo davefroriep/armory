@@ -67,10 +67,16 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
   if (isComp) vid.style.display = 'none';
 
   var clockOffsetMs = 0;
+  var clockSyncDone = false;
+  var _clockResolve = null;
+  var clockSynced = (typeof Promise !== 'undefined')
+    ? new Promise(function(resolve){ _clockResolve = resolve; })
+    : { then: function(fn){ fn(); } };
   var curRunId = 0;
   var readyAcked = false;
   var playingAcked = false;
   var isArmedMode = false;
+  var readyTimer = null;
   var startTimer = null;
   var dropTimer = null;
   var safetyTimer = null;
@@ -154,10 +160,17 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
     flashRaf = requestAnimationFrame(tickFlash);
   }
 
+  function markClockSynced(){
+    if (!clockSyncDone){
+      clockSyncDone = true;
+      if (_clockResolve){ var r = _clockResolve; _clockResolve = null; r(); }
+    }
+  }
+
   function syncClock(){
     var bestRtt = 999999;
     function sample(left){
-      if (left <= 0) return;
+      if (left <= 0){ markClockSynced(); return; }
       var t0 = Date.now();
       fetch('/api/shows/time?t=' + t0).then(function(r){ return r.json(); }).then(function(d){
         var t1 = Date.now(), rtt = t1 - t0;
@@ -165,8 +178,9 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
           bestRtt = rtt;
           clockOffsetMs = Number(d.nowMs) - (t0 + rtt * 0.5);
         }
+        markClockSynced();
         sample(left - 1);
-      }).catch(function(){});
+      }).catch(function(){ markClockSynced(); });
     }
     sample(3);
   }
@@ -184,6 +198,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
   }
 
   function clearPlayTimers(){
+    if (readyTimer){ clearTimeout(readyTimer); readyTimer = null; }
     if (startTimer){ clearTimeout(startTimer); startTimer = null; }
     if (dropTimer){ clearTimeout(dropTimer); dropTimer = null; }
     if (safetyTimer){ clearTimeout(safetyTimer); safetyTimer = null; }
@@ -199,10 +214,16 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
     isArmedMode = false;
     activeStartMs = 0;
     vid.oncanplay = null;
+    vid.oncanplaythrough = null;
     vid.onloadeddata = null;
     vid.onplaying = null;
     vid.onended = null;
     vid.onerror = null;
+    compVid.oncanplay = null;
+    compVid.onloadeddata = null;
+    compVid.onplaying = null;
+    compVid.onended = null;
+    compVid.onerror = null;
     try { vid.pause(); vid.playbackRate = 1.0; vid.removeAttribute('src'); vid.load(); } catch(e){}
     try { compVid.pause(); compVid.removeAttribute('src'); compVid.load(); } catch(e){}
     compVid.style.display = 'none';
@@ -287,7 +308,21 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
     var sendReady = function(){
       if (readyAcked || !curRunId) return;
       readyAcked = true;
-      postAck(isArmedMode ? 'armed_ready' : 'ready', curRunId);
+      if (readyTimer){ clearTimeout(readyTimer); readyTimer = null; }
+      var ridSnap = curRunId;
+      var stateSnap = isArmedMode ? 'armed_ready' : 'ready';
+      if (clockSyncDone){
+        postAck(stateSnap, ridSnap);
+        return;
+      }
+      var ackSent = false;
+      var fireAck = function(){
+        if (ackSent || curRunId !== ridSnap) return;
+        ackSent = true;
+        postAck(stateSnap, ridSnap);
+      };
+      var syncWaitT = setTimeout(fireAck, 300);
+      clockSynced.then(function(){ clearTimeout(syncWaitT); fireAck(); });
     };
 
     if (curEffComp){
@@ -306,13 +341,23 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
         compVid.loop = !(curCubeCompAudio || curFullVid);
         compVid.oncanplay = sendReady;
         compVid.onloadeddata = sendReady;
-        compVid.onerror = sendReady;
+        compVid.onplaying = function(){
+          if (!playingAcked && curRunId) {
+            playingAcked = true;
+            postAck('playing', curRunId);
+          }
+        };
+        compVid.onerror = function(){
+          if (readyTimer){ clearTimeout(readyTimer); readyTimer = null; }
+          if (curRunId) postAck('error', curRunId);
+          sendReady();
+        };
         compVid.onended = curCubeCompAudio ? function(){ var rid = curRunId; stopStage(); postAck('ended', rid); } : null;
         compVid.src = cu;
         compVid.load();
-        setTimeout(sendReady, 1800);
+        readyTimer = setTimeout(sendReady, 1800);
       } else {
-        setTimeout(sendReady, 120);
+        readyTimer = setTimeout(sendReady, 120);
       }
       return;
     }
@@ -327,10 +372,15 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
     vid.playbackRate = 1.0;
     var url = String(ev.videoUrl || '');
     if (!url) return;
-    var fallbackT = setTimeout(sendReady, 2200);
+    var fallbackT = readyTimer = setTimeout(sendReady, 2200);
     vid.oncanplay = function(){ clearTimeout(fallbackT); sendReady(); };
     vid.oncanplaythrough = function(){ clearTimeout(fallbackT); sendReady(); };
     vid.onloadeddata = function(){ try { vid.currentTime = 0; } catch(e){} clearTimeout(fallbackT); sendReady(); };
+    vid.onerror = function(){
+      clearTimeout(fallbackT);
+      if (readyTimer){ clearTimeout(readyTimer); readyTimer = null; }
+      if (curRunId) postAck('error', curRunId);
+    };
     vid.onplaying = function(){
       if (!playingAcked && curRunId) {
         playingAcked = true;
@@ -347,21 +397,44 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
     vid.load();
   }
 
+  function playWithUnmutedRetry(mediaEl, rid){
+    var p = mediaEl.play();
+    if (!p || typeof p.catch !== 'function') return;
+    p.catch(function(){
+      if (curRunId !== rid) return;
+      if (!mediaEl.muted){
+        setTimeout(function(){
+          if (curRunId !== rid) return;
+          var p2 = mediaEl.play();
+          if (p2 && typeof p2.catch === 'function'){
+            p2.catch(function(){
+              if (curRunId !== rid) return;
+              mediaEl.muted = true;
+              postAck('muted_fallback', rid);
+              var p3 = mediaEl.play();
+              if (p3 && typeof p3.catch === 'function') p3.catch(function(){});
+            });
+          }
+        }, 80);
+      }
+    });
+  }
+
   function beginPlayback(){
     if (!curRunId) return;
+    var ridSnap = curRunId;
     crest.style.display = 'none';
     if (curEffComp){
       vid.style.display = 'none';
       compBox.style.display = 'block';
       var elapsed = activeStartMs ? Math.max(0, (Date.now() + clockOffsetMs - activeStartMs) / 1000.0) : 0;
-      if (compVid.getAttribute('src')){
+      var hasCompSrc = Boolean(compVid.getAttribute('src'));
+      if (hasCompSrc){
         compVid.style.display = 'block';
-        if (curCubeCompAudio){
+        if (curCubeCompAudio || curFullVid){
           try { if (Math.abs((compVid.currentTime || 0) - elapsed) > 0.18) compVid.currentTime = elapsed; } catch(e){}
         }
-        compVid.play().catch(function(){
-          if (!compVid.muted){ compVid.muted = true; compVid.play().catch(function(){}); }
-        });
+        playWithUnmutedRetry(compVid, ridSnap);
       }
       var dropAt = Number((compMeta && compMeta.dropAtSec) || 8.0);
       if (elapsed >= dropAt){
@@ -373,7 +446,10 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
         var dm = Math.round((w.t0 - elapsed) * 1000);
         if (dm >= 0) flashTimers.push(setTimeout(function(){ pulseFlash(Math.round((w.t1 - w.t0) * 1000), curScene === 'thunder' ? 0.82 : 0.35); }, dm));
       });
-      postAck('playing', curRunId);
+      if (!hasCompSrc && !playingAcked){
+        playingAcked = true;
+        postAck('playing', ridSnap);
+      }
       return;
     }
 
@@ -387,12 +463,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
       if (Math.abs((vid.currentTime || 0) - expected) > 0.18) vid.currentTime = expected;
     } catch(e){}
     vid.playbackRate = 1.0;
-    var p = vid.play();
-    if (p && typeof p.catch === 'function') {
-      p.catch(function(){
-        if (!vid.muted) { vid.muted = true; vid.play().catch(function(){}); }
-      });
-    }
+    playWithUnmutedRetry(vid, ridSnap);
     if (flashWindows.length){
       clearFlash();
       flashRaf = requestAnimationFrame(tickFlash);

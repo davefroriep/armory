@@ -36,6 +36,13 @@
   .topbar-title{font-size:17px;font-weight:900;letter-spacing:.01em;margin:0}
   .topbar-meta{font-size:12px;color:var(--mut);margin-left:4px;font-variant-numeric:tabular-nums}
   .topbar-actions{margin-left:auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .health-pill{cursor:pointer;border:1px solid rgba(255,255,255,.1);transition:filter .12s ease}
+  .health-pill:hover{filter:brightness(1.15)}
+  .offline-banner{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:8px 18px;background:rgba(153,27,27,.92);border-bottom:1px solid rgba(248,113,113,.55);color:#fef2f2;font:700 12.5px/1.35 inherit}
+  .mobile-quick-links{display:none;align-items:center;gap:6px;padding:6px 10px;background:var(--side);border-bottom:1px solid var(--line);overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+  .mobile-quick-links::-webkit-scrollbar{display:none}
+  .mq-link{display:inline-flex;align-items:center;gap:4px;padding:4px 9px;border-radius:999px;background:#121923;border:1px solid var(--line);color:#9cc7f5;font:700 11.5px/1.2 inherit;white-space:nowrap;flex-shrink:0}
+  .mq-link:hover{border-color:var(--blue);color:#fff}
   .page-wrap{width:100%;max-width:1360px;margin:0 auto;padding:18px 22px 36px}
   .page{display:none}
   .page.active{display:block}
@@ -671,7 +678,11 @@ __SHOW_STUDIO_CSS__
     .nav-btn{width:auto;padding:6px 10px;font-size:12px;gap:6px;white-space:nowrap;flex-shrink:0}
     .topbar{position:static;padding:6px 12px;gap:6px}
     .topbar-title{font-size:15px}
-    .topbar-meta,.topbar-actions{display:none}
+    .topbar-meta{display:none}
+    .topbar-actions{margin-left:auto;display:flex;align-items:center;gap:6px}
+    .mobile-quick-links{display:flex}
+    body.page-security .mobile-quick-links{display:none}
+    .offline-banner{padding:7px 12px;font-size:12px}
     .page-wrap{padding:8px 10px 24px}
     .nvr-cmdbar{padding:7px 10px;gap:6px;margin-bottom:8px}
     .nvr-cmd-title{font-size:14px;gap:6px}
@@ -756,9 +767,11 @@ __SHOW_STUDIO_CSS__
       </button>
     </nav>
     <div class="side-foot">
+      <a class="side-link" href="/music" target="_blank"><span>Armory Music</span><span>↗</span></a>
+      <a class="side-link" href="/denon" target="_blank"><span>Denon Remote</span><span>↗</span></a>
+      <a class="side-link" href="/voice-audit" target="_blank"><span>Voice Audit</span><span>↗</span></a>
       <a class="side-link" href="/remote"><span>Workout Remote</span><span>↗</span></a>
       <a class="side-link" href="/calendar"><span>Armory Calendar</span><span>↗</span></a>
-      <a class="side-link" href="/denon" target="_blank"><span>Denon Remote</span><span>↗</span></a>
       <a class="side-link" href="/wallboard" target="_blank"><span>Wallboard View</span><span>↗</span></a>
       <a class="side-link" href="/stage" target="_blank"><span>TV Stage Screen</span><span>↗</span></a>
       <div style="color:var(--mut);font-size:11px;padding:2px 4px">Shortcuts: keys <code>1</code>–<code>8</code></div>
@@ -769,11 +782,24 @@ __SHOW_STUDIO_CSS__
     <header class="topbar">
       <h1 id="pageTitle" class="topbar-title">Overview</h1>
       <span id="svcBadge" class="pill">Checking…</span>
+      <span id="sysHealthPill" class="pill health-pill" title="OptiPlex services &amp; Matter Bridge health" role="button" tabindex="0">Services…</span>
       <span id="subInfo" class="topbar-meta">Loading OptiPlex status…</span>
       <div class="topbar-actions">
         <button class="btn red sm" id="topStopShowBtn" type="button" hidden>⏹ Stop Show</button>
       </div>
     </header>
+    <div id="offlineBanner" class="offline-banner" role="alert" hidden>
+      <span id="offlineBannerTxt">OptiPlex unreachable — reconnecting…</span>
+      <button class="btn sec sm" type="button" id="offlineRetryBtn">Retry Now</button>
+    </div>
+    <nav class="mobile-quick-links" aria-label="Quick tools">
+      <a class="mq-link" href="/music" target="_blank">🎵 Music ↗</a>
+      <a class="mq-link" href="/denon" target="_blank">🔊 Denon ↗</a>
+      <a class="mq-link" href="/voice-audit" target="_blank">🎙 Voice Audit ↗</a>
+      <a class="mq-link" href="/remote">📱 Remote ↗</a>
+      <a class="mq-link" href="/calendar">📅 Calendar ↗</a>
+      <a class="mq-link" href="/wallboard" target="_blank">📺 Wallboard ↗</a>
+    </nav>
 
     <div class="page-wrap">
 
@@ -878,7 +904,7 @@ __SHOW_STUDIO_CSS__
             <div class="deck-group">
               <div class="eyebrow">PR &amp; Show Triggers</div>
               <div class="ctrl-row">
-                <button class="btn ok sm" type="button" onclick="fireShow('pr')">🔥 PR</button>
+                <button class="btn ok sm" type="button" onclick="fireShow('pr', this)">🔥 PR</button>
                 <button class="btn red sm" type="button" onclick="stopShow()">⏹ Stop Show</button>
               </div>
             </div>
@@ -2559,9 +2585,39 @@ const btnTimers = new WeakMap();
 let activePage = 'overview';
 let latestStatusData = null;
 let latestAudioData = null;
+let latestServicesHealth = null;
+let statusFailStreak = 0;
+let lastStatusOkMs = 0;
+const displayActionBusy = new Set();
+const showActionBusy = new Set();
+let wbAdbBusy = false;
 let latestClipRows = [];
 let latestShowActive = { active: false };
 let latestShowsList = [];
+
+async function apiJson(url, opts = {}) {
+  try {
+    const resp = await fetch(url, { cache: 'no-store', ...opts });
+    let data = null;
+    let parseErr = '';
+    try {
+      const txt = await resp.text();
+      if (txt) data = JSON.parse(txt);
+    } catch (e) {
+      parseErr = (e && e.message) || 'Invalid JSON';
+    }
+    if (!resp.ok) {
+      const msg = (data && (data.error || data.message)) || parseErr || `HTTP ${resp.status}`;
+      return { ok: false, status: resp.status, data, error: msg };
+    }
+    if (parseErr) {
+      return { ok: false, status: resp.status, data: null, error: parseErr };
+    }
+    return { ok: true, status: resp.status, data, error: null };
+  } catch (e) {
+    return { ok: false, status: 0, data: null, error: (e && e.message) || 'Network unreachable' };
+  }
+}
 
 const tsState = {
   loaded: false,
@@ -4507,30 +4563,30 @@ function syncVoiceUI(vx) {
 }
 
 async function pollVoiceStatus() {
-  try {
-    const vx = await fetch('/api/voice/status').then(r => r.json());
-    if (vx.devices && Array.isArray(vx.devices.inputs)) {
-      const sel = $('vxDevice');
-      if (sel) {
-        const cur = (vx.config && vx.config.deviceMatch) || sel.value || 'PowerConf S330';
-        const seen = new Set(['PowerConf S330']);
-        const opts = ['<option value="PowerConf S330">PowerConf S330 (Auto)</option>'];
-        vx.devices.inputs.forEach(d => {
-          if (d.name && !seen.has(d.name)) {
-            seen.add(d.name);
-            opts.push(`<option value="${escHtml(d.name)}">${escHtml(d.name)} (${escHtml(d.hostApi)})</option>`);
-          }
-        });
-        if (cur && !seen.has(cur)) opts.push(`<option value="${escHtml(cur)}">${escHtml(cur)}</option>`);
-        if (document.activeElement !== sel) {
-          sel.innerHTML = opts.join('');
-          sel.value = cur;
+  const res = await apiJson('/api/voice/status');
+  if (!res.ok || !res.data) return;
+  const vx = res.data;
+  if (vx.devices && Array.isArray(vx.devices.inputs)) {
+    const sel = $('vxDevice');
+    if (sel) {
+      const cur = (vx.config && vx.config.deviceMatch) || sel.value || 'PowerConf S330';
+      const seen = new Set(['PowerConf S330']);
+      const opts = ['<option value="PowerConf S330">PowerConf S330 (Auto)</option>'];
+      vx.devices.inputs.forEach(d => {
+        if (d.name && !seen.has(d.name)) {
+          seen.add(d.name);
+          opts.push(`<option value="${escHtml(d.name)}">${escHtml(d.name)} (${escHtml(d.hostApi)})</option>`);
         }
+      });
+      if (cur && !seen.has(cur)) opts.push(`<option value="${escHtml(cur)}">${escHtml(cur)}</option>`);
+      if (document.activeElement !== sel) {
+        sel.innerHTML = opts.join('');
+        sel.value = cur;
       }
     }
-    if (vx.config && cfg) cfg.voice = vx.config;
-    syncVoiceUI(vx);
-  } catch {}
+  }
+  if (vx.config && cfg) cfg.voice = vx.config;
+  syncVoiceUI(vx);
 }
 
 async function saveVoiceConfig(triggerBtn) {
@@ -4559,9 +4615,87 @@ async function saveVoiceConfig(triggerBtn) {
   }
 }
 
+function syncServicesHealthUI(healthRes) {
+  const pill = $('sysHealthPill');
+  const ovDot = $('navDotOverview');
+  if (!pill) return;
+  if (!healthRes || (!healthRes.ok && healthRes.status === 0 && !healthRes.data)) {
+    pill.textContent = 'OptiPlex Offline';
+    pill.className = 'pill err health-pill';
+    pill.title = `OptiPlex unreachable (${(healthRes && healthRes.error) || 'network error'})`;
+    if (ovDot) ovDot.className = 'dot err';
+    return;
+  }
+  const d = healthRes.data || {};
+  latestServicesHealth = d;
+  const svcEntries = Object.entries(d.services || {});
+  const totalSvcs = svcEntries.length;
+  const upSvcs = svcEntries.filter(([, s]) => s && s.up).length;
+  const downCritical = svcEntries.filter(([, s]) => s && s.critical && !s.up).map(([k]) => k);
+  const downNonCrit = svcEntries.filter(([, s]) => s && !s.critical && !s.up).map(([k]) => k);
+  const supDown = Boolean(d.supervisor && d.supervisor.up === false);
+  const matterDown = Boolean(d.matterBridge && d.matterBridge.up === false);
+  const summaryParts = svcEntries.map(([k, s]) => `${k}:${s && s.up ? 'OK' : 'DOWN'}`);
+  if (d.supervisor) summaryParts.push(`supervisor:${d.supervisor.up ? 'OK' : 'DOWN'}`);
+  if (d.matterBridge) summaryParts.push(`matter:${d.matterBridge.up ? 'OK' : 'DOWN'}`);
+  const summaryText = summaryParts.join(' · ');
+  pill.dataset.summary = summaryText;
+
+  if (downCritical.length > 0 || supDown) {
+    const names = [...downCritical, ...(supDown ? ['supervisor'] : [])];
+    pill.textContent = `⚠ ${names.slice(0, 2).join(', ')} DOWN`;
+    pill.className = 'pill err health-pill';
+    pill.title = summaryText;
+    if (ovDot) ovDot.className = 'dot err';
+  } else if (matterDown || downNonCrit.length > 0) {
+    const names = [...(matterDown ? ['Matter'] : []), ...downNonCrit];
+    pill.textContent = `⚠ ${names.slice(0, 2).join(', ')} OFF`;
+    pill.className = 'pill warn health-pill';
+    pill.title = summaryText;
+    if (ovDot && statusFailStreak < 2) ovDot.className = 'dot warn';
+  } else {
+    pill.textContent = totalSvcs > 0 ? `OptiPlex OK (${upSvcs}/${totalSvcs})` : 'OptiPlex OK';
+    pill.className = 'pill ok health-pill';
+    pill.title = summaryText || 'All OptiPlex services and Matter Bridge healthy';
+    if (ovDot && statusFailStreak < 2) ovDot.className = 'dot ok';
+  }
+}
+
+async function pollServicesHealth() {
+  const res = await apiJson('/api/services/health');
+  syncServicesHealthUI(res);
+}
+
 async function pollStatus() {
+  const res = await apiJson('/api/status');
+  if (!res.ok || !res.data) {
+    statusFailStreak += 1;
+    if (statusFailStreak >= 2) {
+      const ob = $('offlineBanner');
+      const obt = $('offlineBannerTxt');
+      if (ob) ob.hidden = false;
+      if (obt) {
+        const ago = lastStatusOkMs ? ` (last sync ${fmtClock(lastStatusOkMs, true)})` : '';
+        obt.textContent = `OptiPlex disconnected: ${res.error || 'status unreachable'}${ago}`;
+      }
+      const badge = $('svcBadge');
+      if (badge) {
+        badge.textContent = 'OFFLINE';
+        badge.className = 'pill err';
+      }
+      if ($('navDotOverview')) $('navDotOverview').className = 'dot err';
+      if ($('sysHealthPill')) {
+        $('sysHealthPill').textContent = 'OptiPlex Offline';
+        $('sysHealthPill').className = 'pill err health-pill';
+      }
+    }
+    return;
+  }
+  statusFailStreak = 0;
+  lastStatusOkMs = Date.now();
+  if ($('offlineBanner')) $('offlineBanner').hidden = true;
   try {
-    const st = await fetch('/api/status').then(r => r.json());
+    const st = res.data;
     latestStatusData = st;
     const badge = $('svcBadge');
     badge.textContent = st.recording ? (st.paused ? 'PAUSED' : 'RECORDING') : (st.backup247Enabled ? '24/7 RAW (S:)' : 'STANDBY RING');
@@ -4906,13 +5040,13 @@ function syncHouseAudioUI(ha) {
 }
 
 async function pollAudioStatus() {
-  try {
-    const ha = await fetch('/api/audio/status').then(r => r.json());
-    latestAudioData = ha;
-    if (ha && ha.config && cfg) cfg.houseAudio = ha.config;
-    syncHouseAudioUI(ha);
-    syncOverview();
-  } catch {}
+  const res = await apiJson('/api/audio/status');
+  if (!res.ok || !res.data) return;
+  const ha = res.data;
+  latestAudioData = ha;
+  if (ha && ha.config && cfg) cfg.houseAudio = ha.config;
+  syncHouseAudioUI(ha);
+  syncOverview();
 }
 
 async function saveHouseAudioConfig(triggerBtn) {
@@ -5090,23 +5224,40 @@ async function saveDisplaysConfig(triggerBtn) {
   }
 }
 
-async function runDisplayAction(target, action) {
+async function runDisplayAction(target, action, triggerBtn) {
+  const actKey = `${target}:${action}`;
+  if (displayActionBusy.has(actKey)) return;
+  displayActionBusy.add(actKey);
+  const matchingBtns = Array.from(document.querySelectorAll(`[data-dpact="${actKey}"]`));
+  if (triggerBtn && !matchingBtns.includes(triggerBtn)) matchingBtns.push(triggerBtn);
+  matchingBtns.forEach(b => {
+    if (!b.dataset.origLabel) b.dataset.origLabel = b.textContent;
+    b.disabled = true;
+  });
+  if (triggerBtn) triggerBtn.textContent = 'Running…';
   if ($('dpOut')) $('dpOut').textContent = `Running ${target} ${action}…`;
   if ($('ovDeckOut')) $('ovDeckOut').textContent = `Running ${target} ${action}…`;
   try {
-    const r = await fetch('/api/displays/action', {
+    const res = await apiJson('/api/displays/action', {
       method: 'POST',
       headers: {'Content-Type':'application/json'},
       body: JSON.stringify({ target, action }),
-    }).then(x => x.json());
-    const txt = r.ok ? `✓ ${r.message || 'Done'}` : `✗ ${r.error || r.message || 'Failed'}`;
+    });
+    const r = res.data || {};
+    const ok = res.ok && Boolean(r.ok);
+    const txt = ok ? `✓ ${r.message || 'Done'}` : `✗ ${r.error || r.message || res.error || 'Failed'}`;
     if ($('dpOut')) $('dpOut').textContent = txt;
     if ($('ovDeckOut')) $('ovDeckOut').textContent = txt;
-    showToast(txt, r.ok ? 'ok' : 'err');
-    if (target === 'avr' || target === 'gym' || target === 'open_gym' || target === 'close_gym' || target === 'spin' || target === 'music' || target === 'cube') await pollAudioStatus();
-  } catch {
-    if ($('dpOut')) $('dpOut').textContent = '✗ Display command failed';
-    if ($('ovDeckOut')) $('ovDeckOut').textContent = '✗ Display command failed';
+    showToast(txt, ok ? 'ok' : 'err');
+    if (ok && (target === 'avr' || target === 'gym' || target === 'open_gym' || target === 'close_gym' || target === 'spin' || target === 'music' || target === 'cube')) {
+      await pollAudioStatus();
+    }
+  } finally {
+    displayActionBusy.delete(actKey);
+    matchingBtns.forEach(b => {
+      b.disabled = false;
+      if (b.dataset.origLabel) b.textContent = b.dataset.origLabel;
+    });
   }
 }
 
@@ -5133,10 +5284,22 @@ function clipExTitle(clip) {
 function renderClipVault() {
   const box = $('clipList');
   if (!box) return;
+  const allRows = Array.isArray(latestClipRows) ? latestClipRows : [];
+  const activeUrl = (tsState.clipMode && tsState.clipMode.lanUrl) || '';
+  const vaultSig = [
+    tsState.vaultExFilter || '',
+    tsState.vaultCamFilter || '',
+    activeUrl,
+    allRows.map(x => `${x.lanUrl || ''}|${x.bytes || 0}|${x.durationSec || 0}|${x.exName || ''}|${x.camera || ''}|${x.driveUrl || ''}`).join(';'),
+  ].join('##');
+  if (vaultSig === tsState.lastVaultSig && box.dataset.rendered === '1') {
+    return;
+  }
+  tsState.lastVaultSig = vaultSig;
+  box.dataset.rendered = '1';
   if (tsState.vaultObserver) {
     try { tsState.vaultObserver.disconnect(); } catch {}
   }
-  const allRows = Array.isArray(latestClipRows) ? latestClipRows : [];
   const exSel = $('vaultExSel');
   const camSel = $('vaultCamSel');
   if (exSel) {
@@ -5260,12 +5423,12 @@ function renderClipVault() {
 }
 
 async function pollClips() {
-  try {
-    const clips = await fetch('/api/clips?limit=60').then(r => r.json());
-    latestClipRows = (clips && Array.isArray(clips.clips)) ? clips.clips : [];
-    renderClipVault();
-    syncOverview();
-  } catch {}
+  const res = await apiJson('/api/clips?limit=60');
+  if (!res.ok || !res.data) return;
+  const clips = res.data;
+  latestClipRows = (clips && Array.isArray(clips.clips)) ? clips.clips : [];
+  renderClipVault();
+  syncOverview();
 }
 
 function pollLoop(fn, ms, pageFilter) {
@@ -6280,26 +6443,54 @@ async function init() {
   if (initRealign) openRealignModal(initRealign);
   else if (eyesViewFromHash()) openEyesModal(false);
   setInterval(drawAllCanvases, 100);
-  await Promise.all([pollStatus(), pollVoiceStatus(), pollAudioStatus(), pollClickerBatteryLog(), pollEspNowStatus(), pollClickerConfigStatus(), pollClips(), loadShows(), loadTapes(), loadSecurityTapes()]);
+  const initTasks = [
+    pollStatus(),
+    pollServicesHealth(),
+    pollClickerBatteryLog(),
+    pollEspNowStatus(),
+    pollClickerConfigStatus(),
+    pollClips(),
+    loadShows(),
+    loadTapes(),
+    loadSecurityTapes(),
+  ];
+  if (activePage === 'audio') initTasks.push(pollVoiceStatus());
+  if (activePage === 'audio' || activePage === 'gym') initTasks.push(pollAudioStatus());
+  await Promise.all(initTasks);
   if (activePage === 'footage') ensureScrubberTimeline();
   if (activePage === 'security') ensureSecTimeline();
-  pollLoop(pollStatus, 2000);
-  pollLoop(pollVoiceStatus, 3000, () => activePage === 'audio' || activePage === 'overview');
-  pollLoop(pollAudioStatus, 5000, () => activePage === 'audio' || activePage === 'gym' || activePage === 'overview');
+  pollLoop(pollStatus, 3000);
+  pollLoop(pollServicesHealth, 12000);
+  pollLoop(pollVoiceStatus, 3000, () => activePage === 'audio');
+  pollLoop(pollAudioStatus, 5000, () => activePage === 'audio' || activePage === 'gym');
   pollLoop(pollClickerBatteryLog, 30000, () => activePage === 'clicker');
   pollLoop(pollEspNowStatus, 5000, () => activePage === 'clicker');
   pollLoop(pollClickerConfigStatus, 5000, () => activePage === 'clicker');
   pollLoop(pollClips, 8000, () => activePage === 'overview' || activePage === 'footage');
+  if ($('offlineRetryBtn')) {
+    $('offlineRetryBtn').onclick = () => {
+      pollStatus();
+      pollServicesHealth();
+    };
+  }
+  if ($('sysHealthPill')) {
+    $('sysHealthPill').onclick = () => {
+      const s = $('sysHealthPill').dataset.summary || $('sysHealthPill').title || 'Checking OptiPlex services…';
+      showToast(s, $('sysHealthPill').classList.contains('err') ? 'err' : 'ok');
+      pollServicesHealth();
+    };
+  }
   document.addEventListener('visibilitychange', () => {
     syncRawFeeds();
-  if (typeof syncMeterStream === 'function') syncMeterStream();
     if (typeof syncMeterStream === 'function') syncMeterStream();
     if (!document.hidden) {
       pollStatus();
+      pollServicesHealth();
+      if (!window._showSse) ensureShowSse();
       if (raState.open) pollRealignLive();
       if (eyesState && eyesState.open && eyesState.live && !eyesState.hires && eyesState.defish) scheduleEyesPoll(50);
-      if (activePage === 'audio' || activePage === 'overview') pollVoiceStatus();
-      if (activePage === 'audio' || activePage === 'gym' || activePage === 'overview') pollAudioStatus();
+      if (activePage === 'audio') pollVoiceStatus();
+      if (activePage === 'audio' || activePage === 'gym') pollAudioStatus();
       if (activePage === 'clicker') {
         pollClickerBatteryLog();
         pollEspNowStatus();
@@ -6357,40 +6548,103 @@ $('openEditorTop').onclick = () => {
 $('saveBtn').onclick = () => saveConfig($('saveBtn'));
 $('saveAllTop').onclick = () => saveConfig($('saveAllTop'));
 $('wbSaveBtn').onclick = () => saveConfig($('wbSaveBtn'));
-$('wbPairBtn').onclick = async () => {
-  await saveConfig();
-  $('wbOut').textContent = 'Connecting ADB…';
-  const r = await fetch('/api/wallboard/adb/test', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' }).then(x => x.json());
-  $('wbOut').textContent = r.message || r.state || 'Done';
-};
-$('wbWakeBtn').onclick = async () => {
-  await saveConfig();
-  $('wbOut').textContent = 'Waking TV & launching…';
-  const r = await fetch('/api/wallboard/wake', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ force: true, sync: true }) }).then(x => x.json());
-  $('wbOut').textContent = (r.adb && r.adb.message) || 'Sent wake';
-};
-$('wbSleepBtn').onclick = async () => {
-  await saveConfig();
-  $('wbOut').textContent = 'Sleeping TV…';
-  const r = await fetch('/api/wallboard/sleep', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ reason: 'manual', delaySec: 0, sync: true }) }).then(x => x.json());
-  $('wbOut').textContent = (r.adb && r.adb.message) || 'Sent sleep';
-};
+async function runWbAdbAction(activeBtn, busyLabel, outStart, url, payload) {
+  if (wbAdbBusy) return;
+  wbAdbBusy = true;
+  const adbBtns = [$('wbPairBtn'), $('wbWakeBtn'), $('wbSleepBtn')].filter(Boolean);
+  adbBtns.forEach(b => {
+    if (!b.dataset.origLabel) b.dataset.origLabel = b.textContent;
+    b.disabled = true;
+  });
+  if (activeBtn) activeBtn.textContent = busyLabel;
+  try {
+    await saveConfig();
+    if ($('wbOut')) $('wbOut').textContent = outStart;
+    const res = await apiJson(url, {
+      method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify(payload || {}),
+    });
+    const r = res.data || {};
+    const ok = res.ok && r.ok !== false && !(r.adb && r.adb.ok === false);
+    const msg = (r.adb && r.adb.message) || r.message || r.state || res.error || (ok ? 'Done' : 'ADB request failed');
+    if ($('wbOut')) $('wbOut').textContent = ok ? `✓ ${msg}` : `✗ ${msg}`;
+    showToast(ok ? `✓ ${msg}` : `✗ ${msg}`, ok ? 'ok' : 'err');
+  } finally {
+    wbAdbBusy = false;
+    adbBtns.forEach(b => {
+      b.disabled = false;
+      if (b.dataset.origLabel) b.textContent = b.dataset.origLabel;
+    });
+  }
+}
+$('wbPairBtn').onclick = () => runWbAdbAction($('wbPairBtn'), 'Connecting…', 'Connecting ADB…', '/api/wallboard/adb/test', {});
+$('wbWakeBtn').onclick = () => runWbAdbAction($('wbWakeBtn'), 'Waking…', 'Waking TV & launching…', '/api/wallboard/wake', { force: true, sync: true });
+$('wbSleepBtn').onclick = () => runWbAdbAction($('wbSleepBtn'), 'Sleeping…', 'Sleeping TV…', '/api/wallboard/sleep', { reason: 'manual', delaySec: 0, sync: true });
 $('vxSaveBtn').onclick = () => saveVoiceConfig($('vxSaveBtn'));
 $('vxTestBtn').onclick = async () => {
-  const testing = $('vxTestBtn').dataset.testing === '1';
+  const btn = $('vxTestBtn');
+  if (!btn || btn.disabled) return;
+  const testing = btn.dataset.testing === '1';
   const sec = testing ? 0 : 60;
-  const r = await fetch('/api/voice/test-listen', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ seconds: sec }) }).then(x => x.json());
-  syncVoiceUI(r.status);
-  $('vxOut').textContent = sec > 0 ? 'Test mic opened for 60s — say "Hey Jarvis, 225 for 8"' : 'Test mic closed';
+  const prevLabel = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = testing ? 'Stopping…' : 'Opening Mic…';
+  try {
+    const res = await apiJson('/api/voice/test-listen', {
+      method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ seconds: sec }),
+    });
+    const r = res.data || {};
+    if (res.ok && r.status) {
+      syncVoiceUI(r.status);
+      const msg = sec > 0 ? 'Test mic opened for 60s — say "Hey Jarvis, 225 for 8"' : 'Test mic closed';
+      if ($('vxOut')) $('vxOut').textContent = msg;
+      showToast(msg, 'ok');
+    } else {
+      const err = r.error || res.error || 'Mic test failed';
+      if ($('vxOut')) $('vxOut').textContent = `✗ ${err}`;
+      showToast(`✗ ${err}`, 'err');
+      btn.textContent = prevLabel;
+    }
+  } finally {
+    btn.disabled = false;
+  }
 };
 $('vxSpeakBtn').onclick = async () => {
-  $('vxOut').textContent = 'Testing PowerConf S330 speaker…';
-  const r = await fetch('/api/voice/test-speak', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ text: 'Armory room mic ready' }) }).then(x => x.json());
-  $('vxOut').textContent = r.spoke ? '✓ Played on PowerConf S330' : 'Speaker device unavailable';
+  const btn = $('vxSpeakBtn');
+  if (!btn || btn.disabled) return;
+  if (!btn.dataset.origLabel) btn.dataset.origLabel = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Speaking…';
+  if ($('vxOut')) $('vxOut').textContent = 'Testing PowerConf S330 speaker…';
+  try {
+    const res = await apiJson('/api/voice/test-speak', {
+      method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ text: 'Armory room mic ready' }),
+    });
+    const r = res.data || {};
+    const ok = res.ok && Boolean(r.spoke);
+    const msg = ok ? '✓ Played on PowerConf S330' : `✗ ${r.error || res.error || 'Speaker device unavailable'}`;
+    if ($('vxOut')) $('vxOut').textContent = msg;
+    showToast(msg, ok ? 'ok' : 'err');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = btn.dataset.origLabel || 'Test Speaker';
+  }
 };
 $('vxInjectBtn').onclick = async () => {
-  const r = await fetch('/api/voice/inject', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ transcript: 'Hey Jarvis check' }) }).then(x => x.json());
-  $('vxOut').textContent = r.ok ? 'Sent "Hey Jarvis check" to Pixel SSE stream' : 'Failed';
+  const res = await apiJson('/api/voice/inject', {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ transcript: 'Hey Jarvis check' }),
+  });
+  const ok = res.ok && Boolean(res.data && res.data.ok);
+  const msg = ok ? 'Sent "Hey Jarvis check" to Pixel SSE stream' : `✗ ${(res.data && res.data.error) || res.error || 'Failed'}`;
+  if ($('vxOut')) $('vxOut').textContent = msg;
+  showToast(msg, ok ? 'ok' : 'err');
   await pollVoiceStatus();
 };
 
@@ -7704,7 +7958,7 @@ if ($('haNightModeBtn')) {
 document.querySelectorAll('[data-dpact]').forEach(btn => {
   btn.addEventListener('click', () => {
     const [target, action] = btn.dataset.dpact.split(':');
-    runDisplayAction(target, action);
+    runDisplayAction(target, action, btn);
   });
 });
 $('dpSaveBtn').onclick = () => saveDisplaysConfig($('dpSaveBtn'));
@@ -7846,11 +8100,19 @@ function fxApplyCue(ev) {
   logDevCue(ev.label || tag);
 }
 
+let _showSseBackoffMs = 1500;
+let _showSseReconnectTimer = null;
+
 function ensureShowSse() {
-  if (window._showSse) return;
+  if (window._showSse && window._showSse.readyState !== EventSource.CLOSED) return;
+  if (_showSseReconnectTimer) { clearTimeout(_showSseReconnectTimer); _showSseReconnectTimer = null; }
   try {
     const es = new EventSource('/api/shows/events');
+    es.onopen = () => {
+      _showSseBackoffMs = 1500;
+    };
     es.onmessage = (msg) => {
+      _showSseBackoffMs = 1500;
       try {
         const d = JSON.parse(msg.data);
         if (!d) return;
@@ -7869,6 +8131,18 @@ function ensureShowSse() {
           if ($('shMsg')) $('shMsg').textContent = '⏹ Show stopped safely.';
         }
       } catch {}
+    };
+    es.onerror = () => {
+      try { es.close(); } catch {}
+      if (window._showSse === es) window._showSse = null;
+      if (!_showSseReconnectTimer) {
+        const delay = _showSseBackoffMs;
+        _showSseBackoffMs = Math.min(30000, Math.round(_showSseBackoffMs * 1.8));
+        _showSseReconnectTimer = setTimeout(() => {
+          _showSseReconnectTimer = null;
+          if (!document.hidden) ensureShowSse();
+        }, delay);
+      }
     };
     window._showSse = es;
   } catch {}
@@ -9053,49 +9327,92 @@ function previewShow(id) {
   if ($('shOut_' + id)) $('shOut_' + id).textContent = 'Playing in the Room Preview ↑';
 }
 
-async function armShow(id) {
+async function armShow(id, triggerBtn) {
+  const key = 'arm:' + id;
+  if (showActionBusy.has(key)) return;
+  showActionBusy.add(key);
+  if (triggerBtn) {
+    if (!triggerBtn.dataset.origLabel) triggerBtn.dataset.origLabel = triggerBtn.textContent;
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = 'Arming…';
+  }
   if ($('shOut_' + id)) $('shOut_' + id).textContent = '🎯 Arming TVs & pre-buffering MP4…';
   try {
-    const r = await fetch(`/api/shows/${encodeURIComponent(id)}/arm`, { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' }).then(x => x.json());
-    syncShowArmedBadge(r);
-    const msg = r.ok ? `🎯 Armed ${id} (${r.ready ? 'READY' : 'Standby'})` : `✗ ${r.error || 'Arm failed'}`;
+    const res = await apiJson(`/api/shows/${encodeURIComponent(id)}/arm`, {
+      method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: '{}',
+    });
+    const r = res.data || {};
+    const ok = res.ok && Boolean(r.ok);
+    if (res.data) syncShowArmedBadge(r);
+    const msg = ok ? `🎯 Armed ${id} (${r.ready ? 'READY' : 'Standby'})` : `✗ ${r.error || res.error || 'Arm failed'}`;
     if ($('shOut_' + id)) $('shOut_' + id).textContent = msg;
-    showToast(msg, r.ok ? 'ok' : 'err');
-  } catch {
-    if ($('shOut_' + id)) $('shOut_' + id).textContent = '✗ Arm failed';
+    showToast(msg, ok ? 'ok' : 'err');
+  } finally {
+    showActionBusy.delete(key);
+    if (triggerBtn) {
+      triggerBtn.disabled = false;
+      if (triggerBtn.dataset.origLabel) triggerBtn.textContent = triggerBtn.dataset.origLabel;
+    }
   }
 }
 
 async function disarmShow() {
-  try {
-    const r = await fetch('/api/shows/disarm', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' }).then(x => x.json());
+  const res = await apiJson('/api/shows/disarm', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' });
+  const r = res.data || {};
+  if (res.ok && r.ok !== false) {
     syncShowArmedBadge(r.armed || { armed: false });
     showToast('Disarmed standby screens', 'ok');
-  } catch {}
+  } else {
+    showToast(`✗ ${r.error || res.error || 'Disarm failed'}`, 'err');
+  }
 }
 
-async function fireShow(id) {
+async function fireShow(id, triggerBtn) {
+  const key = 'fire:' + id;
+  if (showActionBusy.has(key)) return;
+  showActionBusy.add(key);
+  if (triggerBtn) {
+    if (!triggerBtn.dataset.origLabel) triggerBtn.dataset.origLabel = triggerBtn.textContent;
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = 'Firing…';
+  }
   if ($('shOut_' + id)) $('shOut_' + id).textContent = 'Firing live on Denon…';
   if ($('ovDeckOut')) $('ovDeckOut').textContent = `Firing ${id}…`;
   try {
-    const r = await fetch(`/api/shows/${encodeURIComponent(id)}/fire`, { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' }).then(x => x.json());
-    const msg = r.ok ? `🔥 Fired (${r.showName || id})` : `✗ ${r.error || 'Failed'}`;
+    const res = await apiJson(`/api/shows/${encodeURIComponent(id)}/fire`, {
+      method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: '{}',
+    });
+    const r = res.data || {};
+    const ok = res.ok && Boolean(r.ok);
+    const msg = ok ? `🔥 Fired (${r.showName || id})` : `✗ ${r.error || res.error || 'Fire failed'}`;
     if ($('shOut_' + id)) $('shOut_' + id).textContent = msg;
     if ($('ovDeckOut')) $('ovDeckOut').textContent = msg;
-    showToast(msg, r.ok ? 'ok' : 'err');
+    showToast(msg, ok ? 'ok' : 'err');
     await pollStatus();
-  } catch {
-    if ($('shOut_' + id)) $('shOut_' + id).textContent = '✗ Fire failed';
+  } finally {
+    showActionBusy.delete(key);
+    if (triggerBtn) {
+      triggerBtn.disabled = false;
+      if (triggerBtn.dataset.origLabel) triggerBtn.textContent = triggerBtn.dataset.origLabel;
+    }
   }
 }
 
 async function stopShow() {
-  try {
-    await fetch('/api/shows/stop', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' });
+  const res = await apiJson('/api/shows/stop', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' });
+  if (res.ok) {
     if ($('ovDeckOut')) $('ovDeckOut').textContent = '⏹ Show stopped safely';
     showToast('⏹ Show stopped safely', 'ok');
     await pollStatus();
-  } catch {}
+  } else {
+    const msg = `✗ ${(res.data && res.data.error) || res.error || 'Stop show failed'}`;
+    if ($('ovDeckOut')) $('ovDeckOut').textContent = msg;
+    showToast(msg, 'err');
+  }
 }
 
 async function auditionShowVoice(id, btn) {
@@ -9166,17 +9483,56 @@ async function saveFxHooks(extraBody) {
     lightsLeadSec: Number(($('fxLightsLeadSec') && $('fxLightsLeadSec').value) || 0.0),
     ...(extraBody || {}),
   };
-  const r = await fetch('/api/shows/fx-hooks', {
+  const res = await apiJson('/api/shows/fx-hooks', {
     method: 'POST',
     headers: {'Content-Type':'application/json'},
     body: JSON.stringify(body),
-  }).then(x => x.json());
+  });
+  const r = res.data || { ok: false, error: res.error || 'Failed' };
   if ($('fxOut')) {
-    if (r.ok && r.hookResult && r.hookResult.skipped) $('fxOut').textContent = `⚠ Relay IP not set for ${r.tested || 'zone'}`;
-    else if (r.ok && r.hookResult && r.hookResult.ok === false) $('fxOut').textContent = `✗ ${r.hookResult.error || 'Hook failed'}`;
-    else $('fxOut').textContent = r.ok ? (r.tested ? `✓ Tested ${r.tested}` : '✓ FX hooks saved') : `✗ ${r.error || 'Failed'}`;
+    if (res.ok && r.ok && r.hookResult && r.hookResult.skipped) $('fxOut').textContent = `⚠ Relay IP not set for ${r.tested || 'zone'}`;
+    else if (res.ok && r.ok && r.hookResult && r.hookResult.ok === false) $('fxOut').textContent = `✗ ${r.hookResult.error || 'Hook failed'}`;
+    else $('fxOut').textContent = (res.ok && r.ok) ? (r.tested ? `✓ Tested ${r.tested}` : '✓ FX hooks saved') : `✗ ${r.error || res.error || 'Failed'}`;
   }
   return r;
+}
+
+async function triggerOverviewLights(mode, btn) {
+  if (btn && btn.disabled) return;
+  const label = mode === 'all_on' ? 'Lights ON' : 'Lights OFF';
+  const orig = btn ? (btn.dataset.origLabel || btn.textContent) : label;
+  if (btn) {
+    btn.dataset.origLabel = orig;
+    btn.disabled = true;
+    btn.textContent = mode === 'all_on' ? 'Turning ON…' : 'Turning OFF…';
+  }
+  if ($('ovDeckOut')) $('ovDeckOut').textContent = `Sending ${label}…`;
+  try {
+    const res = await apiJson('/api/shows/fx-hooks', {
+      method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ test: mode, testOnly: true }),
+    });
+    const r = res.data || {};
+    const hookOk = res.ok && r.ok && !(r.hookResult && r.hookResult.ok === false) && !(r.hookResult && r.hookResult.skipped);
+    if (hookOk) {
+      const msg = `✓ ${label} sent`;
+      if ($('ovDeckOut')) $('ovDeckOut').textContent = msg;
+      showToast(msg, 'ok');
+    } else {
+      const err = (r.hookResult && r.hookResult.skipped)
+        ? 'Relay IP not configured'
+        : ((r.hookResult && r.hookResult.error) || r.error || res.error || 'Lights command failed');
+      const msg = `✗ ${label}: ${err}`;
+      if ($('ovDeckOut')) $('ovDeckOut').textContent = msg;
+      showToast(msg, 'err');
+    }
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = btn.dataset.origLabel || orig;
+    }
+  }
 }
 
 if ($('shStopAllBtn')) $('shStopAllBtn').onclick = () => { stopLocalRyderSim(); stopShow(); };
@@ -9700,8 +10056,8 @@ function wireNavigation() {
     }
   });
   if ($('topStopShowBtn')) $('topStopShowBtn').onclick = () => { stopLocalRyderSim(); stopShow(); };
-  if ($('ovLightsOnBtn')) $('ovLightsOnBtn').onclick = () => saveFxHooks({ test: 'all_on' }).then(() => showToast('Lights ON command sent', 'ok'));
-  if ($('ovLightsOffBtn')) $('ovLightsOffBtn').onclick = () => saveFxHooks({ test: 'all_off' }).then(() => showToast('Lights OFF command sent', 'ok'));
+  if ($('ovLightsOnBtn')) $('ovLightsOnBtn').onclick = () => triggerOverviewLights('all_on', $('ovLightsOnBtn'));
+  if ($('ovLightsOffBtn')) $('ovLightsOffBtn').onclick = () => triggerOverviewLights('all_off', $('ovLightsOffBtn'));
 }
 
 function fmtDurShort(totalSec) {

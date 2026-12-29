@@ -32,6 +32,9 @@ import java.util.concurrent.ConcurrentHashMap;
 final class NativeTelemetryTap {
     private static final String TAG = "ArmoryTelemetryTap";
     private static final int MAX_SAMPLES = 14_400; // 4 hours at 1 Hz
+    private static final long RSC_STALE_MS = 5_000L;
+    private static final long BLE_SILENCE_MS = 12_000L;
+    private static final long BLE_SILENCE_COOLDOWN_MS = 15_000L;
 
     private static final String HR_NOTIFY_KEY =
             "notification|0000180d-0000-1000-8000-00805f9b34fb|00002a37-0000-1000-8000-00805f9b34fb";
@@ -83,57 +86,184 @@ final class NativeTelemetryTap {
         boolean bikeFresh;
     }
 
+    private static final class DeviceTrack {
+        final String deviceId;
+        String kind; // "hr" or "bike"
+        int devIdentityHash;
+        boolean hasRsc;
+        long lastPayloadMs;
+        long lastSilenceEmitMs;
+
+        DeviceTrack(String deviceId, String kind, int devIdentityHash) {
+            this.deviceId = deviceId;
+            this.kind = kind;
+            this.devIdentityHash = devIdentityHash;
+        }
+    }
+
+    private static final class SilenceAlert {
+        final String deviceId;
+        final String kind;
+        final long silentMs;
+
+        SilenceAlert(String deviceId, String kind, long silentMs) {
+            this.deviceId = deviceId;
+            this.kind = kind;
+            this.silentMs = silentMs;
+        }
+    }
+
     private static final Object DATA_LOCK = new Object();
     private static final List<HrEntry> HR_BUF = new ArrayList<>();
     private static final List<BikeBucket> BIKE_BUF = new ArrayList<>();
     private static final Map<String, StringBuilder> LINE_BUFS = new HashMap<>();
+    private static final Map<String, DeviceTrack> DEVICE_TRACKS = new HashMap<>();
     private static volatile int lastRscCad = 0;
+    private static volatile long lastRscMs = 0L;
     private static volatile long lastTouchMs = 0L;
 
     private NativeTelemetryTap() {}
 
+    static void resetSilenceTracking() {
+        synchronized (DATA_LOCK) {
+            DEVICE_TRACKS.clear();
+            LINE_BUFS.clear();
+            lastRscCad = 0;
+            lastRscMs = 0L;
+        }
+    }
+
     @SuppressWarnings("unchecked")
     static void attachAll() {
+        long nowMs = System.currentTimeMillis();
+        Map<String, Integer> liveGattDevices = new HashMap<>();
+        boolean anyRscCallback = false;
         try {
             Bridge bridge = WorkoutServicePlugin.getBridgeStatic();
-            if (bridge == null) return;
-            PluginHandle handle = bridge.getPlugin("BluetoothLe");
-            if (handle == null) return;
-            Plugin plugin = handle.getInstance();
-            if (plugin == null) return;
-            Object rawDeviceMap = readField(plugin, "deviceMap");
-            if (!(rawDeviceMap instanceof Map<?, ?> devMap) || devMap.isEmpty()) return;
+            if (bridge != null) {
+                PluginHandle handle = bridge.getPlugin("BluetoothLe");
+                Plugin plugin = handle != null ? handle.getInstance() : null;
+                Object rawDeviceMap = plugin != null ? readField(plugin, "deviceMap") : null;
+                if (rawDeviceMap instanceof Map<?, ?> devMap && !devMap.isEmpty()) {
+                    for (Map.Entry<?, ?> devEntry : devMap.entrySet()) {
+                        Object devObj = devEntry.getValue();
+                        if (devObj == null) continue;
+                        String devKey = String.valueOf(devEntry.getKey());
+                        Object gatt = readField(devObj, "bluetoothGatt");
+                        int devIdHash = System.identityHashCode(devObj);
+                        if (gatt != null) {
+                            liveGattDevices.put(devKey, devIdHash);
+                        }
+                        Object rawCbMap = readField(devObj, "callbackMap");
+                        if (!(rawCbMap instanceof ConcurrentHashMap<?, ?>)) continue;
+                        ConcurrentHashMap<String, Object> cbMap = (ConcurrentHashMap<String, Object>) rawCbMap;
 
-            for (Map.Entry<?, ?> devEntry : devMap.entrySet()) {
-                Object devObj = devEntry.getValue();
-                if (devObj == null) continue;
-                String devKey = String.valueOf(devEntry.getKey());
-                Object rawCbMap = readField(devObj, "callbackMap");
-                if (!(rawCbMap instanceof ConcurrentHashMap<?, ?>)) continue;
-                ConcurrentHashMap<String, Object> cbMap = (ConcurrentHashMap<String, Object>) rawCbMap;
-
-                for (Map.Entry<String, Object> cbEntry : cbMap.entrySet()) {
-                    String notifyKey = cbEntry.getKey();
-                    Object orig = cbEntry.getValue();
-                    if (notifyKey == null || orig == null) continue;
-                    Kind kind = matchKind(notifyKey);
-                    if (kind == null) continue;
-                    if (Proxy.isProxyClass(orig.getClass())
-                            && Proxy.getInvocationHandler(orig) instanceof TapHandler) {
-                        continue;
+                        for (Map.Entry<String, Object> cbEntry : cbMap.entrySet()) {
+                            String notifyKey = cbEntry.getKey();
+                            Object orig = cbEntry.getValue();
+                            if (notifyKey == null || orig == null) continue;
+                            Kind kind = matchKind(notifyKey);
+                            if (kind == null) continue;
+                            if (kind == Kind.RSC) anyRscCallback = true;
+                            if (Proxy.isProxyClass(orig.getClass())
+                                    && Proxy.getInvocationHandler(orig) instanceof TapHandler) {
+                                continue;
+                            }
+                            Class<?>[] ifaces = collectInterfaces(orig.getClass());
+                            if (ifaces.length == 0) continue;
+                            // Fresh notification registration (initial connect or reconnect): wipe any partial buffer.
+                            synchronized (DATA_LOCK) {
+                                if (kind == Kind.NUS) LINE_BUFS.remove(devKey);
+                                if (kind == Kind.RSC || kind == Kind.FTMS_TREAD) {
+                                    lastRscCad = 0;
+                                    lastRscMs = 0L;
+                                }
+                                String trackKind = kind == Kind.HR ? "hr" : "bike";
+                                DeviceTrack tr = DEVICE_TRACKS.get(devKey);
+                                if (tr == null) {
+                                    tr = new DeviceTrack(devKey, trackKind, devIdHash);
+                                    DEVICE_TRACKS.put(devKey, tr);
+                                } else {
+                                    tr.kind = trackKind;
+                                    tr.devIdentityHash = devIdHash;
+                                }
+                                if (kind == Kind.RSC) tr.hasRsc = true;
+                            }
+                            Object proxy = Proxy.newProxyInstance(
+                                    orig.getClass().getClassLoader(),
+                                    ifaces,
+                                    new TapHandler(devKey, kind, orig)
+                            );
+                            cbMap.replace(notifyKey, orig, proxy);
+                        }
                     }
-                    Class<?>[] ifaces = collectInterfaces(orig.getClass());
-                    if (ifaces.length == 0) continue;
-                    Object proxy = Proxy.newProxyInstance(
-                            orig.getClass().getClassLoader(),
-                            ifaces,
-                            new TapHandler(devKey, kind, orig)
-                    );
-                    cbMap.replace(notifyKey, orig, proxy);
                 }
             }
         } catch (Throwable t) {
             Log.w(TAG, "attachAll failed", t);
+        }
+
+        List<SilenceAlert> alerts = null;
+        synchronized (DATA_LOCK) {
+            // Clear stale RSC cadence if no RSC notification has arrived recently or no RSC callback exists.
+            if (!anyRscCallback || (lastRscMs > 0L && nowMs - lastRscMs > RSC_STALE_MS)) {
+                lastRscCad = 0;
+                if (!anyRscCallback) lastRscMs = 0L;
+            }
+
+            // Clear partial NUS line buffers for disconnected or re-instantiated GATT devices.
+            LINE_BUFS.entrySet().removeIf(entry -> {
+                String dk = entry.getKey();
+                Integer liveHash = liveGattDevices.get(dk);
+                if (liveHash == null) return true;
+                DeviceTrack tr = DEVICE_TRACKS.get(dk);
+                return tr != null && tr.devIdentityHash != 0 && tr.devIdentityHash != liveHash;
+            });
+
+            List<String> dropTracks = null;
+            boolean checkSilence = WorkoutForegroundService.running && !WorkoutForegroundService.appVisible;
+            for (DeviceTrack tr : DEVICE_TRACKS.values()) {
+                Integer liveHash = liveGattDevices.get(tr.deviceId);
+                boolean disconnected = liveHash == null || (tr.devIdentityHash != 0 && tr.devIdentityHash != liveHash);
+                if (disconnected) {
+                    LINE_BUFS.remove(tr.deviceId);
+                    if (tr.hasRsc) {
+                        lastRscCad = 0;
+                        lastRscMs = 0L;
+                    }
+                    if (liveHash != null) {
+                        tr.devIdentityHash = liveHash;
+                    } else if (WorkoutForegroundService.appVisible) {
+                        // Clean foreground disconnect: stop tracking so it won't false-alert when later backgrounded.
+                        if (dropTracks == null) dropTracks = new ArrayList<>(2);
+                        dropTracks.add(tr.deviceId);
+                        continue;
+                    }
+                }
+                if (checkSilence
+                        && tr.lastPayloadMs > 0L
+                        && nowMs - tr.lastPayloadMs >= BLE_SILENCE_MS
+                        && nowMs - tr.lastSilenceEmitMs >= BLE_SILENCE_COOLDOWN_MS) {
+                    tr.lastSilenceEmitMs = nowMs;
+                    LINE_BUFS.remove(tr.deviceId);
+                    if ("bike".equals(tr.kind)) {
+                        lastRscCad = 0;
+                        lastRscMs = 0L;
+                    }
+                    if (alerts == null) alerts = new ArrayList<>(2);
+                    alerts.add(new SilenceAlert(tr.deviceId, tr.kind, nowMs - tr.lastPayloadMs));
+                }
+            }
+            if (dropTracks != null) {
+                for (String dk : dropTracks) DEVICE_TRACKS.remove(dk);
+            }
+        }
+
+        if (alerts != null) {
+            for (SilenceAlert alert : alerts) {
+                Log.w(TAG, "BLE silence detected in background for " + alert.kind + " (" + alert.deviceId + ", " + alert.silentMs + "ms)");
+                WorkoutServicePlugin.emitBleSilence(alert.deviceId, alert.kind, alert.silentMs);
+            }
         }
     }
 
@@ -204,6 +334,19 @@ final class NativeTelemetryTap {
             lastTouchMs = nowMs;
             WorkoutForegroundService.touchActivityStatic();
         }
+        synchronized (DATA_LOCK) {
+            String trackKind = kind == Kind.HR ? "hr" : "bike";
+            DeviceTrack tr = DEVICE_TRACKS.get(devKey);
+            if (tr == null) {
+                tr = new DeviceTrack(devKey, trackKind, 0);
+                DEVICE_TRACKS.put(devKey, tr);
+            } else {
+                tr.kind = trackKind;
+            }
+            if (kind == Kind.RSC) tr.hasRsc = true;
+            tr.lastPayloadMs = nowMs;
+            tr.lastSilenceEmitMs = 0L;
+        }
         switch (kind) {
             case HR -> {
                 if (bytes.length < 2) return;
@@ -269,7 +412,8 @@ final class NativeTelemetryTap {
                     short rawInc = (short) ((bytes[off] & 0xFF) | ((bytes[off + 1] & 0xFF) << 8));
                     inclinePct = rawInc / 10.0;
                 }
-                int cad = lastRscCad;
+                int cad = (lastRscMs > 0L && nowMs - lastRscMs <= RSC_STALE_MS) ? lastRscCad : 0;
+                if (cad == 0 && lastRscCad != 0) lastRscCad = 0;
                 synchronized (DATA_LOCK) {
                     BikeBucket b = getOrCreateBucketLocked(nowMs / 1000L, "treadmill");
                     b.spdSum += spdKmh;
@@ -281,6 +425,7 @@ final class NativeTelemetryTap {
             case RSC -> {
                 if (bytes.length >= 4) {
                     lastRscCad = bytes[3] & 0xFF;
+                    lastRscMs = nowMs;
                 }
             }
         }

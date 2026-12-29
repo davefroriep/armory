@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -17,6 +17,12 @@ const MAX_LOG_BYTES = 5 * 1024 * 1024;
 const LOW_TIER_DELAY_MS = Number(process.env.ARMORY_LOW_TIER_DELAY_MS ?? 2500);
 const REQUESTED_CONTROL_PORT = Number(process.env.ARMORY_SUPERVISOR_PORT ?? 8771);
 const SUPERVISOR_SECRET = crypto.randomBytes(24).toString("hex");
+const HEALTH_WATCHDOG_INTERVAL_MS = Number(process.env.ARMORY_HEALTH_WATCHDOG_MS ?? 15_000);
+const HEALTH_PROBE_TIMEOUT_MS = 2500;
+const HEALTH_STARTUP_GRACE_MS = Number(process.env.ARMORY_HEALTH_STARTUP_GRACE_MS ?? 30_000);
+const HEALTH_FAIL_THRESHOLD = 3;
+const GATEWAY_COLD_START_WAIT_MS = Number(process.env.ARMORY_GATEWAY_COLD_WAIT_MS ?? 5000);
+const GATEWAY_READY_DEPS = ["hub", "voice", "recorder"];
 
 // Exit codes consumed by start_armory_cam.ps1 supervisor crash-recovery loop:
 //   0  = explicit clean stop (with supervisor.stop flag)
@@ -84,6 +90,45 @@ function logSup(msg) {
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function formatExitCodeHex(code) {
+  if (code === null || code === undefined || Number.isNaN(Number(code))) return null;
+  const u32 = Number(code) >>> 0;
+  return "0x" + u32.toString(16).toUpperCase().padStart(8, "0");
+}
+
+function snapshotProcessRssMbMap() {
+  return new Promise((resolve) => {
+    const out = new Map();
+    if (process.platform !== "win32") {
+      resolve(out);
+      return;
+    }
+    execFile(
+      "tasklist.exe",
+      ["/FO", "CSV", "/NH"],
+      { windowsHide: true, timeout: 3000, maxBuffer: 4 * 1024 * 1024 },
+      (err, stdout) => {
+        if (err || !stdout) {
+          resolve(out);
+          return;
+        }
+        for (const rawLine of String(stdout).split(/\r?\n/)) {
+          const line = rawLine.trim();
+          if (!line.startsWith('"')) continue;
+          const cols = line.slice(1, -1).split('","');
+          if (cols.length < 5) continue;
+          const pid = Number(cols[1]);
+          const kbMatch = String(cols[4]).replace(/[^0-9]/g, "");
+          if (Number.isFinite(pid) && pid > 0 && kbMatch) {
+            out.set(pid, Math.round((Number(kbMatch) / 1024) * 10) / 10);
+          }
+        }
+        resolve(out);
+      }
+    );
+  });
 }
 
 function isLoopbackAddr(addr) {
@@ -243,6 +288,8 @@ const activeChildren = new Map();
 const workerControllers = new Map();
 const workerStates = {};
 let controlQueue = Promise.resolve();
+let healthWatchdogTimer = null;
+let healthWatchdogRunning = false;
 
 function persistSupervisorState() {
   const payload = {
@@ -356,7 +403,7 @@ async function detectWorkoutActivity() {
   };
 }
 
-function superviseWorker(spec) {
+function superviseWorker(spec, opts = {}) {
   if (disabledSet.has(spec.name)) {
     workerStates[spec.name] = { status: "disabled", tier: spec.tier };
     persistSupervisorState();
@@ -367,7 +414,10 @@ function superviseWorker(spec) {
   let backoffMs = 2000;
   let restarts = 0;
   let adminRestarts = 0;
+  let watchdogRestarts = 0;
   let currentChild = null;
+  let currentStartedMs = 0;
+  let healthFailStreak = 0;
   let retryTimer = null;
   let startupTimer = null;
 
@@ -378,8 +428,17 @@ function superviseWorker(spec) {
     pid: null,
     restarts: 0,
     adminRestarts: 0,
+    watchdogRestarts: 0,
     startedAt: null,
+    rssMb: null,
+    healthFailStreak: 0,
+    lastHealthOkAt: null,
+    lastHealthError: null,
     lastExitCode: null,
+    lastExitCodeHex: null,
+    lastUptimeSec: null,
+    lastRssMb: null,
+    lastStderrTail: [],
   };
   persistSupervisorState();
 
@@ -399,6 +458,10 @@ function superviseWorker(spec) {
       logSup(`Log stream error for ${spec.name}: ${err.message}`);
     });
     const startedMs = Date.now();
+    currentStartedMs = startedMs;
+    healthFailStreak = 0;
+    const stderrRing = [];
+    let stderrCarry = "";
 
     const child = spawn(spec.cmd, spec.args, {
       cwd: __dirname,
@@ -415,6 +478,7 @@ function superviseWorker(spec) {
     currentChild = child;
     applyChildOsPriority(child.pid, spec.priority);
     activeChildren.set(spec.name, child);
+    const prevState = workerStates[spec.name] || {};
     workerStates[spec.name] = {
       status: "running",
       tier: spec.tier,
@@ -422,16 +486,42 @@ function superviseWorker(spec) {
       pid: child.pid || null,
       restarts,
       adminRestarts,
+      watchdogRestarts,
       startedAt: new Date(startedMs).toISOString(),
-      lastExitCode: workerStates[spec.name]?.lastExitCode ?? null,
+      rssMb: null,
+      healthFailStreak: 0,
+      lastHealthOkAt: prevState.lastHealthOkAt ?? null,
+      lastHealthError: null,
+      lastExitCode: prevState.lastExitCode ?? null,
+      lastExitCodeHex: prevState.lastExitCodeHex ?? null,
+      lastUptimeSec: prevState.lastUptimeSec ?? null,
+      lastRssMb: prevState.lastRssMb ?? null,
+      lastStderrTail: prevState.lastStderrTail ?? [],
     };
     persistSupervisorState();
     logSup(`Started ${spec.name} (pid=${child.pid}, tier=${spec.tier}, priority=${spec.priority})`);
 
     child.stdout.pipe(outStream, { end: false });
     child.stderr.pipe(outStream, { end: false });
+    child.stderr.on("data", (chunk) => {
+      const text = stderrCarry + String(chunk || "");
+      const parts = text.split(/\r?\n/);
+      stderrCarry = parts.pop() || "";
+      for (const line of parts) {
+        const clean = line.trim();
+        if (!clean) continue;
+        stderrRing.push(clean.length > 240 ? clean.slice(0, 240) + "…" : clean);
+        if (stderrRing.length > 12) stderrRing.shift();
+      }
+    });
 
     child.on("exit", (code, signal) => {
+      if (stderrCarry.trim()) {
+        const clean = stderrCarry.trim();
+        stderrRing.push(clean.length > 240 ? clean.slice(0, 240) + "…" : clean);
+        if (stderrRing.length > 12) stderrRing.shift();
+        stderrCarry = "";
+      }
       if (activeChildren.get(spec.name) === child) {
         activeChildren.delete(spec.name);
       }
@@ -441,7 +531,10 @@ function superviseWorker(spec) {
       try {
         outStream.end();
       } catch {}
-      const uptimeSec = (Date.now() - startedMs) / 1000;
+      const uptimeSec = Math.round(((Date.now() - startedMs) / 1000) * 10) / 10;
+      const lastRssMb = workerStates[spec.name]?.rssMb ?? null;
+      const exitHex = formatExitCodeHex(code);
+      const stderrTail = stderrRing.slice(-8);
       if (shuttingDown || child._intentionalStop) {
         return;
       }
@@ -457,14 +550,24 @@ function superviseWorker(spec) {
         pid: null,
         restarts,
         adminRestarts,
+        watchdogRestarts,
         startedAt: null,
+        rssMb: null,
+        healthFailStreak: 0,
+        lastHealthOkAt: workerStates[spec.name]?.lastHealthOkAt ?? null,
+        lastHealthError: workerStates[spec.name]?.lastHealthError ?? null,
         lastExitCode: code,
+        lastExitCodeHex: exitHex,
         lastSignal: signal,
+        lastUptimeSec: uptimeSec,
+        lastRssMb,
+        lastStderrTail: stderrTail,
         nextRetryMs: backoffMs,
       };
       persistSupervisorState();
+      const tailSummary = stderrTail.length > 0 ? ` | stderrTail: ${stderrTail.slice(-4).join(" || ")}` : "";
       logSup(
-        `Worker ${spec.name} exited (code=${code}, signal=${signal}, uptime=${uptimeSec.toFixed(1)}s); restarting in ${backoffMs}ms...`
+        `Worker ${spec.name} exited (code=${code}${exitHex ? ` [${exitHex}]` : ""}, signal=${signal}, uptime=${uptimeSec.toFixed(1)}s, rss=${lastRssMb !== null ? `${lastRssMb}MB` : "?"}); restarting in ${backoffMs}ms...${tailSummary}`
       );
       retryTimer = setTimeout(launch, backoffMs);
       backoffMs = Math.min(30_000, backoffMs * 2);
@@ -505,8 +608,10 @@ function superviseWorker(spec) {
 
     let drainedCleanly = false;
     if (!alreadyExited) {
-      drainedCleanly = await requestWorkerPrepareShutdown(spec.name, 4000);
-      await Promise.race([exitPromise, sleep(2000)]);
+      const prepareTimeoutMs = spec.name === "voice" ? 5000 : 4000;
+      const drainWaitMs = spec.name === "voice" ? 5000 : 2000;
+      drainedCleanly = await requestWorkerPrepareShutdown(spec.name, prepareTimeoutMs);
+      await Promise.race([exitPromise, sleep(drainWaitMs)]);
     }
 
     if (oldChild.exitCode === null && oldChild.signalCode === null) {
@@ -519,13 +624,17 @@ function superviseWorker(spec) {
     return { previousPid, drainedCleanly };
   }
 
-  async function restartControlled(relaunchDelayMs = 0) {
-    const { previousPid, drainedCleanly } = await stopControlled("targeted_restart");
+  async function restartControlled(relaunchDelayMs = 0, reason = "targeted_restart") {
+    const { previousPid, drainedCleanly } = await stopControlled(reason);
     if (relaunchDelayMs > 0 && !shuttingDown) {
       await sleep(relaunchDelayMs);
     }
     backoffMs = 2000;
-    adminRestarts += 1;
+    if (reason === "health_watchdog") {
+      watchdogRestarts += 1;
+    } else {
+      adminRestarts += 1;
+    }
     const newChild = launch();
     return {
       service: spec.name,
@@ -533,20 +642,161 @@ function superviseWorker(spec) {
       newPid: newChild?.pid || null,
       drainedCleanly,
       adminRestarts,
+      watchdogRestarts,
     };
   }
 
   workerControllers.set(spec.name, {
     spec,
+    launch,
     stopControlled,
     restartControlled,
+    getRuntimeInfo: () => ({
+      child: currentChild,
+      pid: currentChild?.pid || null,
+      startedMs: currentStartedMs,
+      healthFailStreak,
+      setHealthOk: (rssMb) => {
+        healthFailStreak = 0;
+        const st = workerStates[spec.name];
+        if (st) {
+          st.healthFailStreak = 0;
+          st.lastHealthOkAt = new Date().toISOString();
+          st.lastHealthError = null;
+          if (rssMb !== null && rssMb !== undefined) st.rssMb = rssMb;
+        }
+      },
+      recordHealthFailure: (errMsg, rssMb) => {
+        healthFailStreak += 1;
+        const st = workerStates[spec.name];
+        if (st) {
+          st.healthFailStreak = healthFailStreak;
+          st.lastHealthError = errMsg;
+          if (rssMb !== null && rssMb !== undefined) st.rssMb = rssMb;
+        }
+        return healthFailStreak;
+      },
+      resetHealthFailStreak: () => {
+        healthFailStreak = 0;
+        const st = workerStates[spec.name];
+        if (st) st.healthFailStreak = 0;
+      },
+      updateRss: (rssMb) => {
+        const st = workerStates[spec.name];
+        if (st && rssMb !== null && rssMb !== undefined) st.rssMb = rssMb;
+      },
+    }),
   });
 
+  if (opts.deferLaunch) {
+    return;
+  }
   if (spec.delayMs > 0) {
     startupTimer = setTimeout(launch, spec.delayMs);
   } else {
     launch();
   }
+}
+
+async function runHealthWatchdogTick() {
+  if (shuttingDown || healthWatchdogRunning) return;
+  healthWatchdogRunning = true;
+  try {
+    const rssMap = await snapshotProcessRssMbMap();
+    const nowMs = Date.now();
+    const toRestart = [];
+    const probes = [];
+
+    for (const [name, ctrl] of workerControllers.entries()) {
+      const info = ctrl.getRuntimeInfo();
+      const rssMb = info.pid ? (rssMap.get(info.pid) ?? null) : null;
+      if (rssMb !== null) info.updateRss(rssMb);
+      if (name === "gateway" || disabledSet.has(name)) continue;
+      if (!info.child || info.child._intentionalStop || workerStates[name]?.status !== "running") continue;
+      const port = WORKER_PORTS[name];
+      if (!port) continue;
+      const uptimeMs = info.startedMs > 0 ? nowMs - info.startedMs : 0;
+      if (uptimeMs < HEALTH_STARTUP_GRACE_MS) continue;
+
+      probes.push(
+        loopbackHttpJson(port, "GET", "/internal/health", null, HEALTH_PROBE_TIMEOUT_MS).then((res) => {
+          const curInfo = ctrl.getRuntimeInfo();
+          if (shuttingDown || !curInfo.child || curInfo.child !== info.child || curInfo.child._intentionalStop) {
+            return;
+          }
+          const curRss = curInfo.pid ? (rssMap.get(curInfo.pid) ?? workerStates[name]?.rssMb ?? null) : null;
+          if (res.status === 200 && Boolean(res.data?.ok)) {
+            curInfo.setHealthOk(curRss);
+          } else {
+            const errMsg = res.status ? `HTTP ${res.status}` : "timeout/unreachable";
+            const streak = curInfo.recordHealthFailure(errMsg, curRss);
+            const upSec = (Date.now() - curInfo.startedMs) / 1000;
+            if (streak >= HEALTH_FAIL_THRESHOLD) {
+              logSup(
+                `ERROR [HEALTH-WATCHDOG] Worker ${name} unresponsive on /internal/health (${streak}/${HEALTH_FAIL_THRESHOLD} consecutive failures, pid=${curInfo.pid}, uptime=${upSec.toFixed(1)}s, rss=${curRss !== null ? `${curRss}MB` : "?"}, err=${errMsg}); triggering controlled restart!`
+              );
+              curInfo.resetHealthFailStreak();
+              toRestart.push(name);
+            } else {
+              logSup(
+                `WARN [HEALTH-WATCHDOG] Worker ${name} /internal/health failed (${streak}/${HEALTH_FAIL_THRESHOLD}, pid=${curInfo.pid}, uptime=${upSec.toFixed(1)}s, rss=${curRss !== null ? `${curRss}MB` : "?"}, err=${errMsg})`
+              );
+            }
+          }
+        })
+      );
+    }
+
+    await Promise.allSettled(probes);
+    persistSupervisorState();
+
+    for (const svcName of toRestart) {
+      if (shuttingDown) break;
+      const ctrl = workerControllers.get(svcName);
+      if (!ctrl) continue;
+      const task = () => ctrl.restartControlled(0, "health_watchdog");
+      const next = controlQueue.then(task, task);
+      controlQueue = next.catch((err) => {
+        logSup(`ERROR [HEALTH-WATCHDOG] Controlled restart for ${svcName} failed: ${err?.message || err}`);
+      });
+    }
+  } catch (err) {
+    logSup(`WARN [HEALTH-WATCHDOG] Tick error: ${err?.message || err}`);
+  } finally {
+    healthWatchdogRunning = false;
+  }
+}
+
+async function waitForColdStartBackendsAndLaunchGateway() {
+  const gwCtrl = workerControllers.get("gateway");
+  if (!gwCtrl || disabledSet.has("gateway")) return;
+  const deps = GATEWAY_READY_DEPS.filter((name) => !disabledSet.has(name) && WORKER_PORTS[name]);
+  const t0 = Date.now();
+  const deadline = t0 + Math.max(0, GATEWAY_COLD_START_WAIT_MS);
+  let pending = [...deps];
+
+  while (!shuttingDown && pending.length > 0 && Date.now() < deadline) {
+    const checks = await Promise.all(
+      pending.map(async (name) => {
+        const res = await loopbackHttpJson(WORKER_PORTS[name], "GET", "/internal/health", null, 500);
+        return { name, ok: res.status === 200 && Boolean(res.data?.ok) };
+      })
+    );
+    pending = checks.filter((c) => !c.ok).map((c) => c.name);
+    if (pending.length === 0) break;
+    await sleep(Math.min(250, Math.max(50, deadline - Date.now())));
+  }
+
+  if (shuttingDown) return;
+  const waitedMs = Date.now() - t0;
+  if (pending.length === 0) {
+    logSup(`Cold-start readiness satisfied (${deps.join(", ")} healthy in ${waitedMs}ms) -> launching gateway`);
+  } else {
+    logSup(
+      `Cold-start wait cap (${waitedMs}ms) reached (still warming: ${pending.join(", ")}) -> launching gateway`
+    );
+  }
+  gwCtrl.launch();
 }
 
 function expandServiceTargets(rawInput) {
@@ -642,6 +892,10 @@ let controlServer = null;
 async function shutdownAllGraceful(reason, exitCode = 0, writeStopFlag = false) {
   if (shuttingDown) return;
   shuttingDown = true;
+  if (healthWatchdogTimer) {
+    clearInterval(healthWatchdogTimer);
+    healthWatchdogTimer = null;
+  }
   if (writeStopFlag) {
     try {
       fs.writeFileSync(
@@ -671,6 +925,10 @@ async function shutdownAllGraceful(reason, exitCode = 0, writeStopFlag = false) 
 function shutdownAllSync(reason, exitCode = 1) {
   if (shuttingDown) return;
   shuttingDown = true;
+  if (healthWatchdogTimer) {
+    clearInterval(healthWatchdogTimer);
+    healthWatchdogTimer = null;
+  }
   logSup(`Immediate synchronous shutdown (${reason}, exitCode=${exitCode})...`);
   for (const [name, child] of activeChildren.entries()) {
     child._intentionalStop = true;
@@ -885,6 +1143,18 @@ controlServer.listen({ host: "127.0.0.1", port: REQUESTED_CONTROL_PORT, exclusiv
     `Armory Supervisor starting (pid=${process.pid}, control=127.0.0.1:${boundControlPort}, root=${CAM_ROOT})`
   );
   for (const spec of WORKER_SPECS) {
-    superviseWorker(spec);
+    if (spec.name === "gateway") {
+      superviseWorker(spec, { deferLaunch: true });
+    } else {
+      superviseWorker(spec);
+    }
   }
+  waitForColdStartBackendsAndLaunchGateway().catch((err) => {
+    logSup(`Gateway cold-start waiter error: ${err?.message || err}`);
+    workerControllers.get("gateway")?.launch();
+  });
+  healthWatchdogTimer = setInterval(() => {
+    runHealthWatchdogTick();
+  }, HEALTH_WATCHDOG_INTERVAL_MS);
+  healthWatchdogTimer.unref?.();
 });

@@ -107,6 +107,7 @@ const FLOAT_FLOOR_RPM = 35;
 export const CORRIDOR_WATTS = 10;
 export const OVERSHOOT_WATTS = 25;
 export const CHIRP_WATTS = 35;
+export const SPIN_LOW_CADENCE = 60;
 
 export const CORRIDOR_MPH = 0.2;
 export const OVERSHOOT_MPH = 0.4;
@@ -142,7 +143,7 @@ export function wattsCueFor(seg: Segment | null, w: number, cad: number, into: n
   const idle: Cue = { level: 'idle', text: '', chirp: false };
   if (!seg || seg.watts == null) return idle;
   if (cad < 10) return { level: 'warn', text: 'START PEDALING', chirp: false };
-  if (seg.kind === 'work' && cad < 60) {
+  if (seg.kind === 'work' && cad < SPIN_LOW_CADENCE) {
     return { level: 'warn', text: `SPIN FASTER (${seg.rpm ?? 85} RPM)`, chirp: false };
   }
   const diff = w - seg.watts;

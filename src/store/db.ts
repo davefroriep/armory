@@ -9,7 +9,7 @@ let dbp: Promise<IDBDatabase> | null = null;
 
 function open(): Promise<IDBDatabase> {
   if (dbp) return dbp;
-  dbp = new Promise((resolve, reject) => {
+  const p = new Promise<IDBDatabase>((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, 2);
     req.onupgradeneeded = () => {
       const db = req.result;
@@ -24,10 +24,28 @@ function open(): Promise<IDBDatabase> {
       mk('lift_ex', { keyPath: 'id' });
       mk('lift_videos', { keyPath: 'id' });
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onclose = () => {
+        if (dbp === p) dbp = null;
+      };
+      db.onversionchange = () => {
+        db.close();
+        if (dbp === p) dbp = null;
+      };
+      resolve(db);
+    };
+    req.onerror = () => {
+      if (dbp === p) dbp = null;
+      reject(req.error);
+    };
+    req.onblocked = () => {
+      if (dbp === p) dbp = null;
+      reject(new Error('IndexedDB open blocked'));
+    };
   });
-  return dbp;
+  dbp = p;
+  return p;
 }
 
 function wrap<T>(req: IDBRequest<T>): Promise<T> {
@@ -43,13 +61,15 @@ async function tx(stores: string[], mode: IDBTransactionMode): Promise<IDBTransa
 
 export async function putMeta(m: WorkoutMeta, emit = true): Promise<void> {
   const t = await tx(['workouts_meta'], 'readwrite');
-  await wrap(t.objectStore('workouts_meta').put(m));
+  t.objectStore('workouts_meta').put(m);
+  await done(t);
   if (emit && m.status === 'saved') metaSaved.emit(m);
 }
 
 export async function putSample(id: string, s: Sample): Promise<void> {
   const t = await tx(['workout_samples'], 'readwrite');
-  await wrap(t.objectStore('workout_samples').put({ id, ...s }));
+  t.objectStore('workout_samples').put({ id, ...s });
+  await done(t);
 }
 
 export async function putSamples(id: string, samples: Sample[]): Promise<void> {
@@ -88,10 +108,7 @@ export async function deleteWorkout(id: string): Promise<void> {
   const t = await tx(['workouts_meta', 'workout_samples'], 'readwrite');
   t.objectStore('workouts_meta').delete(id);
   t.objectStore('workout_samples').delete(IDBKeyRange.bound([id, 0], [id, Infinity]));
-  await new Promise<void>((res, rej) => {
-    t.oncomplete = () => res();
-    t.onerror = () => rej(t.error);
-  });
+  await done(t);
 }
 
 // ---------- generic helpers (lift tracker stores) ----------

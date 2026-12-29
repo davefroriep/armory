@@ -204,9 +204,15 @@ describe('cardioAnalytics helpers', () => {
     expect(classifyIntervalsModality({ id: '2', type: 'Walk', name: 'Ruck · 35 lb' })).toBe('ruck');
     expect(classifyIntervalsModality({ id: '3', type: 'WeightTraining', name: 'Upper 1' })).toBeNull();
 
-    expect(parentHash('#/airbike/history')).toBe('#/');
-    expect(parentHash('#/treadmill/progress')).toBe('#/');
-    expect(parentHash('#/airbike/w/abc123')).toBe('#/airbike');
-    expect(parentHash('#/strength/hr/progress')).toBe('#/');
+    expect(parentHash('#/airbike/history')).toBe('#/airbike');
+    expect(parentHash('#/treadmill/history')).toBe('#/treadmill');
+    expect(parentHash('#/treadmill/progress')).toBe('#/treadmill');
+    expect(parentHash('#/spin/history')).toBe('#/spin');
+    expect(parentHash('#/airbike/w/abc123')).toBe('#/airbike/history');
+    expect(parentHash('#/spin/w/abc123')).toBe('#/spin/history');
+    expect(parentHash('#/treadmill/w/abc123')).toBe('#/treadmill/history');
+    expect(parentHash('#/strength/hr/w/abc123')).toBe('#/strength/hr/history');
+    expect(parentHash('#/strength/hr/history')).toBe('#/strength/hr');
+    expect(parentHash('#/strength/hr/progress')).toBe('#/strength/hr');
   });
 });

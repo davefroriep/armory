@@ -14,6 +14,7 @@ from pathlib import Path
 import queue
 import re
 import shutil
+import struct
 import subprocess
 import threading
 import time
@@ -25,6 +26,30 @@ import numpy as np
 
 
 _SEG_NAME_RE = re.compile(r"^(raw_aud|aud|ref)_(\d+)_(\d+)\.m4a$")
+
+
+def _m4a_audio_signature(path: Path) -> tuple[str, int, int] | None:
+    """Fast (<0.1 ms) MP4/M4A AAC `(codec, channels, sample_rate)` signature via `mp4a` atom."""
+    try:
+        sz = path.stat().st_size
+        if sz < 64:
+            return None
+        with path.open("rb") as fh:
+            head = fh.read(16_384)
+            idx = head.find(b"mp4a")
+            buf = head
+            if (idx < 4 or idx + 30 > len(head)) and sz > 16_384:
+                fh.seek(max(0, sz - 16_384))
+                buf = fh.read(16_384)
+                idx = buf.find(b"mp4a")
+            if idx >= 4 and idx + 30 <= len(buf):
+                channels = struct.unpack(">H", buf[idx + 20 : idx + 22])[0]
+                sample_rate = struct.unpack(">H", buf[idx + 28 : idx + 30])[0]
+                if 1 <= channels <= 8 and 8000 <= sample_rate <= 96000:
+                    return ("aac", int(channels), int(sample_rate))
+    except Exception:
+        return None
+    return None
 
 
 class RoomAudioRecorder:
@@ -534,6 +559,7 @@ class RoomAudioRecorder:
         out_path: Path,
         *,
         apply_sync_offset: bool = True,
+        sync_offset_ms_override: int | None = None,
         extra_roots: Sequence[Path | str] | None = None,
     ) -> bool:
         """Extract wall-clock aligned `[start_ms, end_ms]` PowerConf S330 AAC audio to `out_path`.
@@ -542,7 +568,10 @@ class RoomAudioRecorder:
         audio EARLIER relative to video by seeking forward (`start_ms - sync_offset_ms`) in
         the audio tape, compensating for RTSP video buffer lead vs room mic latency.
         """
-        offset = int(self.sync_offset_ms) if apply_sync_offset else 0
+        if apply_sync_offset:
+            offset = int(sync_offset_ms_override) if sync_offset_ms_override is not None else int(self.sync_offset_ms)
+        else:
+            offset = 0
         s_ms = int(start_ms) - offset
         e_ms = max(s_ms + 500, int(end_ms) - offset)
         dur_sec = max(0.5, (e_ms - s_ms) / 1000.0)
@@ -582,7 +611,8 @@ class RoomAudioRecorder:
             tmp_parts.sort(key=lambda item: (item[0], -item[1]))
 
             # Build strictly non-overlapping, gap-accurate timeline slices covering [s_ms, e_ms]
-            timeline_ops: list[tuple[str, float, float, Path | None]] = []
+            # Tuple: (kind, seek_sec, take_sec, path, file_span_sec)
+            timeline_ops: list[tuple[str, float, float, Path | None, float]] = []
             cur_ms = s_ms
             for ps, pe, p in tmp_parts:
                 if cur_ms >= e_ms - 40:
@@ -592,26 +622,95 @@ class RoomAudioRecorder:
                 if ps > cur_ms + 40:
                     gap_ms = min(e_ms, ps) - cur_ms
                     if gap_ms >= 40:
-                        timeline_ops.append(("gap", 0.0, gap_ms / 1000.0, None))
+                        timeline_ops.append(("gap", 0.0, gap_ms / 1000.0, None, 0.0))
                         cur_ms += gap_ms
                 if cur_ms >= e_ms - 40:
                     break
                 seg_seek_s = max(0.0, (cur_ms - ps) / 1000.0)
                 seg_take_ms = min(pe, e_ms) - cur_ms
                 if seg_take_ms >= 40:
-                    timeline_ops.append(("seg", seg_seek_s, seg_take_ms / 1000.0, p))
+                    file_span_s = max(0.0, (pe - ps) / 1000.0)
+                    timeline_ops.append(("seg", seg_seek_s, seg_take_ms / 1000.0, p, file_span_s))
                     cur_ms += seg_take_ms
 
             if not any(op[0] == "seg" for op in timeline_ops):
                 return False
 
             tmp_out = out_path.with_name(f".aud_{uid}.m4a")
+            concat_txt: Path | None = None
             try:
+                # Fast path (CM-8): stream-copy via FFmpeg concat demuxer when all slices are
+                # gap-free .m4a chunks sharing identical AAC codec, channel count, and sample rate.
+                has_trailing_gap = cur_ms < (e_ms - 250)
+                all_m4a_segs = (
+                    not has_trailing_gap
+                    and all(
+                        op_kind == "seg" and op_path is not None and op_path.suffix.lower() == ".m4a"
+                        for op_kind, _os, _od, op_path, _fs in timeline_ops
+                    )
+                )
+                if all_m4a_segs:
+                    sigs = {
+                        _m4a_audio_signature(op_path)
+                        for _ok, _os, _od, op_path, _fs in timeline_ops
+                        if op_path is not None
+                    }
+                    if len(sigs) == 1 and None not in sigs:
+                        concat_txt = out_path.with_name(f".cat_{uid}.txt")
+                        cat_lines: list[str] = []
+                        for _ok, op_seek, op_dur, op_path, file_span_s in timeline_ops:
+                            assert op_path is not None
+                            esc_p = op_path.resolve().as_posix().replace("'", r"'\''")
+                            cat_lines.append(f"file '{esc_p}'")
+                            if op_seek > 0.04:
+                                cat_lines.append(f"inpoint {op_seek:.3f}")
+                            if file_span_s > 0.1 and (op_seek + op_dur) < (file_span_s - 0.05):
+                                cat_lines.append(f"outpoint {op_seek + op_dur:.3f}")
+                        concat_txt.write_text("\n".join(cat_lines) + "\n", encoding="utf-8")
+                        copy_cmd = [
+                            self.ffmpeg,
+                            "-y",
+                            "-hide_banner",
+                            "-loglevel",
+                            "error",
+                            "-f",
+                            "concat",
+                            "-safe",
+                            "0",
+                            "-i",
+                            str(concat_txt),
+                            "-vn",
+                            "-c:a",
+                            "copy",
+                            "-t",
+                            f"{dur_sec:.3f}",
+                            "-movflags",
+                            "+faststart",
+                            str(tmp_out),
+                        ]
+                        c_res = subprocess.run(
+                            copy_cmd,
+                            capture_output=True,
+                            text=True,
+                            encoding="utf-8",
+                            errors="replace",
+                            timeout=30,
+                        )
+                        if c_res.returncode == 0 and tmp_out.is_file() and tmp_out.stat().st_size > 128:
+                            tmp_out.replace(out_path)
+                            return True
+                        self.log.debug(
+                            "RoomAudio concat stream-copy fallback (%d chunks): %s",
+                            len(timeline_ops),
+                            c_res.stderr.strip(),
+                        )
+                        tmp_out.unlink(missing_ok=True)
+
                 is_simple_contiguous = (
                     len(timeline_ops) == 1 and timeline_ops[0][0] == "seg"
                 )
                 if is_simple_contiguous:
-                    _kind, seg_seek_s, seg_take_s, p = timeline_ops[0]
+                    _kind, seg_seek_s, _seg_take_s, p, _fs = timeline_ops[0]
                     assert p is not None
                     cmd = [
                         self.ffmpeg,
@@ -643,7 +742,7 @@ class RoomAudioRecorder:
                     fc_parts: list[str] = []
                     concat_labels: list[str] = []
                     in_idx = 0
-                    for op_i, (op_kind, op_seek, op_dur, op_path) in enumerate(timeline_ops):
+                    for op_i, (op_kind, op_seek, op_dur, op_path, _fs) in enumerate(timeline_ops):
                         lbl = f"a{op_i}"
                         if op_kind == "gap":
                             fc_parts.append(
@@ -696,6 +795,8 @@ class RoomAudioRecorder:
                 return True
             finally:
                 tmp_out.unlink(missing_ok=True)
+                if concat_txt is not None:
+                    concat_txt.unlink(missing_ok=True)
         finally:
             if tmp_wav is not None:
                 tmp_wav.unlink(missing_ok=True)

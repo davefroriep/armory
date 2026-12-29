@@ -142,6 +142,7 @@ export function createTreadmillController(opts: TreadmillControllerOptions = {})
     checkedAt: 0,
   };
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let debounceResolve: ((ok: boolean) => void) | null = null;
   let lastSentKey = '';
   let gen = 0;
   let disposed = false;
@@ -156,6 +157,11 @@ export function createTreadmillController(opts: TreadmillControllerOptions = {})
     if (debounceTimer) {
       clearTimeout(debounceTimer);
       debounceTimer = null;
+    }
+    if (debounceResolve) {
+      const resolveSuperseded = debounceResolve;
+      debounceResolve = null;
+      resolveSuperseded(false);
     }
   };
 
@@ -251,8 +257,10 @@ export function createTreadmillController(opts: TreadmillControllerOptions = {})
         return sendTargetNow(myGen, cleanMph, cleanInc, key);
       }
       return new Promise<boolean>((resolve) => {
+        debounceResolve = resolve;
         debounceTimer = setTimeout(() => {
           debounceTimer = null;
+          debounceResolve = null;
           void sendTargetNow(myGen, cleanMph, cleanInc, key).then(resolve);
         }, debounceMs);
       });

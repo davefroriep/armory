@@ -226,15 +226,52 @@ class EspNowBridge:
         self.last_rssi: int | None = None
         self.last_error: str | None = None
         self.packets_rx: int = 0
+        self.rx_drops: int = 0
         self.voice_streams: int = 0
         self.hot_mic_packets: int = 0
         self.hot_mic_last_rx_ms: int | None = None
 
         self._seen_keys: dict[str, tuple[int, int, int]] = {}
-        self._streams: dict[int, queue.Queue[np.ndarray | None]] = {}
-        self._stream_created_ms: dict[int, int] = {}
+        self._peer_revs: dict[str, str] = {}
+        self._streams: dict[tuple[str, int], queue.Queue[np.ndarray | None]] = {}
+        self._stream_created_ms: dict[tuple[str, int], int] = {}
+        self._last_stream_mac_by_id: dict[int, str] = {}
         self._port_backoff_until: dict[str, float] = {}
         self._non_dongle_backoff_sec: float = 60.0
+
+    @staticmethod
+    def _normalize_mac(mac: str | None) -> str:
+        raw = str(mac or "").strip().upper().replace("-", ":")
+        if len(raw) == 12 and all(c in "0123456789ABCDEF" for c in raw):
+            return ":".join(raw[i : i + 2] for i in range(0, 12, 2))
+        return raw
+
+    @staticmethod
+    def _mac_to_bytes(mac: str | None) -> bytes | None:
+        norm = EspNowBridge._normalize_mac(mac)
+        parts = norm.split(":")
+        if len(parts) != 6:
+            return None
+        try:
+            return bytes(int(p, 16) for p in parts)
+        except ValueError:
+            return None
+
+    def set_peer_rev(self, mac: str | None, rev: str | None) -> None:
+        """Record real firmware revision reported by a pod (keyed by MAC) for accurate OTA checks."""
+        norm_mac = self._normalize_mac(mac)
+        clean_rev = str(rev or "").strip()
+        if not norm_mac or not clean_rev:
+            return
+        with self._lock:
+            self._peer_revs[norm_mac] = clean_rev
+
+    def get_peer_rev(self, mac: str | None) -> str | None:
+        norm_mac = self._normalize_mac(mac)
+        if not norm_mac:
+            return None
+        with self._lock:
+            return self._peer_revs.get(norm_mac)
 
     def start(self) -> None:
         if not self._allow_hardware:
@@ -260,6 +297,7 @@ class EspNowBridge:
                     pass
             self._streams.clear()
             self._stream_created_ms.clear()
+            self._last_stream_mac_by_id.clear()
 
     def status_dict(self) -> dict[str, Any]:
         now_ms = int(time.time() * 1000)
@@ -285,7 +323,9 @@ class EspNowBridge:
                 "lastRssi": self.last_rssi,
                 "lastError": self.last_error,
                 "packetsRx": int(self.packets_rx),
+                "rxDrops": int(self.rx_drops),
                 "voiceStreams": int(self.voice_streams),
+                "peerRevs": dict(self._peer_revs),
             }
 
     def _write_cmd(self, cmd_type: int, payload: bytes = b"") -> bool:
@@ -302,8 +342,12 @@ class EspNowBridge:
                 self.log.debug("ESP-NOW serial write failed: %s", exc)
                 return False
 
-    def send_stop_audio(self, stream_id: int) -> bool:
-        return self._write_cmd(SER_CMD_STOP_AUDIO, struct.pack("<H", int(stream_id) & 0xFFFF))
+    def send_stop_audio(self, stream_id: int, mac: str | None = None) -> bool:
+        payload = struct.pack("<H", int(stream_id) & 0xFFFF)
+        mac_b = self._mac_to_bytes(mac)
+        if mac_b is not None:
+            payload += mac_b
+        return self._write_cmd(SER_CMD_STOP_AUDIO, payload)
 
     def queue_ota(self, enabled: bool = True) -> dict[str, Any]:
         with self._lock:
@@ -381,6 +425,8 @@ class EspNowBridge:
                                     self.receiver_mac = info.get("mac")
                                     self.receiver_rev = info.get("rev")
                                     self.channel = info.get("ch")
+                                    if "rx_drops" in info:
+                                        self.rx_drops = int(info.get("rx_drops") or 0)
                                     self.ota_queued = bool(info.get("ota_queued", False))
                                     self.last_error = None
                                 return ser
@@ -477,6 +523,14 @@ class EspNowBridge:
                 self.receiver_mac = info.get("mac") or self.receiver_mac
                 self.receiver_rev = info.get("rev") or self.receiver_rev
                 self.channel = info.get("ch") if info.get("ch") is not None else self.channel
+                if "rx_drops" in info:
+                    self.rx_drops = int(info.get("rx_drops") or 0)
+                if isinstance(info.get("peer_revs"), dict):
+                    for pmac, prev_rev in info["peer_revs"].items():
+                        nm = self._normalize_mac(str(pmac))
+                        cr = str(prev_rev or "").strip()
+                        if nm and cr:
+                            self._peer_revs[nm] = cr
                 if "ota_queued" in info:
                     self.ota_queued = bool(info.get("ota_queued"))
                 if "sleep_queued" in info:
@@ -516,6 +570,7 @@ class EspNowBridge:
             hot_mic_flag = bool(flags & 0x08)
             true_ptt_flag = bool(flags & 0x10)
             batt_v, batt_pct = mv_to_batt_pct(batt_mv if adc_valid else 0)
+            peer_rev = self.get_peer_rev(mac_str)
             meta: dict[str, Any] = {
                 "source": "armoryclicker_espnow",
                 "transport": clicker_mode or "espnow_ptt",
@@ -532,26 +587,31 @@ class EspNowBridge:
                 "mic_ready": mic_ready,
                 "batt_pct": batt_pct,
                 "batt_source": "adc_a0" if (adc_valid and batt_v > 0) else "estimate",
-                "rev": "Rev v3.4.0",
                 "usb_plugged": False,
             }
+            if peer_rev:
+                meta["rev"] = peer_rev
             if batt_v > 0:
                 meta["batt_v"] = batt_v
 
             if action == "voice" and stream_id > 0:
+                stream_key = (mac_str, int(stream_id))
                 q: queue.Queue[np.ndarray | None] = queue.Queue(maxsize=240)
                 with self._lock:
-                    stale = [sid for sid, ts0 in self._stream_created_ms.items() if (now_ms - ts0) > 15_000]
-                    for sid in stale:
-                        old_q = self._streams.pop(sid, None)
-                        self._stream_created_ms.pop(sid, None)
+                    stale = [sk for sk, ts0 in self._stream_created_ms.items() if (now_ms - ts0) > 15_000]
+                    for sk in stale:
+                        old_q = self._streams.pop(sk, None)
+                        self._stream_created_ms.pop(sk, None)
+                        if self._last_stream_mac_by_id.get(sk[1]) == sk[0]:
+                            self._last_stream_mac_by_id.pop(sk[1], None)
                         if old_q is not None:
                             try:
                                 old_q.put_nowait(None)
                             except Exception:
                                 pass
-                    self._streams[stream_id] = q
-                    self._stream_created_ms[stream_id] = now_ms
+                    self._streams[stream_key] = q
+                    self._stream_created_ms[stream_key] = now_ms
+                    self._last_stream_mac_by_id[int(stream_id)] = mac_str
                     self.voice_streams += 1
 
                 def _iter_pcm():
@@ -566,13 +626,23 @@ class EspNowBridge:
                             yield blk
                     finally:
                         with self._lock:
-                            self._streams.pop(stream_id, None)
-                            self._stream_created_ms.pop(stream_id, None)
+                            if self._streams.get(stream_key) is q:
+                                self._streams.pop(stream_key, None)
+                                self._stream_created_ms.pop(stream_key, None)
+                            if self._last_stream_mac_by_id.get(int(stream_id)) == mac_str:
+                                self._last_stream_mac_by_id.pop(int(stream_id), None)
+
+                def _stop_cb(sid: int = stream_id, m: str = mac_str) -> None:
+                    fn = self.send_stop_audio
+                    if getattr(fn, "__func__", None) is EspNowBridge.send_stop_audio:
+                        fn(sid, mac=m)
+                    else:
+                        fn(sid)
 
                 cb_v = self._on_voice_cb
                 if callable(cb_v):
                     try:
-                        cb_v(stream_id, _iter_pcm(), meta, lambda sid=stream_id: self.send_stop_audio(sid))
+                        cb_v(stream_id, _iter_pcm(), meta, _stop_cb)
                     except Exception as exc:
                         self.log.warning("ESP-NOW voice dispatch failed: %s", exc)
             elif action in ("check", "record", "undo"):
@@ -594,6 +664,11 @@ class EspNowBridge:
         if frame_type == SER_FRAME_AUDIO and len(payload) >= 8:
             stream_id, _chunk_seq, pred, step_idx, n_bytes = struct.unpack("<HHhBB", payload[:8])
             data = payload[8 : 8 + n_bytes]
+            mac_str = (
+                ":".join(f"{b:02X}" for b in payload[8 + n_bytes : 8 + n_bytes + 6])
+                if len(payload) >= (8 + n_bytes + 6)
+                else ""
+            )
             with self._lock:
                 self.packets_rx += 1
                 self.last_rx_ms = now_ms
@@ -603,22 +678,33 @@ class EspNowBridge:
                     self.clicker_mode = "espnow_hot"
                     q = None
                 else:
-                    q = self._streams.get(stream_id)
+                    q = None
+                    if mac_str:
+                        q = self._streams.get((mac_str, int(stream_id)))
+                    else:
+                        fallback_mac = self._last_stream_mac_by_id.get(int(stream_id))
+                        if fallback_mac:
+                            q = self._streams.get((fallback_mac, int(stream_id)))
+                        if q is None:
+                            for sk, cand_q in self._streams.items():
+                                if sk[1] == int(stream_id):
+                                    q = cand_q
+                                    break
             if len(data) > 0:
                 if stream_id == ESPNOW_HOT_STREAM_ID:
                     cb_h = self._on_hot_mic_cb
                     if callable(cb_h):
                         pcm = decode_ima_adpcm_block(pred, step_idx, data)
                         try:
-                            cb_h(
-                                pcm,
-                                {
-                                    "source": "armoryclicker_hot",
-                                    "transport": "espnow_hot",
-                                    "tsMs": now_ms,
-                                    "rssi": self.last_rssi,
-                                },
-                            )
+                            hot_meta: dict[str, Any] = {
+                                "source": "armoryclicker_hot",
+                                "transport": "espnow_hot",
+                                "tsMs": now_ms,
+                                "rssi": self.last_rssi,
+                            }
+                            if mac_str:
+                                hot_meta["mac"] = mac_str
+                            cb_h(pcm, hot_meta)
                         except Exception as exc:
                             self.log.debug("ESP-NOW hot-mic dispatch failed: %s", exc)
                 elif q is not None:
@@ -631,11 +717,27 @@ class EspNowBridge:
 
         if frame_type == SER_FRAME_AUDIO_END and len(payload) >= 7:
             stream_id, _total_chunks, _batt_mv, _reason = struct.unpack("<HHHB", payload[:7])
+            mac_str = ":".join(f"{b:02X}" for b in payload[7:13]) if len(payload) >= 13 else ""
             with self._lock:
                 self.packets_rx += 1
                 self.last_rx_ms = now_ms
-                q = self._streams.pop(stream_id, None)
-                self._stream_created_ms.pop(stream_id, None)
+                target_key: tuple[str, int] | None = None
+                if mac_str:
+                    target_key = (mac_str, int(stream_id))
+                else:
+                    fallback_mac = self._last_stream_mac_by_id.get(int(stream_id))
+                    if fallback_mac and (fallback_mac, int(stream_id)) in self._streams:
+                        target_key = (fallback_mac, int(stream_id))
+                    else:
+                        for sk in list(self._streams.keys()):
+                            if sk[1] == int(stream_id):
+                                target_key = sk
+                                break
+                q = self._streams.pop(target_key, None) if target_key is not None else None
+                if target_key is not None:
+                    self._stream_created_ms.pop(target_key, None)
+                    if self._last_stream_mac_by_id.get(int(stream_id)) == target_key[0]:
+                        self._last_stream_mac_by_id.pop(int(stream_id), None)
             if q is not None:
                 try:
                     q.put_nowait(None)

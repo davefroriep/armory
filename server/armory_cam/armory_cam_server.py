@@ -67,6 +67,11 @@ except ImportError:
     from espnow_bridge import EspNowBridge
 
 try:
+    from .adb_pool import AdbDevicePool, parse_serial_host_port, tcp_port_open, wait_for_tcp_port
+except ImportError:
+    from adb_pool import AdbDevicePool, parse_serial_host_port, tcp_port_open, wait_for_tcp_port
+
+try:
     from .dual_mic_dsp import analyze_stereo_clip, summarize_ab_clips
 except ImportError:
     from dual_mic_dsp import analyze_stereo_clip, summarize_ab_clips
@@ -516,13 +521,13 @@ def build_h264_video_enc_args(
     if use_nvenc:
         if mode == "share":
             return [
-                "-c:v", "h264_nvenc", "-preset", "p7", "-rc", "vbr", "-cq", "17",
-                "-b:v", "0", "-maxrate", "10000k", "-bufsize", "20000k", "-pix_fmt", "yuv420p",
+                "-c:v", "h264_nvenc", "-preset", "p7", "-rc", "vbr", "-cq", "18",
+                "-b:v", "0", "-maxrate", "7000k", "-bufsize", "14000k", "-pix_fmt", "yuv420p",
             ], True
         if mode == "peek":
             return [
-                "-c:v", "h264_nvenc", "-preset", "p7", "-rc", "vbr", "-cq", "17",
-                "-b:v", "0", "-maxrate", "10000k", "-bufsize", "20000k", "-g", "24", "-bf", "0", "-pix_fmt", "yuv420p",
+                "-c:v", "h264_nvenc", "-preset", "p7", "-rc", "vbr", "-cq", "18",
+                "-b:v", "0", "-maxrate", "7000k", "-bufsize", "14000k", "-g", "24", "-bf", "0", "-pix_fmt", "yuv420p",
             ], True
         if mode == "live":
             return [
@@ -546,15 +551,15 @@ def build_h264_video_enc_args(
                 "-b:v", "0", "-g", "24", "-bf", "0", "-pix_fmt", "yuv420p",
             ], True
         return [
-            "-c:v", "h264_nvenc", "-preset", "p7", "-rc", "vbr", "-cq", "15",
-            "-b:v", "0", "-g", "15", "-bf", "0", "-pix_fmt", "yuv420p",
+            "-c:v", "h264_nvenc", "-preset", "p7", "-rc", "vbr", "-cq", "19",
+            "-b:v", "0", "-maxrate", "6500k", "-bufsize", "13000k", "-g", "15", "-bf", "0", "-pix_fmt", "yuv420p",
         ], True
 
     t_args = ["-threads", str(int(max_threads))] if max_threads > 0 else []
     if mode == "share":
         return [
             "-c:v", "libx264", "-preset", "medium", "-threads", str(int(max_threads) if max_threads > 0 else 4),
-            "-crf", "18", "-maxrate", "10000k", "-bufsize", "20000k", "-pix_fmt", "yuv420p",
+            "-crf", "18", "-maxrate", "7000k", "-bufsize", "14000k", "-pix_fmt", "yuv420p",
         ], False
     if mode == "peekseg":
         return [
@@ -564,7 +569,7 @@ def build_h264_video_enc_args(
     if mode == "peek":
         return [
             "-c:v", "libx264", "-preset", "medium", "-threads", str(int(max_threads) if max_threads > 0 else 4),
-            "-crf", "18", "-maxrate", "10000k", "-bufsize", "20000k", "-g", "24", "-bf", "0", "-pix_fmt", "yuv420p",
+            "-crf", "18", "-maxrate", "7000k", "-bufsize", "14000k", "-g", "24", "-bf", "0", "-pix_fmt", "yuv420p",
         ], False
     if mode == "live":
         return [
@@ -575,10 +580,15 @@ def build_h264_video_enc_args(
         return [
             "-c:v", "libx264", *t_args, "-preset", "ultrafast", "-crf", "28", "-pix_fmt", "yuv420p",
         ], False
-    crf = "25" if mode == "fast" else "18"
+    if mode == "fast":
+        return [
+            "-c:v", "libx264", *t_args, "-preset", "superfast", "-g", "15",
+            "-keyint_min", "15", "-sc_threshold", "0", "-bf", "0", "-crf", "25", "-pix_fmt", "yuv420p",
+        ], False
     return [
         "-c:v", "libx264", *t_args, "-preset", "superfast", "-g", "15",
-        "-keyint_min", "15", "-sc_threshold", "0", "-bf", "0", "-crf", crf, "-pix_fmt", "yuv420p",
+        "-keyint_min", "15", "-sc_threshold", "0", "-bf", "0", "-crf", "19",
+        "-maxrate", "6500k", "-bufsize", "13000k", "-pix_fmt", "yuv420p",
     ], False
 
 
@@ -1999,6 +2009,7 @@ def deflicker_rolling_led_mp4(
     timeout_sec: int = 120,
     low_priority: bool = False,
     max_threads: int = 0,
+    nvenc_sem: threading.Semaphore | None = None,
 ) -> dict[str, Any]:
     """Automatically remove 5 Hz rolling-shutter LED horizontal bands with zero motion blur.
 
@@ -2017,142 +2028,229 @@ def deflicker_rolling_led_mp4(
     p2p = float(metrics.get("ledP2p", 0.0))
     fps = float(metrics.get("fps", 25.0))
     f_peak = float(metrics.get("fPeakHz", 5.0)) or 5.0
-    if amp5 < min_amp5 or p2p < min_p2p or fps < 12.0:
-        return {"filtered": False, "before": metrics}
+    # 24fps Thingino cameras have 120 Hz / 24 fps = 5.0 exact cycles/frame (0 Hz temporal beat),
+    # so require a strictly higher flicker floor to avoid false-triggering a +15s re-encode.
+    is_24fps_cam = abs(fps - 24.0) <= 0.4
+    eff_min_amp5 = max(min_amp5, 1.0) if is_24fps_cam else min_amp5
+    eff_min_p2p = max(min_p2p, 4.5) if is_24fps_cam else min_p2p
+    if amp5 < eff_min_amp5 or p2p < eff_min_p2p or fps < 12.0:
+        return {"filtered": False, "before": metrics, **({"skipped": "24fps_clean"} if is_24fps_cam else {})}
 
     k = max(3, min(12, int(round(fps / f_peak))))
     half = k // 2
-    cap = cv2.VideoCapture(str(mp4_path))
-    if not cap.isOpened():
-        return {"filtered": False, "before": metrics, "error": "open_failed"}
-
     tmp_out = mp4_path.with_name(f".{mp4_path.stem}.deflicker_{uuid.uuid4().hex[:6]}.mp4")
-    proc: subprocess.Popen[bytes] | None = None
+    last_err = ""
+    written = 0
     try:
-        ok, first_bgr = cap.read()
-        if not ok or first_bgr is None:
+        cap_probe = cv2.VideoCapture(str(mp4_path))
+        if not cap_probe.isOpened():
+            return {"filtered": False, "before": metrics, "error": "open_failed"}
+        try:
+            ok_p, first_probe = cap_probe.read()
+        finally:
+            cap_probe.release()
+        if not ok_p or first_probe is None:
             return {"filtered": False, "before": metrics, "error": "empty_video"}
-        h, w = first_bgr.shape[:2]
+        h, w = first_probe.shape[:2]
         if w < 16 or h < 16 or (w % 2) != 0 or (h % 2) != 0:
             return {"filtered": False, "before": metrics, "error": "odd_dims"}
 
         ky = max(5, int(round(h * 0.03)) | 1)
         col_step = 4 if w >= 320 else 1
-        enc_args, _ = build_h264_video_enc_args(
-            ffmpeg_bin,
-            quality="best",
-            max_threads=max_threads,
-            force_cpu=(w < 160 or h < 64),
-        )
-        cmd = [
-            ffmpeg_bin,
-            "-y",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-f",
-            "rawvideo",
-            "-pix_fmt",
-            "yuv420p",
-            "-s",
-            f"{w}x{h}",
-            "-r",
-            f"{fps:.6f}",
-            "-i",
-            "pipe:0",
-            "-i",
-            str(mp4_path),
-            "-map",
-            "0:v:0",
-            "-map",
-            "1:a?",
-            *enc_args,
-            "-c:a",
-            "copy",
-            "-movflags",
-            "+faststart",
-            str(tmp_out),
-        ]
-        popen_kwargs: dict[str, Any] = {
-            "stdin": subprocess.PIPE,
-            "stdout": subprocess.DEVNULL,
-            "stderr": subprocess.PIPE,
-        }
-        if low_priority:
-            popen_kwargs.update(_subprocess_priority_kwargs("below_normal"))
-        else:
-            popen_kwargs.update(_subprocess_no_window_kwargs())
-        proc = subprocess.Popen(cmd, **popen_kwargs)
-        assert proc.stdin is not None and proc.stderr is not None
+        base_force_cpu = bool(w < 160 or h < 64)
+        cpu_attempts = (True,) if base_force_cpu else (False, True)
+        encode_ok = False
 
-        def emit_frame(yuv_buf: np.ndarray, rmed: np.ndarray, baseline: np.ndarray) -> None:
-            band = (rmed - baseline).astype(np.float32)
-            band = cv2.GaussianBlur(band.reshape(-1, 1), (1, ky), 0).ravel()
-            np.clip(band, -20.0, 20.0, out=band)
-            y_plane = yuv_buf[:h, :]
-            y_corr = np.clip(y_plane.astype(np.float32) - band[:, None], 0.0, 255.0).astype(np.uint8)
-            out_yuv = yuv_buf.copy()
-            out_yuv[:h, :] = y_corr
-            assert proc is not None and proc.stdin is not None
-            proc.stdin.write(out_yuv.tobytes())
-
-        buf: deque[tuple[np.ndarray, np.ndarray]] = deque()
-        rmed_sum = np.zeros(h, dtype=np.float64)
-        last_full_baseline: np.ndarray | None = None
-        written = 0
-        leading_flushed = False
-
-        def push_bgr(bgr: np.ndarray) -> None:
-            nonlocal leading_flushed, written, last_full_baseline
-            yuv = cv2.cvtColor(bgr, cv2.COLOR_BGR2YUV_I420)
-            rmed = np.median(yuv[:h, ::col_step], axis=1).astype(np.float32)
-            buf.append((yuv, rmed))
-            rmed_sum[:] += rmed
-            if len(buf) == k:
-                baseline = (rmed_sum / float(k)).astype(np.float32)
-                last_full_baseline = baseline
-                if not leading_flushed:
-                    for idx in range(half + 1):
-                        emit_frame(buf[idx][0], buf[idx][1], baseline)
-                        written += 1
-                    leading_flushed = True
-                else:
-                    emit_frame(buf[half][0], buf[half][1], baseline)
-                    written += 1
-                _, old_rmed = buf.popleft()
-                rmed_sum[:] -= old_rmed
-
-        push_bgr(first_bgr)
-        while True:
-            ok, frm = cap.read()
-            if not ok or frm is None:
-                break
-            if frm.shape[0] != h or frm.shape[1] != w:
-                frm = cv2.resize(frm, (w, h), interpolation=cv2.INTER_AREA)
-            push_bgr(frm)
-        cap.release()
-
-        # Drain remaining buffered tail frames using the final exact-period k-frame baseline
-        if buf:
-            baseline = (
-                last_full_baseline
-                if last_full_baseline is not None
-                else (rmed_sum / float(len(buf))).astype(np.float32)
+        for force_cpu in cpu_attempts:
+            tmp_out.unlink(missing_ok=True)
+            enc_args, used_nvenc = build_h264_video_enc_args(
+                ffmpeg_bin,
+                quality="best",
+                max_threads=max_threads,
+                force_cpu=force_cpu,
             )
-            start_idx = half if leading_flushed else 0
-            for idx in range(start_idx, len(buf)):
-                emit_frame(buf[idx][0], buf[idx][1], baseline)
-                written += 1
+            cmd = [
+                ffmpeg_bin,
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "yuv420p",
+                "-s",
+                f"{w}x{h}",
+                "-r",
+                f"{fps:.6f}",
+                "-i",
+                "pipe:0",
+                "-i",
+                str(mp4_path),
+                "-map",
+                "0:v:0",
+                "-map",
+                "1:a?",
+                *enc_args,
+                "-c:a",
+                "copy",
+                "-movflags",
+                "+faststart",
+                str(tmp_out),
+            ]
+            popen_kwargs: dict[str, Any] = {
+                "stdin": subprocess.PIPE,
+                "stdout": subprocess.DEVNULL,
+                "stderr": subprocess.PIPE,
+            }
+            if low_priority:
+                popen_kwargs.update(_subprocess_priority_kwargs("below_normal"))
+            else:
+                popen_kwargs.update(_subprocess_no_window_kwargs())
 
-        proc.stdin.close()
-        err_bytes = proc.stderr.read()
-        proc.stderr.close()
-        rc = proc.wait(timeout=timeout_sec)
-        if rc != 0 or not tmp_out.is_file() or tmp_out.stat().st_size < 1000:
+            cap = cv2.VideoCapture(str(mp4_path))
+            if not cap.isOpened():
+                return {"filtered": False, "before": metrics, "error": "open_failed"}
+            proc: subprocess.Popen[bytes] | None = None
+            err_tail: deque[str] = deque(maxlen=16)
+            err_t: threading.Thread | None = None
+            sem_acquired = False
+            written = 0
+            try:
+                if used_nvenc and nvenc_sem is not None:
+                    nvenc_sem.acquire()
+                    sem_acquired = True
+                ok_f, first_bgr = cap.read()
+                if not ok_f or first_bgr is None:
+                    return {"filtered": False, "before": metrics, "error": "empty_video"}
+                proc = subprocess.Popen(cmd, **popen_kwargs)
+                _assign_child_to_job(proc)
+                assert proc.stdin is not None and proc.stderr is not None
+
+                def _drain_stderr(pipe=proc.stderr, sink=err_tail) -> None:
+                    try:
+                        for raw_ln in pipe:
+                            txt = raw_ln.decode("utf-8", errors="replace").strip()
+                            if txt:
+                                sink.append(txt)
+                    except Exception:
+                        pass
+                    finally:
+                        try:
+                            pipe.close()
+                        except Exception:
+                            pass
+
+                err_t = threading.Thread(target=_drain_stderr, name="armory-deflicker-err", daemon=True)
+                err_t.start()
+
+                def emit_frame(yuv_buf: np.ndarray, rmed: np.ndarray, baseline: np.ndarray) -> None:
+                    band = (rmed - baseline).astype(np.float32)
+                    band = cv2.GaussianBlur(band.reshape(-1, 1), (1, ky), 0).ravel()
+                    np.clip(band, -20.0, 20.0, out=band)
+                    y_plane = yuv_buf[:h, :]
+                    y_corr = np.clip(y_plane.astype(np.float32) - band[:, None], 0.0, 255.0).astype(np.uint8)
+                    out_yuv = yuv_buf.copy()
+                    out_yuv[:h, :] = y_corr
+                    assert proc is not None and proc.stdin is not None
+                    proc.stdin.write(out_yuv.tobytes())
+
+                buf: deque[tuple[np.ndarray, np.ndarray]] = deque()
+                rmed_sum = np.zeros(h, dtype=np.float64)
+                last_full_baseline: np.ndarray | None = None
+                leading_flushed = False
+
+                def push_bgr(bgr: np.ndarray) -> None:
+                    nonlocal leading_flushed, written, last_full_baseline
+                    yuv = cv2.cvtColor(bgr, cv2.COLOR_BGR2YUV_I420)
+                    rmed = np.median(yuv[:h, ::col_step], axis=1).astype(np.float32)
+                    buf.append((yuv, rmed))
+                    rmed_sum[:] += rmed
+                    if len(buf) == k:
+                        baseline = (rmed_sum / float(k)).astype(np.float32)
+                        last_full_baseline = baseline
+                        if not leading_flushed:
+                            for idx in range(half + 1):
+                                emit_frame(buf[idx][0], buf[idx][1], baseline)
+                                written += 1
+                            leading_flushed = True
+                        else:
+                            emit_frame(buf[half][0], buf[half][1], baseline)
+                            written += 1
+                        _, old_rmed = buf.popleft()
+                        rmed_sum[:] -= old_rmed
+
+                pipe_err: Exception | None = None
+                try:
+                    push_bgr(first_bgr)
+                    while True:
+                        ok, frm = cap.read()
+                        if not ok or frm is None:
+                            break
+                        if frm.shape[0] != h or frm.shape[1] != w:
+                            frm = cv2.resize(frm, (w, h), interpolation=cv2.INTER_AREA)
+                        push_bgr(frm)
+                    if buf:
+                        baseline = (
+                            last_full_baseline
+                            if last_full_baseline is not None
+                            else (rmed_sum / float(len(buf))).astype(np.float32)
+                        )
+                        start_idx = half if leading_flushed else 0
+                        for idx in range(start_idx, len(buf)):
+                            emit_frame(buf[idx][0], buf[idx][1], baseline)
+                            written += 1
+                except (BrokenPipeError, OSError) as exc:
+                    pipe_err = exc
+                finally:
+                    cap.release()
+
+                try:
+                    if proc.stdin is not None:
+                        proc.stdin.close()
+                except Exception:
+                    pass
+                rc = proc.wait(timeout=timeout_sec)
+                if err_t is not None:
+                    err_t.join(timeout=2.0)
+                if pipe_err is None and rc == 0 and tmp_out.is_file() and tmp_out.stat().st_size >= 1000:
+                    encode_ok = True
+                    break
+                err_txt = " | ".join(err_tail).strip() or (str(pipe_err) if pipe_err else f"ffmpeg_rc_{rc}")
+                last_err = err_txt
+                if not used_nvenc:
+                    break
+                logging.getLogger("armory-cam").warning(
+                    "NVENC deflicker failed for %s, retrying on CPU: %s", mp4_path.name, err_txt[:160]
+                )
+            except Exception as exc:
+                last_err = str(exc)
+                if proc is not None and proc.poll() is None:
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=5)
+                    except Exception:
+                        pass
+                if not used_nvenc:
+                    break
+            finally:
+                cap.release()
+                if proc is not None and proc.poll() is None:
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=5)
+                    except Exception:
+                        pass
+                if err_t is not None and err_t.is_alive():
+                    err_t.join(timeout=1.0)
+                if sem_acquired and nvenc_sem is not None:
+                    nvenc_sem.release()
+
+        if not encode_ok:
             return {
                 "filtered": False,
                 "before": metrics,
-                "error": err_bytes.decode("utf-8", "replace").strip() or f"ffmpeg_rc_{rc}",
+                "error": last_err or "deflicker_encode_failed",
             }
         for _attempt in range(12):
             try:
@@ -2176,15 +2274,8 @@ def deflicker_rolling_led_mp4(
             "before": metrics,
         }
     except Exception as exc:
-        if proc is not None and proc.poll() is None:
-            try:
-                proc.kill()
-                proc.wait(timeout=5)
-            except Exception:
-                pass
         return {"filtered": False, "before": metrics, "error": str(exc)}
     finally:
-        cap.release()
         tmp_out.unlink(missing_ok=True)
 
 
@@ -2663,6 +2754,7 @@ class FireTvAdbController:
         self.state_lock = threading.RLock()
         self.lock = self.state_lock
         self.op_lock = threading.Lock()
+        self.pool = AdbDevicePool()
         self.adb_state = "unconfigured"
         self.last_model = ""
         self.last_action = ""
@@ -2675,10 +2767,19 @@ class FireTvAdbController:
         self.pending_sleep_at_ms: int | None = None
         self.pending_sleep_reason = ""
         self._wake_in_flight = False
+        self._last_wake_trigger_mono = 0.0
         self._last_wake_fail_mono = 0.0
         self._sleep_retry_count = 0
         self._no_deep_sleep_mono: dict[str, float] = {}
         self._wb_settings_mono: dict[tuple[str, bool], float] = {}
+
+    def session(self, serial: str, *, idle_disconnect_sec: float | None = None):
+        """Serialize per-serial ADB ownership via the shared AdbDevicePool."""
+        return self.pool.session(
+            serial,
+            disconnect_fn=self.disconnect_serial,
+            idle_disconnect_sec=idle_disconnect_sec,
+        )
 
     @staticmethod
     def _default_runner(cmd: list[str], timeout: float) -> tuple[int, str, str]:
@@ -2721,6 +2822,7 @@ class FireTvAdbController:
     def disconnect_serial(self, serial: str) -> None:
         """Close idle ADB TCP socket cleanly so targets entering sleep do not wedge adbd."""
         if serial:
+            self.pool.cancel_idle_disconnect(serial)
             self._run(["disconnect", serial], timeout=3.0)
 
     def _probe_tcp_adbd_locked(self, serial: str) -> bool:
@@ -2803,16 +2905,12 @@ class FireTvAdbController:
         return f"Fire TV unreachable at {ser}: {detail}"
 
     def _connect_and_status(self, serial: str, *, reset_offline: bool = False) -> tuple[str, str]:
-        is_real = self._runner == self._default_runner
-        if is_real and not reset_offline and ":" in serial:
-            host, _, port_s = serial.rpartition(":")
-            if host and port_s.isdigit():
-                try:
-                    with socket.create_connection((host, int(port_s)), timeout=0.45):
-                        pass
-                except OSError:
-                    return "offline", f"TCP {serial} unreachable (450ms fast-check)"
-        if reset_offline:
+        is_real = self._runner == FireTvAdbController._default_runner
+        if is_real:
+            host, port = parse_serial_host_port(serial)
+            if host and port is not None and not tcp_port_open(host, port, timeout=0.45):
+                return "offline", f"TCP {serial} unreachable (450ms fast-check)"
+        elif reset_offline:
             self._evict_serial(serial)
         for attempt in range(2):
             rc_c, out_c, err_c = self._run(["connect", serial], timeout=6.0)
@@ -2837,7 +2935,10 @@ class FireTvAdbController:
                     return "unauthorized", combined_c
                 status = "offline"
                 detail = combined_c or err_d.strip() or out_d.strip() or f"rc={rc_c}/{rc_d}"
-            if attempt == 0 and not reset_offline and "already connected" in comb_low:
+            if attempt == 0 and (
+                (is_real and (reset_offline or "already connected" in comb_low))
+                or (not is_real and not reset_offline and "already connected" in comb_low)
+            ):
                 self._evict_serial(serial)
                 continue
             if rc_c == 124:
@@ -2859,7 +2960,7 @@ class FireTvAdbController:
                     "model": "",
                     "message": 'Enter the 32" Fire TV IP address first.',
                 }
-        with self.op_lock:
+        with self.op_lock, self.session(ser):
             st, detail = self._connect_and_status(ser)
             if st == "device":
                 try:
@@ -2915,7 +3016,7 @@ class FireTvAdbController:
         safe_url = shlex.quote(wallboard_url)
         if cfg.display_client == "armory":
             return [
-                "-s", ser, "shell", "am", "start", "-W", "-a", "android.intent.action.VIEW",
+                "-s", ser, "shell", "am", "start", "-a", "android.intent.action.VIEW",
                 "-d", safe_url, "-n", "com.froriep.armorywallboard/.WallboardActivity",
             ]
         if cfg.display_client == "fully":
@@ -2932,9 +3033,70 @@ class FireTvAdbController:
                 ]
             return ["-s", ser, "shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", safe_url]
         return [
-            "-s", ser, "shell", "am", "start", "-W", "-a", "android.intent.action.VIEW",
+            "-s", ser, "shell", "am", "start", "-a", "android.intent.action.VIEW",
             "-d", safe_url, "-n", "com.amazon.cloud9/.BrowserActivity",
         ]
+
+    def _wake_and_launch_connected_locked(
+        self,
+        cfg: WallboardConfig,
+        wallboard_url: str,
+        ser: str,
+        *,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        """Finish wakeup + settings + Wallboard launch on an already-connected ADB session."""
+        rc_w, out_w, err_w = self._run(["-s", ser, "shell", "input", "keyevent", "KEYCODE_WAKEUP"], timeout=5.0)
+        if rc_w != 0:
+            msg = f"Wake keyevent failed: {(err_w or out_w).strip()}"
+            with self.state_lock:
+                self.adb_state = "offline"
+                self.last_error = msg
+                self._last_wake_fail_mono = time.monotonic()
+            return {"ok": False, "configured": True, "state": "offline", "serial": ser, "message": msg}
+
+        if self.settle_sec > 0:
+            time.sleep(self.settle_sec)
+
+        self._apply_wallboard_tv_settings(ser, suppress_screensaver=cfg.suppress_screensaver)
+
+        rc_l, out_l, err_l = self._run(self._launch_cmd(cfg, wallboard_url, ser), timeout=8.0)
+        if cfg.display_client == "silk" and (rc_l != 0 or "Error" in f"{out_l}\n{err_l}"):
+            rc_l, out_l, err_l = self._run(
+                ["-s", ser, "shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", shlex.quote(wallboard_url), "-p", "com.amazon.cloud9"],
+                timeout=8.0,
+            )
+
+        if rc_l != 0:
+            msg = f"Awoke TV but browser launch failed: {(err_l or out_l).strip()}"
+            with self.state_lock:
+                self.adb_state = "ready"
+                self.last_error = msg
+                self._last_wake_fail_mono = time.monotonic()
+            return {"ok": False, "configured": True, "state": "ready", "serial": ser, "message": msg}
+
+        with self.state_lock:
+            self.pending_sleep_at_ms = None
+            self.pending_sleep_reason = ""
+            self._sleep_retry_count = 0
+            self.tv_awake_requested = True
+            self.manual_sleep_active = False
+            self.last_wake_ms = int(time.time() * 1000)
+            self.last_wake_was_manual = bool(force)
+            self.standby_since_ms = None
+            self.adb_state = "awake"
+            self.last_action = f"wake -> {cfg.display_client}"
+            self.last_error = ""
+            self._last_wake_fail_mono = 0.0
+            cur_model = self.last_model
+        return {
+            "ok": True,
+            "configured": True,
+            "state": "awake",
+            "serial": ser,
+            "model": cur_model,
+            "message": f"Awoke {cur_model or ser} & opened {cfg.display_client}",
+        }
 
     def ensure_awake_and_launched(self, cfg: WallboardConfig, wallboard_url: str) -> dict[str, Any]:
         """Wake and launch Wallboard only if it is not already awake with display ON and target app resumed."""
@@ -2951,24 +3113,38 @@ class FireTvAdbController:
             expected_pkg = cfg.custom_component.strip().split("/", 1)[0].strip()
 
         already_ready = False
-        with self.op_lock:
-            st, _detail = self._connect_and_status(ser)
-            if st == "device":
-                try:
-                    probe_cmd = (
-                        "dumpsys power | grep -E 'mWakefulness|Display Power'; "
-                        "echo '---ACT---'; "
-                        "dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity'"
-                    )
-                    rc, out, _ = self._run(["-s", ser, "shell", probe_cmd], timeout=4.5)
-                    if rc == 0 and out:
-                        pwr_part, _, act_part = out.partition("---ACT---")
-                        is_on = "Display Power: state=ON" in pwr_part and "mWakefulness=Awake" in pwr_part
-                        pkg_ok = (not expected_pkg) or (expected_pkg in act_part)
-                        if is_on and pkg_ok:
-                            already_ready = True
-                finally:
-                    self.disconnect_serial(ser)
+        connected_wake_res: dict[str, Any] | None = None
+        with self.state_lock:
+            self._wake_in_flight = True
+        try:
+            with self.op_lock, self.session(ser):
+                st, _detail = self._connect_and_status(ser)
+                if st == "device":
+                    try:
+                        probe_cmd = (
+                            "dumpsys power | grep -E 'mWakefulness|Display Power'; "
+                            "echo '---ACT---'; "
+                            "dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity'"
+                        )
+                        rc, out, _ = self._run(["-s", ser, "shell", probe_cmd], timeout=4.5)
+                        if rc == 0 and out:
+                            pwr_part, _, act_part = out.partition("---ACT---")
+                            is_on = "Display Power: state=ON" in pwr_part and "mWakefulness=Awake" in pwr_part
+                            pkg_ok = (not expected_pkg) or (expected_pkg in act_part)
+                            if is_on and pkg_ok:
+                                already_ready = True
+                        if not already_ready:
+                            connected_wake_res = self._wake_and_launch_connected_locked(
+                                cfg, wallboard_url, ser, force=True
+                            )
+                    finally:
+                        self.disconnect_serial(ser)
+        finally:
+            with self.state_lock:
+                self._wake_in_flight = False
+
+        if connected_wake_res is not None:
+            return connected_wake_res
 
         if already_ready:
             now_ms = int(time.time() * 1000)
@@ -3037,14 +3213,25 @@ class FireTvAdbController:
             self._wake_in_flight = True
 
         try:
-            with self.op_lock:
+            with self.op_lock, self.session(ser):
                 st, detail = self._connect_and_status(ser)
                 if st == "offline" and cfg.fire_tv_mac.strip():
                     sent_macs = self._wol_sender(cfg.fire_tv_mac)
                     if sent_macs:
+                        is_real = self._runner == FireTvAdbController._default_runner
+                        host, port = parse_serial_host_port(ser)
                         for _ in range(self.wol_retries):
                             if self.wol_wait_sec > 0:
-                                time.sleep(self.wol_wait_sec)
+                                if is_real and host and port is not None:
+                                    wait_for_tcp_port(
+                                        host,
+                                        port,
+                                        timeout_sec=self.wol_wait_sec,
+                                        interval_sec=0.25,
+                                        probe_timeout=0.45,
+                                    )
+                                else:
+                                    time.sleep(self.wol_wait_sec)
                             st, detail = self._connect_and_status(ser, reset_offline=True)
                             if st != "offline":
                                 break
@@ -3065,54 +3252,7 @@ class FireTvAdbController:
                     return {"ok": False, "configured": True, "state": "offline", "serial": ser, "message": msg}
 
                 try:
-                    rc_w, out_w, err_w = self._run(["-s", ser, "shell", "input", "keyevent", "KEYCODE_WAKEUP"], timeout=5.0)
-                    if rc_w != 0:
-                        msg = f"Wake keyevent failed: {(err_w or out_w).strip()}"
-                        with self.state_lock:
-                            self.adb_state = "offline"
-                            self.last_error = msg
-                            self._last_wake_fail_mono = time.monotonic()
-                        return {"ok": False, "configured": True, "state": "offline", "serial": ser, "message": msg}
-
-                    if self.settle_sec > 0:
-                        time.sleep(self.settle_sec)
-
-                    self._apply_wallboard_tv_settings(ser, suppress_screensaver=cfg.suppress_screensaver)
-
-                    rc_l, out_l, err_l = self._run(self._launch_cmd(cfg, wallboard_url, ser), timeout=8.0)
-                    if cfg.display_client == "silk" and (rc_l != 0 or "Error" in f"{out_l}\n{err_l}"):
-                        rc_l, out_l, err_l = self._run(
-                            ["-s", ser, "shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", shlex.quote(wallboard_url), "-p", "com.amazon.cloud9"],
-                            timeout=8.0,
-                        )
-
-                    if rc_l != 0:
-                        msg = f"Awoke TV but browser launch failed: {(err_l or out_l).strip()}"
-                        with self.state_lock:
-                            self.adb_state = "ready"
-                            self.last_error = msg
-                            self._last_wake_fail_mono = time.monotonic()
-                        return {"ok": False, "configured": True, "state": "ready", "serial": ser, "message": msg}
-
-                    with self.state_lock:
-                        self.tv_awake_requested = True
-                        self.manual_sleep_active = False
-                        self.last_wake_ms = int(time.time() * 1000)
-                        self.last_wake_was_manual = bool(force)
-                        self.standby_since_ms = None
-                        self.adb_state = "awake"
-                        self.last_action = f"wake -> {cfg.display_client}"
-                        self.last_error = ""
-                        self._last_wake_fail_mono = 0.0
-                        cur_model = self.last_model
-                    return {
-                        "ok": True,
-                        "configured": True,
-                        "state": "awake",
-                        "serial": ser,
-                        "model": cur_model,
-                        "message": f"Awoke {cur_model or ser} & opened {cfg.display_client}",
-                    }
+                    return self._wake_and_launch_connected_locked(cfg, wallboard_url, ser, force=force)
                 finally:
                     self.disconnect_serial(ser)
         finally:
@@ -3165,39 +3305,41 @@ class FireTvAdbController:
                         "serial": "",
                         "message": "Fire TV IP not configured yet",
                     }
-            st, detail = self._connect_and_status(ser)
-            if st != "device":
-                self._evict_serial(ser)
-                msg = self._offline_diagnostic_message(ser, detail) if st == "offline" else f"Sleep failed ({st}): {detail}"
-                with self.state_lock:
-                    self.adb_state = st
-                    self.last_error = msg
-                    if reason != "manual" and self._sleep_retry_count < 3:
-                        self._sleep_retry_count += 1
-                        backoff = (30, 60, 120)[self._sleep_retry_count - 1]
-                        self.pending_sleep_at_ms = int(time.time() * 1000) + backoff * 1000
-                        self.pending_sleep_reason = reason or "retry_sleep"
-                    else:
-                        self.pending_sleep_at_ms = None
-                        self.pending_sleep_reason = ""
-                        self.tv_awake_requested = False
-                        self.last_wake_ms = 0
-                        self.last_wake_was_manual = False
-                        self.standby_since_ms = None
-                        self._sleep_retry_count = 0
-                return {"ok": False, "configured": True, "state": st, "serial": ser, "message": msg}
-            try:
-                # Skip NO_DEEP_SLEEP_SHELL on sleep (4x ART JVM boots on Toshiba Fire OS 6 caused ~5.5s lag!)
-                self._run(["-s", ser, "shell", "input", "keyevent", "KEYCODE_SLEEP"], timeout=5.0)
-                if self.settle_sec > 0:
-                    time.sleep(min(0.25, self.settle_sec))
-            finally:
-                self.disconnect_serial(ser)
+            with self.session(ser):
+                st, detail = self._connect_and_status(ser)
+                if st != "device":
+                    self._evict_serial(ser)
+                    msg = self._offline_diagnostic_message(ser, detail) if st == "offline" else f"Sleep failed ({st}): {detail}"
+                    with self.state_lock:
+                        self.adb_state = st
+                        self.last_error = msg
+                        if reason != "manual" and self._sleep_retry_count < 3:
+                            self._sleep_retry_count += 1
+                            backoff = (30, 60, 120)[self._sleep_retry_count - 1]
+                            self.pending_sleep_at_ms = int(time.time() * 1000) + backoff * 1000
+                            self.pending_sleep_reason = reason or "retry_sleep"
+                        else:
+                            self.pending_sleep_at_ms = None
+                            self.pending_sleep_reason = ""
+                            self.tv_awake_requested = False
+                            self.last_wake_ms = 0
+                            self.last_wake_was_manual = False
+                            self.standby_since_ms = None
+                            self._sleep_retry_count = 0
+                    return {"ok": False, "configured": True, "state": st, "serial": ser, "message": msg}
+                try:
+                    # Skip NO_DEEP_SLEEP_SHELL on sleep (4x ART JVM boots on Toshiba Fire OS 6 caused ~5.5s lag!)
+                    self._run(["-s", ser, "shell", "input", "keyevent", "KEYCODE_SLEEP"], timeout=5.0)
+                    if self.settle_sec > 0:
+                        time.sleep(min(0.25, self.settle_sec))
+                finally:
+                    self.disconnect_serial(ser)
             with self.state_lock:
                 self.pending_sleep_at_ms = None
                 self.pending_sleep_reason = ""
                 self.tv_awake_requested = False
                 self.last_wake_ms = 0
+                self._last_wake_trigger_mono = 0.0
                 self.last_wake_was_manual = False
                 self.standby_since_ms = None
                 self._sleep_retry_count = 0
@@ -3228,7 +3370,7 @@ class FireTvAdbController:
                 "error": msg,
                 "message": msg,
             }
-        with self.op_lock:
+        with self.op_lock, self.session(ser):
             st, detail = self._connect_and_status(ser)
             if st != "device":
                 self._evict_serial(ser)
@@ -4175,6 +4317,7 @@ class WakeWordTrainerManager:
                 env=env,
                 **popen_kwargs,
             )
+            _assign_child_to_job(proc)
             assert proc.stdout is not None
             for raw_line in proc.stdout:
                 line = raw_line.rstrip("\r\n")
@@ -4428,7 +4571,17 @@ class ArmoryCamService:
         self._ts_cache_lock = threading.Lock()
         self._matter_bridge_cache: dict[str, Any] | None = None
         self._matter_bridge_mono: float = 0.0
+        self._matter_bridge_fail_mono: float = 0.0
         self._matter_bridge_lock = threading.Lock()
+        self._warn_rate_lock = threading.Lock()
+        self._warn_rate_mono: dict[str, float] = {}
+        self._spin_sync_lock = threading.Lock()
+        self._armed_screens_lock = threading.Lock()
+        self._idle_sleep_lock = threading.Lock()
+        self._gym_macro_lock = threading.Lock()
+        self._gym_macro_inflight: dict[str, concurrent.futures.Future[Any]] = {}
+        self._status_mesh_pool_lock = threading.Lock()
+        self._status_mesh_pool: ThreadPoolExecutor | None = None
         self._matter_fetch_fn: Callable[[str, float], dict[str, Any]] | None = None
         self._matter_trigger_fn: Callable[[str, dict[str, Any]], bool] | None = None
         self._voice_autostart = (root_dir is None) if voice_autostart is None else bool(voice_autostart)
@@ -4487,11 +4640,14 @@ class ArmoryCamService:
         self.lock = threading.RLock()
         self._deflicker_sem = threading.Semaphore(1)
         self._fg_encode_sem = threading.Semaphore(2)
+        self._nvenc_stream_sem = threading.Semaphore(1)
         self._fg_cuts_cond = threading.Condition()
         self._active_fg_cuts = 0
         self.port = DEFAULT_PORT
         self.retention_days = DEFAULT_RETENTION_DAYS
         self.tapes_max_gb = DEFAULT_TAPES_MAX_GB
+        self.motion_max_gb: float | None = None
+        self.workout_tapes_max_gb: float | None = None
         self.audio_tapes_max_gb = DEFAULT_AUDIO_TAPES_MAX_GB
         self.thumbs_max_gb = DEFAULT_THUMBS_MAX_GB
         self.audio_sync_offset_ms = -920
@@ -4657,6 +4813,7 @@ class ArmoryCamService:
         self._rtsp_gen: dict[str, int] = {}
         self._backup_procs: dict[str, subprocess.Popen[bytes]] = {}
         self._backup_proc_urls: dict[str, str] = {}
+        self._backup_proc_started_mono: dict[str, float] = {}
         self._backup_worker_by_slug: dict[str, threading.Thread] = {}
         self._backup_gen: dict[str, int] = {}
         self._seg_audio_cache: OrderedDict[str, bool] = OrderedDict()
@@ -5299,13 +5456,20 @@ class ArmoryCamService:
             return explicit
         return f"http://{detect_lan_ip()}:{port}/wallboard"
 
-    def trigger_adb_wake_async(self, force: bool = False) -> None:
+    def trigger_adb_wake_async(self, force: bool = False) -> bool:
+        now_m = time.monotonic()
+        now_ms = int(time.time() * 1000)
         with self.adb.state_lock:
             if not force:
                 if self.adb._wake_in_flight:
-                    return
-                if self.adb._last_wake_fail_mono > 0.0 and (time.monotonic() - self.adb._last_wake_fail_mono) < 45.0:
-                    return
+                    return False
+                if self.adb.tv_awake_requested and (now_ms - self.adb.last_wake_ms) < 20_000:
+                    return False
+                if self.adb._last_wake_trigger_mono > 0.0 and (now_m - self.adb._last_wake_trigger_mono) < 5.0:
+                    return False
+                if self.adb._last_wake_fail_mono > 0.0 and (now_m - self.adb._last_wake_fail_mono) < 45.0:
+                    return False
+            self.adb._last_wake_trigger_mono = now_m
         with self.lock:
             cfg = WallboardConfig.from_dict(self.wallboard_cfg.to_dict())
             url = self.effective_wallboard_url()
@@ -5319,6 +5483,7 @@ class ArmoryCamService:
                 self.adb.last_error = str(exc)
 
         threading.Thread(target=_worker, name="wallboard-adb-wake", daemon=True).start()
+        return True
 
     def trigger_adb_sleep_async(self, reason: str = "", delay_sec: float = 0.0) -> None:
         with self.lock:
@@ -5512,7 +5677,7 @@ class ArmoryCamService:
                 "hub",
                 "/internal/hub/wake-duck",
                 {"action": "begin", "args": list(args), "kwargs": kwargs},
-                timeout=0.45,
+                timeout=1.5,
                 default={"ok": False},
             )
 
@@ -5571,6 +5736,10 @@ class ArmoryCamService:
 
     def _mesh_handle_local_voice_command(self, transcript: str) -> dict[str, Any] | None:
         self.room_audio.mark_activity(hold_sec=60.0)
+        # Pure <0.1 ms local pre-check so ordinary lifting commands ("275 for 5", "check") bypass Hub IPC completely.
+        matched_key = self._match_local_voice_command_key(transcript)
+        if not matched_key:
+            return None
         wake = self.voice.cfg.wake_word
         ck_tail = self._clean_wake_tail(transcript, wake)
         if ck_tail and re.match(
@@ -5633,16 +5802,98 @@ class ArmoryCamService:
                 default=None,
             )
             return res if (isinstance(res, dict) and res.get("handled")) else None
+
+        hub_payload = {
+            "transcript": transcript,
+            "wakeWord": wake,
+            "contextActive": bool(self.voice.context_active),
+            "wallboardActive": bool(self.voice.wallboard_active),
+            "lastMeta": self.voice.last_local_meta() if hasattr(self.voice, "last_local_meta") else {},
+        }
+        is_open_gym = matched_key.startswith("display:open_gym:") or matched_key == "display:gym:on"
+        is_close_gym = matched_key.startswith("display:close_gym:") or matched_key == "display:gym:off"
+        if is_open_gym or is_close_gym:
+            macro_name = "open_gym" if is_open_gym else "close_gym"
+            with self._gym_macro_lock:
+                existing_fut = self._gym_macro_inflight.get(macro_name)
+                if existing_fut is not None and not existing_fut.done():
+                    return {
+                        "handled": True,
+                        "ok": True,
+                        "target": macro_name,
+                        "action": "run",
+                        "speech": "Already opening the gym" if is_open_gym else "Already closing the gym",
+                        "ackText": "🏋️ Already opening the gym…" if is_open_gym else "🌙 Already closing the gym…",
+                    }
+                fut: concurrent.futures.Future[Any] = concurrent.futures.Future()
+                self._gym_macro_inflight[macro_name] = fut
+
+            def _run_macro_ipc() -> None:
+                try:
+                    res_m = MESH.post_json(
+                        "hub",
+                        "/internal/hub/voice-local-cmd",
+                        hub_payload,
+                        timeout=45.0,
+                        default=None,
+                    )
+                    if not fut.done():
+                        fut.set_result(res_m)
+                except Exception as exc:
+                    if not fut.done():
+                        fut.set_exception(exc)
+                finally:
+                    with self._gym_macro_lock:
+                        if self._gym_macro_inflight.get(macro_name) is fut:
+                            self._gym_macro_inflight.pop(macro_name, None)
+
+            threading.Thread(
+                target=_run_macro_ipc,
+                name=f"armory-voice-{macro_name}",
+                daemon=True,
+            ).start()
+
+            def _macro_followup(f: concurrent.futures.Future[Any] = fut, mname: str = macro_name) -> dict[str, Any]:
+                try:
+                    res_m = f.result(timeout=45.0)
+                except Exception as exc:
+                    self.log.warning("Voice %s macro IPC failed: %s", mname, exc)
+                    lbl = "Open gym" if mname == "open_gym" else "Close gym"
+                    return {"speech": f"{lbl} failed"}
+                if not isinstance(res_m, dict):
+                    lbl = "Open gym" if mname == "open_gym" else "Close gym"
+                    return {"speech": f"{lbl} timed out"}
+                inner = res_m.get("result") if isinstance(res_m.get("result"), dict) else {}
+                failed = list(inner.get("failedTargets") or [])
+                if not failed and isinstance(inner.get("results"), dict):
+                    failed = [
+                        str(k)
+                        for k, sub in inner["results"].items()
+                        if isinstance(sub, dict) and not sub.get("ok") and not sub.get("skipped")
+                    ]
+                if failed:
+                    nice = ", ".join(failed[:3]).replace("_", " ")
+                    return {"speech": f"Heads up, {nice} failed"}
+                if not res_m.get("ok", True):
+                    err_s = str(res_m.get("speech") or inner.get("error") or "Macro failed").strip()
+                    return {"speech": err_s}
+                return {"speech": ""}
+
+            return {
+                "handled": True,
+                "ok": True,
+                "target": macro_name,
+                "action": "run",
+                "speech": "Opening the gym" if is_open_gym else "Closing the gym",
+                "ackText": "🏋️ Opening the gym…" if is_open_gym else "🌙 Closing the gym…",
+                "asyncDispatched": True,
+                "followUpFn": _macro_followup,
+            }
+
         res_hub = MESH.post_json(
             "hub",
             "/internal/hub/voice-local-cmd",
-            {
-                "transcript": transcript,
-                "wakeWord": wake,
-                "contextActive": bool(self.voice.context_active),
-                "wallboardActive": bool(self.voice.wallboard_active),
-                "lastMeta": self.voice.last_local_meta() if hasattr(self.voice, "last_local_meta") else {},
-            },
+            hub_payload,
             timeout=25.0,
             default=None,
         )
@@ -5687,67 +5938,112 @@ class ArmoryCamService:
             if self._stop_event.wait(6 * 3600.0):
                 break
 
+    def _warn_rate_limited(self, key: str, msg: str, *args: Any, min_interval_sec: float = 60.0) -> None:
+        now_m = time.monotonic()
+        with self._warn_rate_lock:
+            prev = self._warn_rate_mono.get(key, 0.0)
+            if prev > 0.0 and (now_m - prev) < float(min_interval_sec):
+                return
+            self._warn_rate_mono[key] = now_m
+        self.log.warning(msg, *args)
+
     def _startup_enforce_no_deep_sleep(self) -> None:
         if self._stop_event.wait(3.0):
             return
         try:
             self.displays.enforce_no_deep_sleep_all(self.wallboard_cfg)
         except Exception as exc:
-            self.log.debug("Startup no-deep-sleep enforcement error: %s", exc)
+            self._warn_rate_limited("startup_no_deep_sleep", "Startup no-deep-sleep enforcement error: %s", exc)
+
+    def _run_spin_power_sync_job(self) -> None:
+        if not self._spin_sync_lock.acquire(blocking=False):
+            return
+        try:
+            sync_res = self.displays.poll_spin_power_sync(force_recheck_sec=300.0)
+            den_res = sync_res.get("denon") if isinstance(sync_res, dict) else None
+            if (
+                isinstance(den_res, dict)
+                and sync_res.get("ok")
+                and den_res.get("via") not in (None, "noop_already_set", "read_failed_skipped")
+            ):
+                self.log.info(
+                    "SmartSpin TV power %s -> synced Denon Monitor Out to %s",
+                    "ON" if sync_res.get("spinOn") else "OFF",
+                    den_res.get("monitorOut"),
+                )
+                self.house_audio.invalidate_probe_cache()
+        except Exception as exc:
+            self._warn_rate_limited("spin_power_sync", "SmartSpin power watcher error: %s", exc)
+        finally:
+            self._spin_sync_lock.release()
+
+    def _run_armed_screens_job(self) -> None:
+        if not self._armed_screens_lock.acquire(blocking=False):
+            return
+        try:
+            self.shows.check_arm_expiry()
+            if self.shows.is_armed() and not self.shows.is_active():
+                self.shows.maintain_armed_screens()
+        except Exception as exc:
+            self._warn_rate_limited("armed_screens", "Show arm keep-alive check error: %s", exc)
+        finally:
+            self._armed_screens_lock.release()
+
+    def _run_display_idle_sleep_job(self) -> None:
+        if not self._idle_sleep_lock.acquire(blocking=False):
+            return
+        try:
+            workout_active = bool(
+                self.wallboard.workout_active
+                or self.recording
+                or (self.role != "all" and is_workout_active_on_disk(self.root))
+            )
+            show_active = bool(self.shows.is_active())
+            show_armed = bool(self.shows.is_armed())
+            res = self.displays.check_idle_sleep(
+                workout_active=workout_active,
+                show_active=show_active,
+                show_armed=show_armed,
+            )
+            if isinstance(res, dict) and res.get("slept"):
+                self.log.info(
+                    "Display idle auto-sleep put %s to sleep: %s",
+                    ", ".join(str(x) for x in res["slept"]),
+                    res,
+                )
+        except Exception as exc:
+            self._warn_rate_limited("display_idle_sleep", "Display idle watch error: %s", exc)
+        finally:
+            self._idle_sleep_lock.release()
 
     def _display_idle_watch_loop(self) -> None:
-        """Poll SmartSpin Roku power every 4s for physical-remote Denon sync, and run 60s idle auto-sleep."""
+        """Schedule decoupled non-blocking Hub watchers: 4s SmartSpin sync + 60s armed-screen & idle sleep."""
         if self._stop_event.wait(4.0):
             return
         last_idle_check_mono = 0.0
         while not self._stop_event.is_set():
-            try:
-                sync_res = self.displays.poll_spin_power_sync(force_recheck_sec=300.0)
-                den_res = sync_res.get("denon") if isinstance(sync_res, dict) else None
-                if (
-                    isinstance(den_res, dict)
-                    and sync_res.get("ok")
-                    and den_res.get("via") not in (None, "noop_already_set", "read_failed_skipped")
-                ):
-                    self.log.info(
-                        "SmartSpin TV power %s -> synced Denon Monitor Out to %s",
-                        "ON" if sync_res.get("spinOn") else "OFF",
-                        den_res.get("monitorOut"),
-                    )
-                    self.house_audio.invalidate_probe_cache()
-            except Exception as exc:
-                self.log.debug("SmartSpin power watcher error: %s", exc)
+            if not self._spin_sync_lock.locked():
+                threading.Thread(
+                    target=self._run_spin_power_sync_job,
+                    name="hub-spin-sync",
+                    daemon=True,
+                ).start()
 
             now_m = time.monotonic()
             if last_idle_check_mono <= 0.0 or (now_m - last_idle_check_mono) >= 60.0:
                 last_idle_check_mono = now_m
-                try:
-                    self.shows.check_arm_expiry()
-                    if self.shows.is_armed() and not self.shows.is_active():
-                        self.shows.maintain_armed_screens()
-                except Exception as exc:
-                    self.log.debug("Show arm keep-alive check error: %s", exc)
-                try:
-                    workout_active = bool(
-                        self.wallboard.workout_active
-                        or self.recording
-                        or (self.role != "all" and is_workout_active_on_disk(self.root))
-                    )
-                    show_active = bool(self.shows.is_active())
-                    show_armed = bool(self.shows.is_armed())
-                    res = self.displays.check_idle_sleep(
-                        workout_active=workout_active,
-                        show_active=show_active,
-                        show_armed=show_armed,
-                    )
-                    if res.get("slept"):
-                        self.log.info(
-                            "Display idle auto-sleep put %s to sleep: %s",
-                            ", ".join(str(x) for x in res["slept"]),
-                            res,
-                        )
-                except Exception as exc:
-                    self.log.debug("Display idle watch error: %s", exc)
+                if not self._armed_screens_lock.locked():
+                    threading.Thread(
+                        target=self._run_armed_screens_job,
+                        name="hub-armed-screens",
+                        daemon=True,
+                    ).start()
+                if not self._idle_sleep_lock.locked():
+                    threading.Thread(
+                        target=self._run_display_idle_sleep_job,
+                        name="hub-display-idle",
+                        daemon=True,
+                    ).start()
             if self._stop_event.wait(4.0):
                 return
 
@@ -5858,6 +6154,14 @@ class ArmoryCamService:
         self.espnow_bridge.stop()
         self.voice.stop()
         self.room_audio.stop()
+        with self._status_mesh_pool_lock:
+            mp = self._status_mesh_pool
+            self._status_mesh_pool = None
+        if mp is not None:
+            try:
+                mp.shutdown(wait=False)
+            except Exception:
+                pass
         self.thumb_store.close_all()
         self.live_hub.stop_all()
         with self._stream_lock:
@@ -5872,14 +6176,20 @@ class ArmoryCamService:
             procs = list(self._procs.values()) + list(self._backup_procs.values())
             self._procs.clear()
             self._proc_urls.clear()
+            self._proc_started_mono.clear()
             self._backup_procs.clear()
             self._backup_proc_urls.clear()
+            self._backup_proc_started_mono.clear()
             self._started = False
         for proc in procs:
-            try:
-                proc.terminate()
-            except Exception:
-                pass
+            stdin = getattr(proc, "stdin", None)
+            if stdin is not None:
+                try:
+                    stdin.write(b"q\n")
+                    stdin.flush()
+                    stdin.close()
+                except Exception:
+                    pass
         deadline = time.monotonic() + 2.5
         for proc in procs:
             rem = max(0.05, deadline - time.monotonic())
@@ -5887,10 +6197,45 @@ class ArmoryCamService:
                 proc.wait(timeout=rem)
             except Exception:
                 try:
-                    proc.kill()
+                    proc.terminate()
+                    proc.wait(timeout=0.5)
                 except Exception:
-                    pass
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
         self.log.info("ArmoryCamService stopped in %.2fs", time.monotonic() - t0)
+
+    @staticmethod
+    def _graceful_stop_ffmpeg(proc: subprocess.Popen[Any] | None, *, wait_sec: float = 2.5) -> None:
+        if proc is None:
+            return
+        try:
+            if proc.poll() is not None:
+                return
+        except Exception:
+            pass
+        stdin = getattr(proc, "stdin", None)
+        if stdin is not None:
+            try:
+                stdin.write(b"q\n")
+                stdin.flush()
+                stdin.close()
+            except Exception:
+                pass
+            try:
+                proc.wait(timeout=max(0.2, float(wait_sec)))
+                return
+            except Exception:
+                pass
+        try:
+            proc.terminate()
+            proc.wait(timeout=2.0)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
 
     def _stop_proc(self, slug: str) -> None:
         self._rtsp_gen[slug] = self._rtsp_gen.get(slug, 0) + 1
@@ -5900,30 +6245,17 @@ class ArmoryCamService:
         proc = self._procs.pop(slug, None)
         if not proc:
             return
-        try:
-            proc.terminate()
-            proc.wait(timeout=3)
-        except Exception:
-            try:
-                proc.kill()
-            except Exception:
-                pass
+        self._graceful_stop_ffmpeg(proc, wait_sec=2.5)
 
     def _stop_backup_proc(self, slug: str) -> None:
         self._backup_gen[slug] = self._backup_gen.get(slug, 0) + 1
         self._backup_proc_urls.pop(slug, None)
+        self._backup_proc_started_mono.pop(slug, None)
         self._backup_worker_by_slug.pop(slug, None)
         proc = self._backup_procs.pop(slug, None)
         if not proc:
             return
-        try:
-            proc.terminate()
-            proc.wait(timeout=3)
-        except Exception:
-            try:
-                proc.kill()
-            except Exception:
-                pass
+        self._graceful_stop_ffmpeg(proc, wait_sec=2.5)
 
     def _cameras_needed_locked(self, now_mono: float | None = None) -> bool:
         """Return True when physical RTSP cameras should be running (24/7, live workout, or UI demand)."""
@@ -6095,7 +6427,7 @@ class ArmoryCamService:
             try:
                 proc = subprocess.Popen(
                     cmd,
-                    stdin=subprocess.DEVNULL,
+                    stdin=subprocess.PIPE,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.PIPE,
                     **_subprocess_priority_kwargs("above_normal"),
@@ -6112,25 +6444,12 @@ class ArmoryCamService:
                         if prev is not None and prev is not proc and prev.poll() is None:
                             prev_proc = prev
                         self._backup_procs[cam.slug] = proc
+                        self._backup_proc_started_mono[cam.slug] = time.monotonic()
                 if stale_proc:
-                    try:
-                        proc.terminate()
-                        proc.wait(timeout=2)
-                    except Exception:
-                        try:
-                            proc.kill()
-                        except Exception:
-                            pass
+                    self._graceful_stop_ffmpeg(proc, wait_sec=1.5)
                     return
                 if prev_proc is not None:
-                    try:
-                        prev_proc.terminate()
-                        prev_proc.wait(timeout=2)
-                    except Exception:
-                        try:
-                            prev_proc.kill()
-                        except Exception:
-                            pass
+                    self._graceful_stop_ffmpeg(prev_proc, wait_sec=1.5)
                 if proc.stderr is not None:
                     for line in proc.stderr:
                         if self._stop_event.is_set():
@@ -6144,25 +6463,34 @@ class ArmoryCamService:
                 with self.lock:
                     if self._backup_procs.get(cam.slug) is proc:
                         self._backup_procs.pop(cam.slug, None)
+                        self._backup_proc_started_mono.pop(cam.slug, None)
+                    intentionally_stopped = bool(gen and self._backup_gen.get(cam.slug) != gen)
                 if self._stop_event.is_set():
                     return
-                if err_lines and (time.time() - t_start) < 10.0:
-                    self.log.warning("[%s] 24/7 backup FFmpeg exited (%s): %s", cam.name, proc.returncode, err_lines[-1])
+                if not intentionally_stopped and proc.returncode not in (None, 0):
+                    tail = err_lines[-1] if err_lines else "no stderr"
+                    self.log.warning(
+                        "[%s] 24/7 backup FFmpeg exited (rc=%s, uptime=%.1fs): %s",
+                        cam.name,
+                        proc.returncode,
+                        time.time() - t_start,
+                        tail,
+                    )
             except Exception as exc:
                 self.log.warning("[%s] 24/7 backup worker error: %s", cam.name, exc)
             finally:
                 with self.lock:
                     if self._backup_procs.get(cam.slug) is proc:
                         self._backup_procs.pop(cam.slug, None)
-                if proc and proc.poll() is None:
+                        self._backup_proc_started_mono.pop(cam.slug, None)
+                if proc is not None:
                     try:
-                        proc.terminate()
-                        proc.wait(timeout=2)
+                        if proc.stdin is not None:
+                            proc.stdin.close()
                     except Exception:
-                        try:
-                            proc.kill()
-                        except Exception:
-                            pass
+                        pass
+                    if proc.poll() is None:
+                        self._graceful_stop_ffmpeg(proc, wait_sec=2.0)
 
             with self.lock:
                 if gen and self._backup_gen.get(cam.slug) != gen:
@@ -6235,7 +6563,7 @@ class ArmoryCamService:
             try:
                 proc = subprocess.Popen(
                     cmd,
-                    stdin=subprocess.DEVNULL,
+                    stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     **_subprocess_priority_kwargs("above_normal"),
@@ -6255,24 +6583,10 @@ class ArmoryCamService:
                         self._last_frame_mono[cam.slug] = 0.0
                         self._last_seg_mono[cam.slug] = 0.0
                 if stale_proc:
-                    try:
-                        proc.terminate()
-                        proc.wait(timeout=2)
-                    except Exception:
-                        try:
-                            proc.kill()
-                        except Exception:
-                            pass
+                    self._graceful_stop_ffmpeg(proc, wait_sec=1.5)
                     return
                 if prev_proc is not None:
-                    try:
-                        prev_proc.terminate()
-                        prev_proc.wait(timeout=2)
-                    except Exception:
-                        try:
-                            prev_proc.kill()
-                        except Exception:
-                            pass
+                    self._graceful_stop_ffmpeg(prev_proc, wait_sec=1.5)
 
                 def drain_stderr(pipe=proc.stderr, sink=err_lines):
                     if not pipe:
@@ -6335,15 +6649,14 @@ class ArmoryCamService:
                 self.cam_connected[cam.slug] = False
                 self.log.warning("[%s] RTSP worker error: %s", cam.name, exc)
             finally:
-                if proc and proc.poll() is None:
+                if proc is not None:
                     try:
-                        proc.terminate()
-                        proc.wait(timeout=2)
+                        if proc.stdin is not None:
+                            proc.stdin.close()
                     except Exception:
-                        try:
-                            proc.kill()
-                        except Exception:
-                            pass
+                        pass
+                    if proc.poll() is None:
+                        self._graceful_stop_ffmpeg(proc, wait_sec=2.0)
 
             with self.lock:
                 if gen and self._rtsp_gen.get(cam.slug) != gen:
@@ -6386,7 +6699,7 @@ class ArmoryCamService:
                             write_workout_runtime_state(self.root, workout_active=False, mode="standby")
                         self._clear_denon_workout_audio_key(revert_cardio=True)
             except Exception as exc:
-                self.log.debug("ADB timer loop error: %s", exc)
+                self._warn_rate_limited("adb_timer_loop", "ADB timer loop error: %s", exc)
             self._stop_event.wait(2.0)
 
     def check_camera_stall_watchdog(
@@ -6394,40 +6707,78 @@ class ArmoryCamService:
         now_mono: float | None = None,
         *,
         stall_sec: float = 20.0,
+        backup_stall_sec: float = 30.0,
     ) -> list[str]:
-        """Kill & trigger auto-reconnect for any physical camera whose FFmpeg process hung silently.
+        """Kill & trigger auto-reconnect for any physical camera whose live or 24/7 backup FFmpeg hung silently.
 
-        Detects stalls where FFmpeg stays alive (blocking `proc.stdout.read`) without emitting
-        either fresh MJPEG preview frames or non-empty `.ts` ring segments for `>= stall_sec`.
+        Detects stalls where FFmpeg stays alive without emitting fresh MJPEG preview frames / `.ts`
+        ring segments (`>= stall_sec`) or active 24/7 `raw_*.ts` writes (`>= backup_stall_sec`).
         """
         now_m = time.monotonic() if now_mono is None else float(now_mono)
+        now_wall = time.time()
         threshold = max(5.0, float(stall_sec))
+        b_threshold = max(10.0, float(backup_stall_sec))
         to_kill: list[tuple[CameraConfig, subprocess.Popen[bytes], float, float]] = []
+        backup_to_kill: list[tuple[CameraConfig, subprocess.Popen[bytes], float]] = []
+        backup_candidates: list[tuple[CameraConfig, subprocess.Popen[bytes], float]] = []
         with self.lock:
             phys_cams = [c for c in self._physical_cameras() if c.enabled]
             for cam in phys_cams:
                 proc = self._procs.get(cam.slug)
                 started = float(self._proc_started_mono.get(cam.slug, 0.0) or 0.0)
-                if proc is None or started <= 0.0:
-                    continue
+                if proc is not None and started > 0.0:
+                    try:
+                        alive = proc.poll() is None
+                    except Exception:
+                        alive = False
+                    if alive:
+                        uptime = now_m - started
+                        if uptime >= threshold:
+                            last_frame = float(self._last_frame_mono.get(cam.slug, 0.0) or 0.0)
+                            last_seg = float(self._last_seg_mono.get(cam.slug, 0.0) or 0.0)
+                            frame_age = (now_m - last_frame) if last_frame > 0.0 else uptime
+                            seg_age = (now_m - last_seg) if last_seg > 0.0 else uptime
+                            if frame_age >= threshold or seg_age >= threshold:
+                                self.cam_connected[cam.slug] = False
+                                self._procs.pop(cam.slug, None)
+                                self._proc_started_mono.pop(cam.slug, None)
+                                self._cam_watchdog_restarts[cam.slug] = self._cam_watchdog_restarts.get(cam.slug, 0) + 1
+                                to_kill.append((cam, proc, frame_age, seg_age))
+
+                bproc = self._backup_procs.get(cam.slug)
+                bstarted = float(self._backup_proc_started_mono.get(cam.slug, 0.0) or 0.0)
+                if bproc is not None and bstarted > 0.0:
+                    try:
+                        balive = bproc.poll() is None
+                    except Exception:
+                        balive = False
+                    if balive:
+                        buptime = now_m - bstarted
+                        if buptime >= b_threshold:
+                            backup_candidates.append((cam, bproc, buptime))
+
+        for cam, bproc, buptime in backup_candidates:
+            out_dir = self.backup247_root / cam.slug
+            latest_mt = 0.0
+            if out_dir.is_dir():
                 try:
-                    if proc.poll() is not None:
-                        continue
-                except Exception:
-                    continue
-                uptime = now_m - started
-                if uptime < threshold:
-                    continue
-                last_frame = float(self._last_frame_mono.get(cam.slug, 0.0) or 0.0)
-                last_seg = float(self._last_seg_mono.get(cam.slug, 0.0) or 0.0)
-                frame_age = (now_m - last_frame) if last_frame > 0.0 else uptime
-                seg_age = (now_m - last_seg) if last_seg > 0.0 else uptime
-                if frame_age >= threshold or seg_age >= threshold:
-                    self.cam_connected[cam.slug] = False
-                    self._procs.pop(cam.slug, None)
-                    self._proc_started_mono.pop(cam.slug, None)
-                    self._cam_watchdog_restarts[cam.slug] = self._cam_watchdog_restarts.get(cam.slug, 0) + 1
-                    to_kill.append((cam, proc, frame_age, seg_age))
+                    for p in out_dir.glob("raw_*.ts"):
+                        try:
+                            mt = p.stat().st_mtime
+                            if mt > latest_mt:
+                                latest_mt = mt
+                        except OSError:
+                            pass
+                except OSError:
+                    pass
+            raw_age = (now_wall - latest_mt) if latest_mt > 0.0 else buptime
+            if raw_age >= b_threshold:
+                with self.lock:
+                    if self._backup_procs.get(cam.slug) is bproc:
+                        self._backup_procs.pop(cam.slug, None)
+                        self._backup_proc_started_mono.pop(cam.slug, None)
+                        self._cam_watchdog_restarts[cam.slug] = self._cam_watchdog_restarts.get(cam.slug, 0) + 1
+                        backup_to_kill.append((cam, bproc, raw_age))
 
         restarted: list[str] = []
         for cam, proc, frame_age, seg_age in to_kill:
@@ -6443,6 +6794,19 @@ class ArmoryCamService:
             except Exception:
                 pass
             restarted.append(cam.slug)
+        for cam, bproc, raw_age in backup_to_kill:
+            self.log.warning(
+                "[%s] 24/7 backup stall watchdog: killing hung FFmpeg PID=%s (raw_age=%.1fs)",
+                cam.name,
+                getattr(bproc, "pid", "?"),
+                raw_age,
+            )
+            try:
+                bproc.kill()
+            except Exception:
+                pass
+            if cam.slug not in restarted:
+                restarted.append(cam.slug)
         return restarted
 
     def _is_source_connected_locked(self, src_slug: str, now_mono: float | None = None) -> bool:
@@ -6472,11 +6836,11 @@ class ArmoryCamService:
                         self._ingest_closed_segments(cam, now, compute_energy=True)
                     except Exception as exc:
                         self.log.exception("[%s] Segment ingest error: %s", cam.name, exc)
+                try:
+                    self.check_camera_stall_watchdog()
+                except Exception as exc:
+                    self._warn_rate_limited("cam_stall_watchdog", "Camera stall watchdog error: %s", exc)
                 if need_cams:
-                    try:
-                        self.check_camera_stall_watchdog()
-                    except Exception as exc:
-                        self.log.debug("Camera stall watchdog error: %s", exc)
                     if now - last_bump > 30.0:
                         last_bump = now
                         try:
@@ -6827,16 +7191,30 @@ class ArmoryCamService:
             except OSError:
                 pass
 
-        # Tapes GB cap (oldest motion_* dirs pruned first before workout tapes; protects active + recent 2d motion)
+        # Separate GB caps for motion_* security dirs vs workout session tapes so exempt keep_motion dirs
+        # can NEVER eat into workout tape budget or evict workout session tapes.
         if self.tapes_root.is_dir() and self.tapes_max_gb > 0:
             try:
-                cap_bytes = max(1 * (1024**3), int(float(self.tapes_max_gb) * (1024**3)))
+                eff_motion_gb = (
+                    float(self.motion_max_gb)
+                    if self.motion_max_gb is not None and float(self.motion_max_gb) > 0
+                    else (float(self.tapes_max_gb) * 0.5)
+                )
+                eff_workout_gb = (
+                    float(self.workout_tapes_max_gb)
+                    if self.workout_tapes_max_gb is not None and float(self.workout_tapes_max_gb) > 0
+                    else (float(self.tapes_max_gb) * 0.5)
+                )
+                motion_cap_bytes = max(64 * (1024**2), int(eff_motion_gb * (1024**3)))
+                workout_cap_bytes = max(64 * (1024**2), int(eff_workout_gb * (1024**3)))
                 keep_motion = {
                     f"motion_{datetime.fromtimestamp(now_s).strftime('%Y-%m-%d')}",
                     f"motion_{datetime.fromtimestamp(now_s - 86_400).strftime('%Y-%m-%d')}",
                 }
-                tape_dirs: list[tuple[int, float, str, str, int]] = []
-                total_tapes_bytes = 0
+                motion_dirs: list[tuple[str, float, str, int]] = []
+                workout_dirs: list[tuple[float, str, str, int]] = []
+                total_motion_bytes = 0
+                total_workout_bytes = 0
                 with os.scandir(self.tapes_root) as entries:
                     for ent in entries:
                         if not ent.is_dir(follow_symlinks=False):
@@ -6848,29 +7226,50 @@ class ArmoryCamService:
                                     dir_bytes += os.path.getsize(os.path.join(dp, fn))
                                 except OSError:
                                     pass
-                        total_tapes_bytes += dir_bytes
-                        if ent.name == active_slug or ent.name in keep_motion:
-                            continue
-                        try:
-                            mt = ent.stat(follow_symlinks=False).st_mtime
-                        except OSError:
-                            mt = 0.0
-                        # Priority 0: motion_* security dirs (prune oldest first); Priority 1: workout session tapes
                         is_motion = ent.name.startswith("motion_")
-                        prio = 0 if is_motion else 1
-                        tape_dirs.append((prio, mt, ent.name, ent.path, dir_bytes))
-                if total_tapes_bytes > cap_bytes:
-                    tape_dirs.sort(key=lambda x: (x[0], x[2] if x[0] == 0 else "", x[1]))
-                    for _, _, dname, spath, dbytes in tape_dirs:
-                        if total_tapes_bytes <= cap_bytes:
+                        if is_motion:
+                            total_motion_bytes += dir_bytes
+                            if ent.name in keep_motion:
+                                continue
+                            try:
+                                mt = ent.stat(follow_symlinks=False).st_mtime
+                            except OSError:
+                                mt = 0.0
+                            motion_dirs.append((ent.name, mt, ent.path, dir_bytes))
+                        else:
+                            total_workout_bytes += dir_bytes
+                            if ent.name == active_slug:
+                                continue
+                            try:
+                                mt = ent.stat(follow_symlinks=False).st_mtime
+                            except OSError:
+                                mt = 0.0
+                            workout_dirs.append((mt, ent.name, ent.path, dir_bytes))
+                if total_motion_bytes > motion_cap_bytes:
+                    motion_dirs.sort(key=lambda x: (x[0], x[1]))
+                    for dname, _, spath, dbytes in motion_dirs:
+                        if total_motion_bytes <= motion_cap_bytes:
                             break
                         shutil.rmtree(spath, ignore_errors=True)
-                        total_tapes_bytes -= dbytes
+                        total_motion_bytes -= dbytes
                         self.log.info(
-                            "Pruned tape dir %s (%.2f GB) to stay under %.1f GB cap",
+                            "Pruned motion tape dir %s (%.2f GB) to stay under %.1f GB motion cap",
                             dname,
                             dbytes / (1024**3),
-                            self.tapes_max_gb,
+                            eff_motion_gb,
+                        )
+                if total_workout_bytes > workout_cap_bytes:
+                    workout_dirs.sort(key=lambda x: (x[0], x[1]))
+                    for _, dname, spath, dbytes in workout_dirs:
+                        if total_workout_bytes <= workout_cap_bytes:
+                            break
+                        shutil.rmtree(spath, ignore_errors=True)
+                        total_workout_bytes -= dbytes
+                        self.log.info(
+                            "Pruned workout tape dir %s (%.2f GB) to stay under %.1f GB workout cap",
+                            dname,
+                            dbytes / (1024**3),
+                            eff_workout_gb,
                         )
             except OSError:
                 pass
@@ -7282,10 +7681,16 @@ class ArmoryCamService:
             return (f"lift:{sid}", "music_5ch")
         if mode == "cardio":
             cardio = state_obj.get("cardio") if isinstance(state_obj.get("cardio"), dict) else {}
+            if bool(cardio.get("outdoor")):
+                return None
+            if str(cardio.get("mode") or "").strip().lower() == "outdoor":
+                return None
             ruck = cardio.get("ruck") if isinstance(cardio.get("ruck"), dict) else None
             if ruck is not None and str(ruck.get("mode") or "").strip().lower() == "outdoor":
                 return None
             eq = str(cardio.get("equipment") or "").strip().lower()
+            if eq in ("outdoor_run", "outdoor_ruck", "outdoor"):
+                return None
             title = str(cardio.get("title") or eq or "cardio").strip() or "cardio"
             if eq == "treadmill":
                 return (f"cardio:treadmill:{title}", "treadmill")
@@ -7453,7 +7858,14 @@ class ArmoryCamService:
 
             try:
                 try:
-                    st = self.house_audio.denon.get_live_remote_state(force=True)
+                    denon_cli = self.house_audio.denon
+                    daemon_live = bool(
+                        getattr(denon_cli, "_telnet_exec", None) is None
+                        and hasattr(denon_cli, "is_telnet_daemon_connected")
+                        and denon_cli.is_telnet_daemon_connected()
+                        and getattr(denon_cli, "_daemon_hydrated", False)
+                    )
+                    st = denon_cli.get_live_remote_state(force=(not daemon_live))
                 except Exception as exc:
                     self.log.debug("Workout start Denon check skipped (%s): %s", clean_key, exc)
                     return {"ok": False, "skipped": True, "reason": "probe_error", "error": str(exc)}
@@ -8232,6 +8644,24 @@ class ArmoryCamService:
             out.append(seg)
         return out
 
+    @staticmethod
+    def _dedup_overlapping_segments(ordered: list[SegmentInfo]) -> list[SegmentInfo]:
+        """Defensively skip duplicate/overlapping segments whose start falls inside the previous [start_ms, end_ms - 500]."""
+        if len(ordered) < 2:
+            return ordered
+        out: list[SegmentInfo] = [ordered[0]]
+        for seg in ordered[1:]:
+            prev = out[-1]
+            if prev.start_ms <= seg.start_ms <= (prev.end_ms - 500):
+                if abs(seg.start_ms - prev.start_ms) <= 500:
+                    prev_rank = (1 if prev.kind == "w" else 0, prev.end_ms - prev.start_ms)
+                    seg_rank = (1 if seg.kind == "w" else 0, seg.end_ms - seg.start_ms)
+                    if seg_rank > prev_rank:
+                        out[-1] = seg
+                continue
+            out.append(seg)
+        return out
+
     def _scan_backup247_raw_segments(
         self,
         media_slug: str,
@@ -8466,7 +8896,9 @@ class ArmoryCamService:
 
                 inferred_names.update(self._scan_ring_disk_segments(media_slug, slug, canon_name, by_key))
 
-            ordered = self._reconcile_inferred_segments(sorted(by_key.values(), key=lambda s: s.start_ms), inferred_names)
+            ordered = self._dedup_overlapping_segments(
+                self._reconcile_inferred_segments(sorted(by_key.values(), key=lambda s: s.start_ms), inferred_names)
+            )
         matched = [s for s in ordered if s.end_ms >= start_ms - 2500 and s.start_ms <= end_ms + 2500]
         sf = self._normalize_source_filter(source_filter)
         is_day_query = str(session_id or "").startswith("__day__:")
@@ -8623,7 +9055,9 @@ class ArmoryCamService:
                 added_fallback = True
 
             if added_fallback:
-                ordered = self._reconcile_inferred_segments(sorted(by_key.values(), key=lambda s: s.start_ms), inferred_names)
+                ordered = self._dedup_overlapping_segments(
+                    self._reconcile_inferred_segments(sorted(by_key.values(), key=lambda s: s.start_ms), inferred_names)
+                )
                 matched = [s for s in ordered if s.end_ms >= start_ms - 2500 and s.start_ms <= end_ms + 2500]
 
         return matched
@@ -8763,7 +9197,9 @@ class ArmoryCamService:
                             )
 
             inferred_names.update(self._scan_ring_disk_segments(media_slug, slug, canon_name, by_name))
-        result = self._reconcile_inferred_segments(sorted(by_name.values(), key=lambda s: s.start_ms), inferred_names)
+        result = self._dedup_overlapping_segments(
+            self._reconcile_inferred_segments(sorted(by_name.values(), key=lambda s: s.start_ms), inferred_names)
+        )
         if seg_cache_key is not None and seg_cache_sig is not None:
             with self._thumb_lock:
                 self._seg_list_cache[seg_cache_key] = (seg_cache_sig, list(result))
@@ -10247,15 +10683,16 @@ class ArmoryCamService:
         end_ms: int,
         out_path: Path,
         *,
-        scan_fps: float = 24.0,
+        scan_fps: float = 10.0,
     ) -> bool:
-        """Encode a fast 480p silent temporary MP4 for Smart Set optical-flow/Pose scanning."""
+        """Encode a fast 480p silent temporary MP4 (capped <=10 fps pre-v360) for Smart Set scanning."""
         segs = self.find_segments(cam_cfg.name, session_id, start_ms, end_ms)
         if not segs:
             return False
         win_segs = [s for s in segs if s.end_ms >= start_ms - 4000 and s.start_ms <= end_ms + 4000]
         if win_segs:
             segs = win_segs
+        eff_scan_fps = min(10.0, max(1.0, float(scan_fps or 10.0)))
         src_size = self._probe_segment_dims(segs[0].path) if cam_cfg.defish else (WYZE_V3_REF_W, WYZE_V3_REF_H)
         vf_cam = build_ffmpeg_vf(
             cam_cfg.crop,
@@ -10264,17 +10701,18 @@ class ArmoryCamService:
             defish=cam_cfg.defish,
             src_size=src_size,
             fast_defish=True,
-            pre_fps=scan_fps,
+            pre_fps=eff_scan_fps,
             max_out_w=480,
         )
         if vf_cam:
             vf = vf_cam if cam_cfg.defish else f"{vf_cam},scale=480:-2"
         else:
-            vf = f"fps={float(scan_fps):g},scale=480:-2"
+            vf = f"fps={eff_scan_fps:g},scale=480:-2"
         first_start_ms = segs[0].start_ms
         ss_sec = max(0.0, (start_ms - first_start_ms) / 1000.0)
         dur_sec = max(1.0, (end_ms - start_ms) / 1000.0)
         concat_path = out_path.with_name(f".scan_concat_{uuid.uuid4().hex[:8]}.txt")
+        fg_sem = getattr(self, "_fg_encode_sem", None)
         try:
             in_args = self._ffmpeg_segs_input_args(segs, concat_path, ss_sec, dur_sec)
             if not (len(segs) == 1 and segs[0].kind == "r" and ss_sec > 6.0):
@@ -10301,15 +10739,27 @@ class ArmoryCamService:
                     "-an",
                     str(out_path),
                 ]
-                res = subprocess.run(
-                    cmd,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=max(20, int(dur_sec * 0.5) + 15),
-                    **_subprocess_priority_kwargs("above_normal"),
-                )
+                if used_nvenc and fg_sem is not None:
+                    with fg_sem:
+                        res = subprocess.run(
+                            cmd,
+                            capture_output=True,
+                            text=True,
+                            encoding="utf-8",
+                            errors="replace",
+                            timeout=max(20, int(dur_sec * 0.5) + 15),
+                            **_subprocess_priority_kwargs("above_normal"),
+                        )
+                else:
+                    res = subprocess.run(
+                        cmd,
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        timeout=max(20, int(dur_sec * 0.5) + 15),
+                        **_subprocess_priority_kwargs("above_normal"),
+                    )
                 if res.returncode == 0 and out_path.is_file() and out_path.stat().st_size > 1000:
                     return True
                 if not used_nvenc:
@@ -10879,7 +11329,7 @@ class ArmoryCamService:
 
             do_deflicker = (not fast_defish) if deflicker is None else bool(deflicker)
             if do_deflicker:
-                df_res = deflicker_rolling_led_mp4(tmp_vid, self.ffmpeg, timeout_sec=enc_timeout)
+                df_res = deflicker_rolling_led_mp4(tmp_vid, self.ffmpeg, timeout_sec=enc_timeout, nvenc_sem=fg_sem)
                 if df_res.get("filtered"):
                     b = df_res.get("before") or {}
                     self.log.info(
@@ -11067,32 +11517,6 @@ class ArmoryCamService:
         else:
             audio_args = ["-map", "0:v:0", "-an"]
 
-        live_enc_args, _live_nvenc = build_h264_video_enc_args(self.ffmpeg, quality="live")
-        cmd = [
-            self.ffmpeg,
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-f",
-            "concat",
-            "-safe",
-            "0",
-            "-i",
-            str(concat_path),
-            *(["-i", str(ext_aud_path)] if use_ext_aud and ext_aud_path else []),
-            *(["-ss", f"{ss_sec:.3f}"] if ss_sec >= 0.08 else []),
-            *(["-vf", vf] if vf else []),
-            *live_enc_args,
-            *audio_args,
-            "-f",
-            "mp4",
-            "-frag_duration",
-            "500000",
-            "-movflags",
-            "frag_keyframe+empty_moov+default_base_moof",
-            "pipe:1",
-        ]
-
         to_kill: list[subprocess.Popen[bytes]] = []
         with self._stream_lock:
             old = self._stream_procs.pop(s_key, None)
@@ -11107,26 +11531,133 @@ class ArmoryCamService:
             except Exception:
                 pass
 
-        try:
-            proc = subprocess.Popen(
-                cmd,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                **_subprocess_priority_kwargs("above_normal"),
-            )
-            _assign_child_to_job(proc)
-        except Exception:
+        stream_sem = getattr(self, "_nvenc_stream_sem", None)
+        nvenc_acquired = False
+        if stream_sem is not None:
+            nvenc_acquired = stream_sem.acquire(blocking=False)
+        cpu_attempts = (False, True) if nvenc_acquired else (True,)
+        proc: subprocess.Popen[bytes] | None = None
+        first_chunk = b""
+        err_t: threading.Thread | None = None
+        used_nvenc_final = False
+
+        for force_cpu in cpu_attempts:
+            live_enc_args, live_nvenc = build_h264_video_enc_args(self.ffmpeg, quality="live", force_cpu=force_cpu)
+            cmd = [
+                self.ffmpeg,
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "concat",
+                "-safe",
+                "0",
+                "-i",
+                str(concat_path),
+                *(["-i", str(ext_aud_path)] if use_ext_aud and ext_aud_path else []),
+                *(["-ss", f"{ss_sec:.3f}"] if ss_sec >= 0.08 else []),
+                *(["-vf", vf] if vf else []),
+                *live_enc_args,
+                *audio_args,
+                "-f",
+                "mp4",
+                "-frag_duration",
+                "500000",
+                "-movflags",
+                "frag_keyframe+empty_moov+default_base_moof",
+                "pipe:1",
+            ]
+            cand_proc: subprocess.Popen[bytes] | None = None
+            err_tail: deque[str] = deque(maxlen=8)
+            cand_err_t: threading.Thread | None = None
+            try:
+                cand_proc = subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    **_subprocess_priority_kwargs("above_normal"),
+                )
+                _assign_child_to_job(cand_proc)
+                assert cand_proc.stdout is not None and cand_proc.stderr is not None
+
+                def _drain_stream_err(pipe=cand_proc.stderr, sink=err_tail) -> None:
+                    try:
+                        for raw_ln in pipe:
+                            txt = raw_ln.decode("utf-8", errors="replace").strip()
+                            if txt:
+                                sink.append(txt)
+                    except Exception:
+                        pass
+                    finally:
+                        try:
+                            pipe.close()
+                        except Exception:
+                            pass
+
+                cand_err_t = threading.Thread(target=_drain_stream_err, name="armory-stream-err", daemon=True)
+                cand_err_t.start()
+                first_chunk = cand_proc.stdout.read(32_768)
+                if first_chunk:
+                    proc = cand_proc
+                    err_t = cand_err_t
+                    used_nvenc_final = bool(live_nvenc)
+                    break
+                try:
+                    cand_proc.wait(timeout=1.5)
+                except Exception:
+                    try:
+                        cand_proc.kill()
+                    except Exception:
+                        pass
+                if cand_err_t is not None:
+                    cand_err_t.join(timeout=1.0)
+                if live_nvenc:
+                    self.log.warning(
+                        "NVENC tape stream failed for %s, falling back to CPU libx264: %s",
+                        canon,
+                        (" | ".join(err_tail) or f"rc={cand_proc.returncode}")[:160],
+                    )
+                    if nvenc_acquired and stream_sem is not None:
+                        stream_sem.release()
+                        nvenc_acquired = False
+                    continue
+            except Exception as exc:
+                if cand_proc is not None and cand_proc.poll() is None:
+                    try:
+                        cand_proc.kill()
+                    except Exception:
+                        pass
+                if live_nvenc:
+                    self.log.warning("NVENC tape stream spawn failed for %s, retrying on CPU: %s", canon, exc)
+                    if nvenc_acquired and stream_sem is not None:
+                        stream_sem.release()
+                        nvenc_acquired = False
+                    continue
+                break
+            break
+
+        if proc is None:
+            if nvenc_acquired and stream_sem is not None:
+                stream_sem.release()
+                nvenc_acquired = False
             concat_path.unlink(missing_ok=True)
             if ext_aud_path is not None:
                 ext_aud_path.unlink(missing_ok=True)
             return None
 
+        if not used_nvenc_final and nvenc_acquired and stream_sem is not None:
+            stream_sem.release()
+            nvenc_acquired = False
+
         with self._stream_lock:
             self._stream_procs[s_key] = (proc, time.monotonic())
 
         def _gen():
+            nonlocal nvenc_acquired
             try:
+                if first_chunk:
+                    yield first_chunk
                 assert proc.stdout is not None
                 while True:
                     chunk = proc.stdout.read(32_768)
@@ -11152,6 +11683,11 @@ class ArmoryCamService:
                         proc.kill()
                     except Exception:
                         pass
+                if err_t is not None and err_t.is_alive():
+                    err_t.join(timeout=0.5)
+                if nvenc_acquired and stream_sem is not None:
+                    nvenc_acquired = False
+                    stream_sem.release()
                 concat_path.unlink(missing_ok=True)
                 if ext_aud_path is not None:
                     ext_aud_path.unlink(missing_ok=True)
@@ -11425,6 +11961,7 @@ class ArmoryCamService:
                         timeout_sec=300,
                         low_priority=True,
                         max_threads=2,
+                        nvenc_sem=getattr(self, "_fg_encode_sem", None),
                     )
                 if df_res.get("skipped") == "modified_during_deflicker":
                     df_skipped = True
@@ -12588,9 +13125,23 @@ class ArmoryCamService:
             try:
                 if cam_cfg is not None and cv_methods and win_e >= int(time.time() * 1000) - 2500:
                     media_slug_w = self._source_slug_for(cam_cfg)
-                    with self.lock:
-                        proc_w = self._procs.get(media_slug_w)
-                        is_cap = bool(proc_w is not None and proc_w.poll() is None)
+                    if self.role == "clips":
+                        capturing_slugs = self._sync_recorder_state_for_clips()
+                        is_cap = media_slug_w in capturing_slugs
+                        if not is_cap:
+                            ring_dir_w = self.ring_root / media_slug_w
+                            if ring_dir_w.is_dir():
+                                now_s_w = time.time()
+                                try:
+                                    latest_mt = max((p.stat().st_mtime for p in ring_dir_w.glob("seg_*.ts")), default=0.0)
+                                    if latest_mt > 0.0 and (now_s_w - latest_mt) <= 8.0:
+                                        is_cap = True
+                                except OSError:
+                                    pass
+                    else:
+                        with self.lock:
+                            proc_w = self._procs.get(media_slug_w)
+                            is_cap = bool(proc_w is not None and proc_w.poll() is None)
                     if is_cap:
                         deadline_w = time.monotonic() + 4.2
                         while time.monotonic() < deadline_w and not cancel_ev.is_set():
@@ -15160,6 +15711,7 @@ class ArmoryCamService:
             in_args += ["-i", str(p)]
 
         enc = None
+        fg_sem = getattr(self, "_fg_encode_sem", None)
         for force_cpu in (False, True):
             enc_args, used_nvenc = build_h264_video_enc_args(self.ffmpeg, quality="peek", force_cpu=force_cpu)
             cmd = [*in_args, "-filter_complex", filter_complex, "-map", "[vout]"]
@@ -15168,7 +15720,11 @@ class ArmoryCamService:
             else:
                 cmd += ["-an"]
             cmd += [*enc_args, "-movflags", "+faststart", str(reel_path)]
-            enc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=240, **_subprocess_priority_kwargs("above_normal"))
+            if used_nvenc and fg_sem is not None:
+                with fg_sem:
+                    enc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=240, **_subprocess_priority_kwargs("above_normal"))
+            else:
+                enc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=240, **_subprocess_priority_kwargs("above_normal"))
             if enc.returncode == 0 and reel_path.is_file() and reel_path.stat().st_size > 0:
                 break
             if not used_nvenc:
@@ -15390,7 +15946,7 @@ class ArmoryCamService:
 
             src_st = src.stat()
             ckey = hashlib.sha1(
-                f"{src.resolve()}|{src_st.st_mtime_ns}|{src_st.st_size}|{int(include_audio)}|{trim_start:.2f}|{trim_end:.2f}|{'peek900_' if is_peek else ''}v6_900x1124_peekseg_cq10_share_cq17_10M".encode("utf-8")
+                f"{src.resolve()}|{src_st.st_mtime_ns}|{src_st.st_size}|{int(include_audio)}|{trim_start:.2f}|{trim_end:.2f}|{'peek900_' if is_peek else ''}v7_900x1124_peekseg_cq10_share_cq18_7M".encode("utf-8")
             ).hexdigest()[:16]
             cache_mp4 = cache_dir / f"{ckey}.mp4"
             cache_jpg = cache_dir / f"{ckey}.jpg"
@@ -15425,6 +15981,7 @@ class ArmoryCamService:
                 else:
                     enc = None
                     cuda_ok = self._probe_ffmpeg_cuda_hwaccel()
+                    fg_sem = getattr(self, "_fg_encode_sem", None)
                     for force_cpu in (False, True):
                         enc_args, used_nvenc = build_h264_video_enc_args(
                             self.ffmpeg, quality=("peekseg" if is_peek else "share"), force_cpu=force_cpu
@@ -15447,7 +16004,11 @@ class ArmoryCamService:
                             else:
                                 cmd += ["-an"]
                         cmd += ["-vf", vf_portrait, *enc_args, "-movflags", "+faststart", str(out_clip)]
-                        enc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180, **_subprocess_priority_kwargs("above_normal"))
+                        if used_nvenc and fg_sem is not None:
+                            with fg_sem:
+                                enc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180, **_subprocess_priority_kwargs("above_normal"))
+                        else:
+                            enc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180, **_subprocess_priority_kwargs("above_normal"))
                         if enc.returncode == 0 and out_clip.is_file() and out_clip.stat().st_size > 0:
                             break
                         if not used_nvenc:
@@ -15549,7 +16110,7 @@ class ArmoryCamService:
 
         processed: list[dict[str, Any]] = []
         try:
-            workers = max(1, min(3, total_items))
+            workers = max(1, min(2, total_items))
             if workers == 1:
                 processed = [_process_one(jobs[0])]
             else:
@@ -16459,6 +17020,7 @@ class ArmoryCamService:
                     popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 
                 proc = subprocess.Popen(cmd, **popen_kwargs)
+                _assign_child_to_job(proc)
                 with self._compact_lock:
                     self._compact_proc = proc
 
@@ -16508,29 +17070,68 @@ class ArmoryCamService:
 
     def status_snapshot(self) -> dict[str, Any]:
         self._refresh_config_if_changed()
+        is_hub = self.role == "hub"
+        rec_st: dict[str, Any] | None = None
+        vx_st: dict[str, Any] | None = None
+        cl_st: dict[str, Any] | None = None
+        if is_hub:
+            with self._status_mesh_pool_lock:
+                if self._status_mesh_pool is None:
+                    self._status_mesh_pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="armory-status-mesh")
+                mesh_pool = self._status_mesh_pool
+            f_rec = mesh_pool.submit(
+                MESH.get_json, "recorder", "/internal/recorder/state", timeout=0.6, default=None
+            )
+            f_vx = mesh_pool.submit(
+                MESH.get_json, "voice", "/internal/voice/state", timeout=0.6, default=None
+            )
+            f_cl = mesh_pool.submit(
+                MESH.get_json, "clips", "/internal/clips/state", timeout=0.6, default=None
+            )
+            try:
+                r = f_rec.result(timeout=0.8)
+                rec_st = r if isinstance(r, dict) and r.get("ok") else None
+            except Exception:
+                rec_st = None
+            try:
+                v = f_vx.result(timeout=0.8)
+                vx_st = v if isinstance(v, dict) and v.get("ok") else None
+            except Exception:
+                vx_st = None
+            try:
+                c = f_cl.result(timeout=0.8)
+                cl_st = c if isinstance(c, dict) and c.get("ok") else None
+            except Exception:
+                cl_st = None
+
+        need_local_cams = not (is_hub and rec_st is not None and isinstance(rec_st.get("cameras"), list))
         with self.lock:
-            cams = [
-                {
-                    "name": c.name,
-                    "slug": c.slug,
-                    "sourceSlug": c.source_slug,
-                    "enabled": c.enabled,
-                    "defish": c.defish,
-                    "connected": self._is_source_connected_locked(self._source_slug_for(c)),
-                    "standby": bool((not self.motion_record_247) and (not self._cameras_needed_locked())),
-                    "backup247Active": bool(
-                        (self._source_slug_for(c) in self._backup_procs)
-                        and self._backup_procs[self._source_slug_for(c)].poll() is None
-                    ),
-                    "watchdogRestarts": int(self._cam_watchdog_restarts.get(self._source_slug_for(c), 0)),
-                    "latestEnergy": float(self.latest_energy.get(c.slug, 0.0)),
-                    "motionThreshold": c.motion_threshold,
-                    "ringSegments": len(
-                        self.ring_segments.get(c.slug) or self.ring_segments.get(self._source_slug_for(c), [])
-                    ),
-                }
-                for c in self.cameras
-            ]
+            cams = (
+                [
+                    {
+                        "name": c.name,
+                        "slug": c.slug,
+                        "sourceSlug": c.source_slug,
+                        "enabled": c.enabled,
+                        "defish": c.defish,
+                        "connected": self._is_source_connected_locked(self._source_slug_for(c)),
+                        "standby": bool((not self.motion_record_247) and (not self._cameras_needed_locked())),
+                        "backup247Active": bool(
+                            (self._source_slug_for(c) in self._backup_procs)
+                            and self._backup_procs[self._source_slug_for(c)].poll() is None
+                        ),
+                        "watchdogRestarts": int(self._cam_watchdog_restarts.get(self._source_slug_for(c), 0)),
+                        "latestEnergy": float(self.latest_energy.get(c.slug, 0.0)),
+                        "motionThreshold": c.motion_threshold,
+                        "ringSegments": len(
+                            self.ring_segments.get(c.slug) or self.ring_segments.get(self._source_slug_for(c), [])
+                        ),
+                    }
+                    for c in self.cameras
+                ]
+                if need_local_cams
+                else rec_st["cameras"]  # type: ignore[index]
+            )
             wb_cfg = WallboardConfig.from_dict(self.wallboard_cfg.to_dict())
             wb_url = self.effective_wallboard_url()
             rec = self.recording
@@ -16550,32 +17151,30 @@ class ArmoryCamService:
             "displayClient": wb_cfg.display_client,
             "enabled": wb_cfg.enabled,
         }
-        b247 = self.backup247_status()
-        prev_info = self.preview_drive_info()
-        cal_info = self.calibration_status()
-        voice_info = self.voice.status_dict()
-        ck_info = self.clicker_config_status()
-        if self.role == "hub":
-            rec_st = MESH.get_json("recorder", "/internal/recorder/state", timeout=0.6, default=None)
-            if isinstance(rec_st, dict) and rec_st.get("ok"):
-                rec = bool(rec_st.get("recording"))
-                paused = bool(rec_st.get("paused"))
-                last_poll_ok_ms = int(rec_st.get("lastPollOkMs") or last_poll_ok_ms)
-                if isinstance(rec_st.get("cameras"), list):
-                    cams = rec_st["cameras"]
-                if isinstance(rec_st.get("backup247"), dict):
-                    b247 = rec_st["backup247"]
-                if isinstance(rec_st.get("preview"), dict):
-                    prev_info = rec_st["preview"]
-            vx_st = MESH.get_json("voice", "/internal/voice/state", timeout=0.6, default=None)
-            if isinstance(vx_st, dict) and vx_st.get("ok"):
-                if isinstance(vx_st.get("voice"), dict):
-                    voice_info = vx_st["voice"]
-                if isinstance(vx_st.get("clickerConfig"), dict):
-                    ck_info = vx_st["clickerConfig"]
-            cl_st = MESH.get_json("clips", "/internal/clips/state", timeout=0.6, default=None)
-            if isinstance(cl_st, dict) and cl_st.get("ok") and isinstance(cl_st.get("calibration"), dict):
-                cal_info = cl_st["calibration"]
+        if is_hub and rec_st is not None:
+            rec = bool(rec_st.get("recording"))
+            paused = bool(rec_st.get("paused"))
+            last_poll_ok_ms = int(rec_st.get("lastPollOkMs") or last_poll_ok_ms)
+            b247 = rec_st["backup247"] if isinstance(rec_st.get("backup247"), dict) else self.backup247_status()
+            prev_info = rec_st["preview"] if isinstance(rec_st.get("preview"), dict) else self.preview_drive_info()
+        else:
+            b247 = self.backup247_status()
+            prev_info = self.preview_drive_info()
+
+        if is_hub and vx_st is not None:
+            voice_info = vx_st["voice"] if isinstance(vx_st.get("voice"), dict) else self.voice.status_dict()
+            ck_info = vx_st["clickerConfig"] if isinstance(vx_st.get("clickerConfig"), dict) else self.clicker_config_status()
+        else:
+            voice_info = self.voice.status_dict()
+            ck_info = self.clicker_config_status()
+
+        if is_hub and cl_st is not None:
+            cal_info = cl_st["calibration"] if isinstance(cl_st.get("calibration"), dict) else self.calibration_status()
+            armed_clip = cl_st["armedClip"] if "armedClip" in cl_st else self.active_server_armed_clip()
+        else:
+            cal_info = self.calibration_status()
+            armed_clip = self.active_server_armed_clip()
+
         return {
             "service": "armory-cam",
             "serverEpochMs": int(time.time() * 1000),
@@ -16589,7 +17188,7 @@ class ArmoryCamService:
             "disk": self.disk_stats(),
             "calibration": cal_info,
             "preview": prev_info,
-            "armedClip": self.active_server_armed_clip(),
+            "armedClip": armed_clip,
             "cameras": cams,
             "wallboard": wb_status,
             "voice": voice_info,
@@ -16676,11 +17275,14 @@ class ArmoryCamService:
         return self.adb.reload_page(cfg)
 
     def _fetch_matter_bridge_status(self, *, force: bool = False, max_age_sec: float = 2.0) -> dict[str, Any] | None:
-        """Fetch Matter Bridge (:8787/api/status) with a short cache for live Armory Lights/Fan states."""
+        """Fetch Matter Bridge (:8787/api/status) with short positive cache and 5s negative cache when unreachable."""
         with self._matter_bridge_lock:
             now_m = time.monotonic()
-            if not force and self._matter_bridge_cache is not None and (now_m - self._matter_bridge_mono) < float(max_age_sec):
-                return copy.deepcopy(self._matter_bridge_cache)
+            if not force:
+                if self._matter_bridge_cache is not None and (now_m - self._matter_bridge_mono) < float(max_age_sec):
+                    return copy.deepcopy(self._matter_bridge_cache)
+                if self._matter_bridge_fail_mono > 0.0 and (now_m - self._matter_bridge_fail_mono) < 5.0:
+                    return None
         if self._matter_fetch_fn is None and not self._voice_autostart:
             return None
         url = "http://127.0.0.1:8787/api/status"
@@ -16695,9 +17297,12 @@ class ArmoryCamService:
                 with self._matter_bridge_lock:
                     self._matter_bridge_cache = copy.deepcopy(data)
                     self._matter_bridge_mono = time.monotonic()
+                    self._matter_bridge_fail_mono = 0.0
                 return data
         except Exception:
             pass
+        with self._matter_bridge_lock:
+            self._matter_bridge_fail_mono = time.monotonic()
         return None
 
     def _enrich_denon_monitor_out(self, st: dict[str, Any]) -> dict[str, Any]:
@@ -16947,6 +17552,7 @@ class ArmoryCamService:
                         res = {"ok": False, "zone": "all", "on": want_on, "error": str(exc)}
                 with self._matter_bridge_lock:
                     self._matter_bridge_mono = 0.0
+                    self._matter_bridge_fail_mono = 0.0
                 res["message"] = "Gym Lights ON" if want_on else "Gym Lights OFF"
                 code = 200 if res.get("ok") else 502
 
@@ -17039,6 +17645,7 @@ class ArmoryCamService:
                             ok_f = resp.status < 400
                     with self._matter_bridge_lock:
                         self._matter_bridge_mono = 0.0
+                        self._matter_bridge_fail_mono = 0.0
                     res = {"ok": ok_f, "id": fan_id, "action": action, "message": f"{fan_match.get('label', fan_id)} updated"}
                     code = 200 if ok_f else 502
                 except Exception as exc:
@@ -17469,10 +18076,10 @@ class ArmoryCamService:
                         ", ".join(failed),
                         res.get("results"),
                     )
-            silent = bool(parsed.get("silent"))
+            silent = bool(res["silent"]) if "silent" in res else bool(parsed.get("silent"))
             ok = bool(res.get("ok"))
             raw_speech = str(res.get("speech") or parsed.get("speech") or "").strip()
-            err_msg = str(res.get("error") or "Display command failed").strip()
+            err_msg = str(res.get("speech") or res.get("error") or "Display command failed").strip()
             speech = "" if silent else (raw_speech if ok else err_msg)
             ack_label = raw_speech or str(res.get("message") or "Done").strip()
             out_voice: dict[str, Any] = {
@@ -18396,7 +19003,11 @@ class ArmoryCamService:
             if awk is not None:
                 nxt["awakeSec"] = awk
             if info.get("rev"):
-                nxt["rev"] = str(info["rev"]).strip()
+                clean_rev = str(info["rev"]).strip()
+                nxt["rev"] = clean_rev
+                mac_val = str(info.get("mac") or "").strip()
+                if mac_val and hasattr(self, "espnow_bridge"):
+                    self.espnow_bridge.set_peer_rev(mac_val, clean_rev)
             drift_sm = raw_sm is not None and raw_sm != cfg.sleep_min
             drift_lp = raw_lp is not None and raw_lp != cfg.long_press_ms
             drift_mt = raw_mt is not None and raw_mt != cfg.multi_tap_ms
@@ -19580,7 +20191,7 @@ def create_app(service: ArmoryCamService) -> Flask:
                     do_reload = False
                     with service.wallboard.cond:
                         if service.wallboard.seq == last_seq and service.wallboard.reload_seq == last_reload_seq:
-                            service.wallboard.cond.wait(timeout=15.0)
+                            service.wallboard.cond.wait(timeout=10.0)
                         if service.wallboard.reload_seq != last_reload_seq:
                             last_reload_seq = service.wallboard.reload_seq
                             do_reload = True
@@ -19600,7 +20211,7 @@ def create_app(service: ArmoryCamService) -> Flask:
                     if payload:
                         yield f"data: {payload}\n\n".encode("utf-8")
                     else:
-                        yield b": ping\n\n"
+                        yield b"event: hb\ndata: 1\n\n"
             finally:
                 with service.wallboard.cond:
                     service.wallboard.sse_clients = max(0, service.wallboard.sse_clients - 1)
@@ -19757,8 +20368,11 @@ def create_app(service: ArmoryCamService) -> Flask:
         elif sync_flag:
             adb_res = service.adb.wake_and_launch(cfg, url, force=force)
         else:
-            service.trigger_adb_wake_async(force=force)
-            adb_res = {"queued": True, "state": service.adb.adb_state, "message": "Wake queued on OptiPlex"}
+            dispatched = service.trigger_adb_wake_async(force=force)
+            if dispatched:
+                adb_res = {"queued": True, "state": service.adb.adb_state, "message": "Wake queued on OptiPlex"}
+            else:
+                adb_res = {"ok": True, "skipped": True, "state": service.adb.adb_state, "message": "Wake already in progress"}
         return jsonify(
             {
                 "ok": True,
@@ -22721,7 +23335,11 @@ def create_app(service: ArmoryCamService) -> Flask:
         body = request.get_json(silent=True) or {}
         if not isinstance(body, dict):
             return jsonify({"ok": False, "error": "Invalid FX payload"}), 400
-        res = service.shows.update_fx_hooks(body)
+        test_only = bool(body.get("testOnly"))
+        if test_only:
+            res: dict[str, Any] = {"ok": True, "fxHooks": service.shows.fx_hooks.to_dict(), "testOnly": True}
+        else:
+            res = service.shows.update_fx_hooks(body)
         test_kind = str(body.get("test") or "").strip().lower()
         if test_kind == "lights_flash":
             service.shows._flash_lights(2, zone="all")
@@ -22760,7 +23378,8 @@ def create_app(service: ArmoryCamService) -> Flask:
                 if s_url
                 else {"ok": False, "skipped": True, "error": "Smart Fogger v3.1 IP not set"}
             )
-        service.trigger_optiplex_config_backup_async()
+        if not test_only:
+            service.trigger_optiplex_config_backup_async()
         return jsonify(res)
 
     @app.get("/api/clips")
@@ -23557,7 +24176,13 @@ def create_app(service: ArmoryCamService) -> Flask:
         now_ms = _parse_num(body.get("nowMs") if isinstance(body, dict) else None, None, 0, 9_000_000_000_000, as_int=True)
         return jsonify(service.prune_expired_shares(now_ms=now_ms))
 
-    def _serve_mp4_from_root(root: Path, relpath: str, mimetype: str = "video/mp4") -> Response:
+    def _serve_mp4_from_root(
+        root: Path,
+        relpath: str,
+        mimetype: str = "video/mp4",
+        *,
+        immutable_if_versioned: bool = False,
+    ) -> Response:
         base = root.resolve()
         target = (base / relpath).resolve()
         try:
@@ -23592,7 +24217,8 @@ def create_app(service: ArmoryCamService) -> Flask:
         status = 200 if parsed is None else 206
         resp = Response(generate(), status=status, mimetype=mimetype, direct_passthrough=True)
         resp.headers["Accept-Ranges"] = "bytes"
-        resp.headers["Cache-Control"] = "no-store"
+        has_ver = bool(immutable_if_versioned and (request.args.get("v") or request.args.get("b")))
+        resp.headers["Cache-Control"] = "private, max-age=86400, immutable" if has_ver else "no-store"
         resp.headers["Content-Length"] = str(length)
         if parsed is not None:
             resp.headers["Content-Range"] = f"bytes {start}-{end}/{size}"
@@ -24072,12 +24698,12 @@ def create_app(service: ArmoryCamService) -> Flask:
         except ValueError:
             return Response(status=403)
         if direct.is_file():
-            return _serve_mp4_from_root(service.clips_root, clean)
+            return _serve_mp4_from_root(service.clips_root, clean, immutable_if_versioned=True)
         resolved, _err, code = service._resolve_clip_file(lan_url=f"/clips/{clean}", file_name=Path(clean).name)
         if resolved is None or not resolved.is_file():
             return Response(status=code if code in (400, 403, 404) else 404)
         rel_safe = resolved.relative_to(base).as_posix()
-        return _serve_mp4_from_root(service.clips_root, rel_safe)
+        return _serve_mp4_from_root(service.clips_root, rel_safe, immutable_if_versioned=True)
 
     @app.get("/previews/<path:relpath>")
     def serve_preview(relpath: str) -> Response:

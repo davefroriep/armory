@@ -1,4 +1,4 @@
-export const FRAME_FPS = 30;
+export const FRAME_FPS = 24;
 export const MIN_TRIM_SPAN_SEC = 0.25;
 
 export type TrimFocus = 'playhead' | 'in' | 'out';
@@ -15,7 +15,7 @@ export interface TrimState {
 
 const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
 
-/** Round to 1 ms so 1/30s (0.033s) and 5/30s (0.167s) frame steps stay exact. */
+/** Round to 1 ms so 1/24s (0.042s) and 5/24s (0.208s) frame steps stay exact. */
 export const roundMs = (sec: number): number => Math.round(sec * 1000) / 1000;
 
 /** Format seconds cleanly as `m:ss.cc` (hundredths of a second). */

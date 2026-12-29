@@ -55,9 +55,14 @@ class WorkoutKeepAliveController {
   }
 
   updateWorkout(owner: KeepAliveWorkoutOwner, info: KeepAliveWorkoutInfo): void {
-    if (!this.workoutOwners.has(owner)) return;
-    this.workoutOwners.set(owner, info);
-    void workoutService.update(info.title, info.text, info.startMs);
+    const prev = this.workoutOwners.get(owner);
+    if (!prev) return;
+    const merged: KeepAliveWorkoutInfo = {
+      ...info,
+      startMs: info.startMs !== undefined ? info.startMs : prev.startMs,
+    };
+    this.workoutOwners.set(owner, merged);
+    void workoutService.update(merged.title, merged.text, merged.startMs);
   }
 
   endWorkout(owner: KeepAliveWorkoutOwner): void {

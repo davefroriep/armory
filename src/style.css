@@ -734,6 +734,20 @@ body.dock-open .ltoast { bottom: calc(134px + var(--sab)); }
 
 /* ---------- summary ---------- */
 .page.summary { min-height: 100dvh; padding: calc(10px + var(--sat)) 14px calc(10px + var(--sab)); gap: 7px; }
+.page.wk-detail { min-height: 0; padding: 10px 14px calc(28px + var(--sab)); overflow-y: auto; -webkit-overflow-scrolling: touch; }
+.wk-datebar { display: flex; align-items: center; gap: 8px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 6px 8px; }
+.wk-nav-btn { width: 38px; height: 38px; border-radius: 11px; background: var(--card2); color: #fff; font-size: 1.35rem; font-weight: 700; display: grid; place-items: center; flex: none; }
+.wk-nav-btn:disabled { opacity: .28; cursor: default; }
+.wk-nav-btn:active:not(:disabled) { background: #26303c; }
+.wk-datebar-mid { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; text-align: center; gap: 1px; }
+.wk-db-title { font-size: .92rem; font-weight: 800; color: #fff; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wk-db-date { font-size: .82rem; font-weight: 700; color: #e2e8f0; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.wk-db-meta { font-size: .68rem; font-weight: 700; color: var(--mut); letter-spacing: .04em; font-variant-numeric: tabular-nums; }
+.wk-card-deck { display: flex; flex-direction: column; gap: 9px; }
+@keyframes wkSlideL { from { opacity: .65; transform: translateX(18px); } to { opacity: 1; transform: translateX(0); } }
+@keyframes wkSlideR { from { opacity: .65; transform: translateX(-18px); } to { opacity: 1; transform: translateX(0); } }
+.wk-card-deck.slide-l { animation: wkSlideL .16s ease-out; }
+.wk-card-deck.slide-r { animation: wkSlideR .16s ease-out; }
 .sum-title { font-size: 1.35rem; font-weight: 800; line-height: 1.15; }
 .sum-sub { color: var(--mut); font-size: .82rem; margin-top: -3px; }
 .stats { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; }

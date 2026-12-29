@@ -5,7 +5,7 @@ import { build20261221Disney10kMigration, calendar, localDate } from '../interva
 import { shareImage } from '../lifts/share';
 import { liftSettings, liftSettingsChanged, updateLiftSettings } from '../lifts/settings';
 import { lifts } from '../lifts/store';
-import { isNative, pickNativeBackupFile, writeNativeBackupFile } from '../native/service';
+import { isNative, pickNativeBackupFile, writeNativeBackupFile, type NativeBackupWriteResult } from '../native/service';
 import { REV } from '../rev';
 import type { Sample } from '../types';
 import { allMeta, getSamples, metaSaved, putMeta, putSamples } from './db';
@@ -79,42 +79,84 @@ export async function buildFullBackup(opts: { includeSamples?: boolean; includeS
 }
 
 let inflightBackup: Promise<BackupStatus> | null = null;
+let inflightIsFull = false;
 
-/** Writes `armory-fit-latest.json` (with 1 Hz samples) and compact daily `armory-fit-YYYY-MM-DD.json` to `Documents/ArmoryFit Backup`. */
-export async function runBackupNow(): Promise<BackupStatus> {
-  if (inflightBackup) return inflightBackup;
-  inflightBackup = (async () => {
-    const data = await buildFullBackup({ includeSamples: true, includeSecrets: true });
-    const latestJson = JSON.stringify(data);
-    const dailyJson = JSON.stringify({ ...data, workoutSamples: {} });
-    const today = localDate();
-    const st: BackupStatus = {
-      atMs: data.exportedMs,
-      ymd: today,
-      path: `${BACKUP_DIR_LABEL}/armory-fit-latest.json`,
-      lifts: data.sessions.filter((s) => s.status === 'done').length,
-      cardio: data.workoutsMeta.filter((m) => m.equipment !== 'strength').length,
-      routines: data.routines.length,
-    };
-    if (isNative()) {
-      const polarJsonl = serializePolarForeverJsonl(data.polarLog ?? []);
-      const [latestRes, dailyRes] = await Promise.all([
-        writeNativeBackupFile('armory-fit-latest.json', latestJson),
-        writeNativeBackupFile(`armory-fit-${today}.json`, dailyJson),
-        ...(polarJsonl ? [writeNativeBackupFile('polar-forever-log.jsonl', polarJsonl)] : []),
-      ]);
-      if (!latestRes.saved && !dailyRes.saved) {
-        st.error = latestRes.error || dailyRes.error || 'Could not write to Documents/ArmoryFit Backup';
-      } else if (latestRes.path) {
-        st.path = latestRes.path;
-      }
+/**
+ * Writes backups to `Documents/ArmoryFit Backup`.
+ * - Full (`includeSamples = true`, default): writes `armory-fit-latest.json` (with 1 Hz samples),
+ *   compact daily `armory-fit-YYYY-MM-DD.json`, and `polar-forever-log.jsonl`.
+ * - Lightweight (`includeSamples = false`, used on `settingsChanged`): writes only the compact
+ *   daily snapshot (+ polar log) without scanning/dumping every workout's 1 Hz samples or overwriting
+ *   `armory-fit-latest.json`.
+ */
+export async function runBackupNow(opts: { includeSamples?: boolean } = {}): Promise<BackupStatus> {
+  const includeSamples = opts.includeSamples !== false;
+  if (inflightBackup) {
+    if (includeSamples && !inflightIsFull) {
+      await inflightBackup.catch(() => {});
+      return runBackupNow({ includeSamples: true });
     }
-    saveStatus(st);
-    return st;
+    return inflightBackup;
+  }
+  inflightIsFull = includeSamples;
+  const run = (async (): Promise<BackupStatus> => {
+    const prev = lastBackupStatus();
+    try {
+      const data = await buildFullBackup({ includeSamples, includeSecrets: true });
+      const dailyJson = JSON.stringify({ ...data, workoutSamples: {} });
+      const today = localDate();
+      const st: BackupStatus = {
+        atMs: data.exportedMs,
+        ymd: today,
+        path: `${BACKUP_DIR_LABEL}/${includeSamples ? 'armory-fit-latest.json' : `armory-fit-${today}.json`}`,
+        lifts: data.sessions.filter((s) => s.status === 'done').length,
+        cardio: data.workoutsMeta.filter((m) => m.equipment !== 'strength').length,
+        routines: data.routines.length,
+      };
+      if (isNative()) {
+        const polarJsonl = serializePolarForeverJsonl(data.polarLog ?? []);
+        const tasks: { label: string; promise: Promise<NativeBackupWriteResult> }[] = [];
+        if (includeSamples) {
+          tasks.push({ label: 'latest', promise: writeNativeBackupFile('armory-fit-latest.json', JSON.stringify(data)) });
+        }
+        tasks.push({ label: 'daily', promise: writeNativeBackupFile(`armory-fit-${today}.json`, dailyJson) });
+        if (polarJsonl) {
+          tasks.push({ label: 'polar', promise: writeNativeBackupFile('polar-forever-log.jsonl', polarJsonl) });
+        }
+        const results = await Promise.all(tasks.map(async (t) => ({ label: t.label, res: await t.promise })));
+        const failed = results.filter((r) => !r.res.saved);
+        if (failed.length > 0) {
+          st.error = failed
+            .map((f) => `${f.label}: ${f.res.error || 'Could not write to Documents/ArmoryFit Backup'}`)
+            .join('; ');
+        } else {
+          const primary = results.find((r) => r.label === 'latest') ?? results.find((r) => r.label === 'daily');
+          if (primary?.res.path) st.path = primary.res.path;
+        }
+      }
+      saveStatus(st);
+      return st;
+    } catch (e) {
+      const errSt: BackupStatus = {
+        atMs: Date.now(),
+        ymd: localDate(),
+        path: prev?.path || `${BACKUP_DIR_LABEL}/armory-fit-latest.json`,
+        lifts: prev?.lifts ?? 0,
+        cardio: prev?.cardio ?? 0,
+        routines: prev?.routines ?? 0,
+        error: (e as Error)?.message || String(e) || 'Backup failed',
+      };
+      saveStatus(errSt);
+      return errSt;
+    }
   })().finally(() => {
-    inflightBackup = null;
+    if (inflightBackup === run) {
+      inflightBackup = null;
+      inflightIsFull = false;
+    }
   });
-  return inflightBackup;
+  inflightBackup = run;
+  return run;
 }
 
 /** Shares/downloads the complete backup file (useful on web or manual archive sharing). */
@@ -214,13 +256,17 @@ export async function pickBackupText(): Promise<{ fileName: string; content: str
 }
 
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingFullBackup = false;
 
-export function scheduleAutoBackup(): void {
+export function scheduleAutoBackup(opts: { includeSamples?: boolean } = {}): void {
   if (!isNative()) return;
+  if (opts.includeSamples !== false) pendingFullBackup = true;
   if (debounceTimer) clearTimeout(debounceTimer);
   debounceTimer = setTimeout(() => {
     debounceTimer = null;
-    void runBackupNow().catch(() => {});
+    const includeSamples = pendingFullBackup;
+    pendingFullBackup = false;
+    void runBackupNow({ includeSamples });
   }, 2500);
 }
 
@@ -228,7 +274,7 @@ export function ensureDailyBackup(): void {
   if (!isNative()) return;
   const today = localDate();
   if (lastBackupStatus()?.ymd !== today) {
-    scheduleAutoBackup();
+    scheduleAutoBackup({ includeSamples: true });
   }
 }
 
@@ -256,21 +302,21 @@ export function initAutoBackup(): void {
       const next = liftSig();
       if (next !== lastLiftSig) {
         lastLiftSig = next;
-        scheduleAutoBackup();
+        scheduleAutoBackup({ includeSamples: true });
       }
     });
     settingsChanged.on((s) => {
       const nextS = JSON.stringify(s);
       if (nextS !== lastSettingsSig) {
         lastSettingsSig = nextS;
-        scheduleAutoBackup();
+        scheduleAutoBackup({ includeSamples: false });
       }
     });
     liftSettingsChanged.on(() => {
-      scheduleAutoBackup();
+      scheduleAutoBackup({ includeSamples: false });
     });
     metaSaved.on(() => {
-      scheduleAutoBackup();
+      scheduleAutoBackup({ includeSamples: true });
     });
   });
 }

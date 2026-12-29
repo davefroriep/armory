@@ -1241,6 +1241,9 @@ const fmtPrec = (sec) => {
 };
 let lastJson = '';
 let lastRxMs = Date.now();
+let lastStatePushMs = Date.now();
+let lastSseRxMs = Date.now();
+let lastSseAttemptMs = 0;
 let lastState = null;
 let renderedMode = '';
 let cardioProfileSig = '';
@@ -1568,9 +1571,18 @@ function syncReplay(st, hr, hrColor) {
   }
 }
 
+function markSseRx() {
+  lastSseRxMs = Date.now();
+  const phoneStale = !!(lastState && lastState.mode !== 'standby' && (Date.now() - lastStatePushMs > 12000));
+  if (!phoneStale) document.body.classList.remove('stale');
+}
+
 function markFresh() {
-  lastRxMs = Date.now();
-  document.body.classList.remove('stale');
+  const now = Date.now();
+  lastStatePushMs = now;
+  lastRxMs = now;
+  const sseStale = !!(typeof IS_MUSIC_SOLO_PAGE !== 'undefined' ? !IS_MUSIC_SOLO_PAGE : true) && location.protocol.startsWith('http') && (now - lastSseRxMs > 25000);
+  if (!sseStale) document.body.classList.remove('stale');
 }
 
 const clipLayer = document.getElementById('clipLayer');
@@ -2427,29 +2439,61 @@ window.addEventListener('message', (ev) => {
 const WB_BASE = location.pathname.endsWith('/wallboard') || location.pathname.endsWith('/wallboard/') ? '/wallboard' : '';
 const wbUrl = (p) => WB_BASE + p;
 
+let pollInFlight = false;
 async function pollOnce() {
   if (location.protocol === 'about:' || location.protocol === 'blob:') return;
+  if (pollInFlight) return;
+  pollInFlight = true;
   try {
     const r = await fetch(wbUrl('/state') + '?t=' + Date.now(), { cache:'no-store' });
     if (r.ok) {
-      markFresh();
       const txt = await r.text();
-      if (txt !== lastJson) { lastJson = txt; render(JSON.parse(txt)); }
+      if (txt !== lastJson) {
+        markFresh();
+        lastJson = txt;
+        render(JSON.parse(txt));
+      } else if (!lastState || lastState.mode === 'standby') {
+        markFresh();
+      }
     }
-  } catch {}
+  } catch {} finally {
+    pollInFlight = false;
+  }
 }
 
 let es = null;
 let reconnectTimer = null;
 let pollTimer = null;
+const forceReconnectSse = () => {
+  if (location.protocol === 'about:' || location.protocol === 'blob:' || IS_MUSIC_SOLO_PAGE) return;
+  if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+  if (es) {
+    try { es.close(); } catch {}
+    es = null;
+  }
+  connectSse();
+};
 const connectSse = () => {
   if (location.protocol === 'about:' || location.protocol === 'blob:') return;
   if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
   if (es && es.readyState !== EventSource.CLOSED) return;
+  lastSseAttemptMs = Date.now();
   try {
     es = new EventSource(wbUrl('/events'));
-    es.addEventListener('reload', () => { try { location.reload(); } catch {} });
+    es.onopen = () => {
+      markSseRx();
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    };
+    es.addEventListener('hb', () => {
+      markSseRx();
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    });
+    es.addEventListener('reload', () => {
+      markSseRx();
+      try { location.reload(); } catch {}
+    });
     es.onmessage = (e) => {
+      markSseRx();
       markFresh();
       if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
       if (e.data && e.data !== lastJson) {
@@ -2486,23 +2530,40 @@ document.addEventListener('visibilitychange', () => {
     keepAwake();
     if (!IS_MUSIC_SOLO_PAGE) {
       pollOnce();
-      if (!es || es.readyState === EventSource.CLOSED) connectSse();
+      if (!es || es.readyState === EventSource.CLOSED || (Date.now() - lastSseRxMs > 25000)) {
+        forceReconnectSse();
+      }
     }
   }
 });
 document.addEventListener('click', keepAwake);
 
 setInterval(() => {
-  const nowD = new Date();
+  const nowMs = Date.now();
+  const nowD = new Date(nowMs);
   const t = nowD.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: true });
   document.querySelectorAll('.clk, .standby-big').forEach((el) => { el.textContent = t; });
+  const isLiveHttp = location.protocol.startsWith('http') && !IS_MUSIC_SOLO_PAGE;
+  const sseZombie = isLiveHttp && (nowMs - lastSseRxMs > 25000);
+  if (sseZombie && (nowMs - lastSseAttemptMs >= 10000)) {
+    forceReconnectSse();
+    pollOnce();
+  }
   const wasStale = document.body.classList.contains('stale');
-  const stale = !!(lastState && lastState.mode !== 'standby' && Date.now() - lastRxMs > 12000);
+  const phoneStale = !!(lastState && lastState.mode !== 'standby' && (nowMs - lastStatePushMs > 12000));
+  const stale = sseZombie || phoneStale;
   document.body.classList.toggle('stale', stale);
   if (stale) {
     const sbEl = document.getElementById('staleBanner');
-    const agoT = new Date(lastRxMs).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: true });
-    if (sbEl) sbEl.textContent = 'PHONE IN BACKGROUND · last sync ' + agoT;
+    if (sbEl) {
+      if (sseZombie) {
+        const agoSse = new Date(lastSseRxMs).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: true });
+        sbEl.textContent = 'OPTIPLEX DISCONNECTED · reconnecting (last heartbeat ' + agoSse + ')';
+      } else {
+        const agoT = new Date(lastStatePushMs).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: true });
+        sbEl.textContent = 'PHONE IN BACKGROUND · last sync ' + agoT;
+      }
+    }
   }
   if (stale !== wasStale) requestAnimationFrame(syncClips);
   if (lastState && lastState.clicker) {
@@ -4998,6 +5059,8 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
 
   async function stepDenonVol(delta, showHudToast) {
     resetAutoHide();
+    const prevVol = muDenonVolNum;
+    const prevDucked = muDenonSoftDucked;
     muDenonBusyUntil = Date.now() + 1800;
     muDenonSoftDucked = false;
     if (muDenonVolNum != null) {
@@ -5011,21 +5074,45 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ delta: delta }),
       });
-      const d = await r.json().catch(() => ({}));
-      if (d && d.ok) {
+      const d = await r.json().catch(() => null);
+      if (r.ok && d && d.ok) {
         if (d.volumeAbs != null) muDenonVolNum = Number(d.volumeAbs);
         muDenonMuted = !!d.muted;
         muDenonSoftDucked = !!d.softDucked;
         paintDenonVol();
+        setErr('');
         if (showHudToast && typeof window.__wbShowToast === 'function' && muDenonVolNum != null) {
           window.__wbShowToast((delta > 0 ? '🔊 Denon Vol ' : '🔉 Denon Vol ') + Math.round(muDenonVolNum), false);
         }
+      } else {
+        muDenonVolNum = prevVol;
+        muDenonSoftDucked = prevDucked;
+        muDenonBusyUntil = 0;
+        paintDenonVol();
+        const errMsg = (d && d.error) || (!r.ok ? ('HTTP ' + r.status) : 'Denon unreachable');
+        setErr('Denon volume failed: ' + errMsg);
+        if (showHudToast && typeof window.__wbShowToast === 'function') {
+          window.__wbShowToast('⚠ Denon volume failed: ' + errMsg, true);
+        }
       }
-    } catch {}
+    } catch (e) {
+      muDenonVolNum = prevVol;
+      muDenonSoftDucked = prevDucked;
+      muDenonBusyUntil = 0;
+      paintDenonVol();
+      const errMsg = (e && e.message) || 'Network error';
+      setErr('Denon volume failed: ' + errMsg);
+      if (showHudToast && typeof window.__wbShowToast === 'function') {
+        window.__wbShowToast('⚠ Denon volume failed: ' + errMsg, true);
+      }
+    }
   }
 
   async function softDuckDenon(showHudToast) {
     resetAutoHide();
+    const prevVol = muDenonVolNum;
+    const prevDucked = muDenonSoftDucked;
+    const prevMuted = muDenonMuted;
     muDenonBusyUntil = Date.now() + 1800;
     try {
       const r = await fetch('/api/audio/vol', {
@@ -5034,21 +5121,45 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ softDuck: true, dropDb: 18, floorAbs: 28 }),
       });
-      const d = await r.json().catch(() => ({}));
-      if (d && d.ok) {
+      const d = await r.json().catch(() => null);
+      if (r.ok && d && d.ok) {
         if (d.volumeAbs != null) muDenonVolNum = Number(d.volumeAbs);
         muDenonSoftDucked = !!d.softDucked;
         muDenonMuted = !!d.muted;
         paintDenonVol();
+        setErr('');
         if (showHudToast && typeof window.__wbShowToast === 'function') {
           window.__wbShowToast((muDenonSoftDucked ? '🔉 ' : '🔊 ') + (d.message || ('Denon Vol ' + Math.round(muDenonVolNum || 0))), false);
         }
+      } else {
+        muDenonVolNum = prevVol;
+        muDenonSoftDucked = prevDucked;
+        muDenonMuted = prevMuted;
+        muDenonBusyUntil = 0;
+        paintDenonVol();
+        const errMsg = (d && d.error) || (!r.ok ? ('HTTP ' + r.status) : 'Denon unreachable');
+        setErr('Denon duck failed: ' + errMsg);
+        if (showHudToast && typeof window.__wbShowToast === 'function') {
+          window.__wbShowToast('⚠ Denon duck failed: ' + errMsg, true);
+        }
       }
-    } catch {}
+    } catch (e) {
+      muDenonVolNum = prevVol;
+      muDenonSoftDucked = prevDucked;
+      muDenonMuted = prevMuted;
+      muDenonBusyUntil = 0;
+      paintDenonVol();
+      const errMsg = (e && e.message) || 'Network error';
+      setErr('Denon duck failed: ' + errMsg);
+      if (showHudToast && typeof window.__wbShowToast === 'function') {
+        window.__wbShowToast('⚠ Denon duck failed: ' + errMsg, true);
+      }
+    }
   }
 
   async function toggleDenonMute() {
     resetAutoHide();
+    const prevMuted = muDenonMuted;
     muDenonBusyUntil = Date.now() + 1800;
     const nextMuted = !muDenonMuted;
     muDenonMuted = nextMuted;
@@ -5060,12 +5171,31 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ muted: nextMuted }),
       });
-      const d = await r.json().catch(() => ({}));
-      if (d && d.ok) {
+      const d = await r.json().catch(() => null);
+      if (r.ok && d && d.ok) {
         muDenonMuted = !!d.muted;
         paintDenonVol();
+        setErr('');
+      } else {
+        muDenonMuted = prevMuted;
+        muDenonBusyUntil = 0;
+        paintDenonVol();
+        const errMsg = (d && d.error) || (!r.ok ? ('HTTP ' + r.status) : 'Denon unreachable');
+        setErr('Denon mute failed: ' + errMsg);
+        if (!muOpen && typeof window.__wbShowToast === 'function') {
+          window.__wbShowToast('⚠ Denon mute failed: ' + errMsg, true);
+        }
       }
-    } catch {}
+    } catch (e) {
+      muDenonMuted = prevMuted;
+      muDenonBusyUntil = 0;
+      paintDenonVol();
+      const errMsg = (e && e.message) || 'Network error';
+      setErr('Denon mute failed: ' + errMsg);
+      if (!muOpen && typeof window.__wbShowToast === 'function') {
+        window.__wbShowToast('⚠ Denon mute failed: ' + errMsg, true);
+      }
+    }
   }
 
   const updateWallboardNpPill = (st) => {
@@ -5946,20 +6076,33 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     openMusic('search');
   } else if (!isLocalPreview && wbNpPill) {
     // Lightweight background check for the subtle main-Wallboard Now-Playing pill (when sidebar is closed)
+    let bgNpInFlight = false;
+    let bgNpTimer = null;
+    const scheduleBgNp = (delayMs) => {
+      if (bgNpTimer) clearTimeout(bgNpTimer);
+      const isStandby = !lastState || lastState.mode === 'standby';
+      const ms = delayMs != null ? delayMs : (isStandby ? 30000 : 10000);
+      bgNpTimer = setTimeout(bgNpPoll, ms);
+    };
     const bgNpPoll = async () => {
-      if (muOpen || !muShowNpSetting || document.hidden) return;
-      if (wbReplay && !wbReplay.hidden) { wbNpPill.hidden = true; return; }
+      bgNpTimer = null;
+      if (bgNpInFlight) { scheduleBgNp(); return; }
+      if (muOpen || !muShowNpSetting || document.hidden) { scheduleBgNp(); return; }
+      if (wbReplay && !wbReplay.hidden) { wbNpPill.hidden = true; scheduleBgNp(); return; }
+      bgNpInFlight = true;
       try {
         const r = await apiReq('GET', '/state');
         if (r.ok) {
           muState = r.data;
           updateWallboardNpPill(r.data);
         }
-      } catch {}
-      fetchDenonVol(false);
+        await fetchDenonVol(false);
+      } catch {} finally {
+        bgNpInFlight = false;
+        scheduleBgNp();
+      }
     };
-    setTimeout(bgNpPoll, 1500);
-    setInterval(bgNpPoll, 10000);
+    scheduleBgNp(1500);
   }
 })();
 </script>

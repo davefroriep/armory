@@ -104,10 +104,15 @@ RTC_DATA_ATTR static uint16_t     gEspNowStreamId = 0;
 RTC_DATA_ATTR static uint16_t     gRtcLastSleepRestMv = 0;
 RTC_DATA_ATTR static uint32_t     gRtcLastSleepAwakeSec = 0;
 
+static constexpr uint32_t AWAKE_NVS_SAVE_INTERVAL_SEC = 3600UL;
+
 static void saveAwakeCounter() {
-  const uint32_t total = gBaseAwakeSec + (millis() / 1000UL);
-  prefs.putULong("awake_s", total);
-  gLastSavedAwakeSec = millis() / 1000UL;
+  const uint32_t nowSec = millis() / 1000UL;
+  const uint32_t total = gBaseAwakeSec + nowSec;
+  if (prefs.getULong("awake_s", UINT32_MAX) != total) {
+    prefs.putULong("awake_s", total);
+  }
+  gLastSavedAwakeSec = nowSec;
 }
 
 static void readBatteryTelemetry(int& pct, float& volts, const char*& source) {
@@ -1316,7 +1321,7 @@ void setup() {
     } else {
       gDiag.lastReadyMs = millis();
       setMicPower(true);
-      if (mic.begin()) {
+      if (mic.begin(isDualMicPod())) {
         if (digitalRead(PIN_BTN1) == LOW || gHotMicMode) {
           mic.prewarm();
         }
@@ -1494,7 +1499,7 @@ void loop() {
         sendEspNowTelemetry(ACT_BOOT, false);
       }
       pumpHotMicEspNow(nowEnd);
-      if ((nowEnd / 1000UL) - gLastSavedAwakeSec >= 60UL) {
+      if ((nowEnd / 1000UL) - gLastSavedAwakeSec >= AWAKE_NVS_SAVE_INTERVAL_SEC) {
         saveAwakeCounter();
       }
       if ((nowEnd - gEspNowLastHeartbeatMs) >= TELEMETRY_HEARTBEAT_MS) {
@@ -1552,7 +1557,7 @@ void loop() {
       gDiag.consecutivePanics = 0;
     }
 
-    if ((nowEnd / 1000UL) - gLastSavedAwakeSec >= 60UL) {
+    if ((nowEnd / 1000UL) - gLastSavedAwakeSec >= AWAKE_NVS_SAVE_INTERVAL_SEC) {
       saveAwakeCounter();
     }
 

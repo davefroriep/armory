@@ -1,5 +1,15 @@
 [
   {
+    "tag": "v0.273",
+    "date": "2026-12-29",
+    "title": "Consistent Modality History Navigation, Instant Clip Streaming & System-Wide Reliability Hardening",
+    "changes": [
+      "Fixed History navigation across every modality (Run, Spin Bike, AirBike, Ruck, and Strength): opening a workout keeps the top page header as <Modality> History, displays the workout date and ‹ / › card switcher above scrollable workout cards (with horizontal swipe browsing), and walks Back cleanly from Workout Card -> <Modality> History -> <Modality> -> Home.",
+      "Switched remote lift clips over 8 MB to progressive byte-range streaming with smart caching for much faster playback start, locked Compare View playback with dual-ready gating and automatic drift correction, synced retro scrubber audio, and updated frame stepping to 24 fps to match the gym cameras.",
+      "Hardened background workouts and hardware links: eliminated foreground/background double chimes and duplicate Auto-Tread commands, fixed the 8-hour abandoned-workout watchdog, stopped Outdoor GPS Runs from waking basement Denon/Hisense hardware, brought Indoor/Outdoor Ruck to full pause/Auto-Tread/Back-guard parity, made Android DriveSync backups atomic, added BLE reconnect backoff and background silence detection, and eliminated 10 Hz HUD layout thrashing."
+    ]
+  },
+  {
     "tag": "v0.272",
     "date": "2026-12-28",
     "title": "Ultra-Clean Treadmill Run HUD (Pure-Number Tiles, Symmetrical Time/Distance & Live Avg Pace)",

@@ -12,10 +12,14 @@ import { Z5_HR_FRAC } from '../ui/hr';
  * (`hr <= 30 && w === 0`, preferring later gaps on ties) before truncating trailing active samples,
  * then re-indexing `t = 0..n-1`.
  */
-export function compactSamplesToDuration(samples: Sample[], targetSec: number): Sample[] {
+function compactKeepMask(samples: Sample[], targetSec: number): Uint8Array | null {
   const keep = Math.max(0, Math.floor(targetSec));
-  if (samples.length <= keep) return samples;
-  if (keep === 0) return [];
+  if (samples.length <= keep) return null;
+  const drop = new Uint8Array(samples.length);
+  if (keep === 0) {
+    drop.fill(1);
+    return drop;
+  }
   const runs: { start: number; len: number }[] = [];
   for (let i = 0; i < samples.length; ) {
     if (samples[i].hr <= 30 && samples[i].w === 0 && (samples[i].spd ?? 0) === 0) {
@@ -28,7 +32,6 @@ export function compactSamplesToDuration(samples: Sample[], targetSec: number): 
     }
   }
   runs.sort((a, b) => b.len - a.len || b.start - a.start);
-  const drop = new Uint8Array(samples.length);
   let toDrop = samples.length - keep;
   for (const run of runs) {
     if (toDrop <= 0) break;
@@ -36,9 +39,22 @@ export function compactSamplesToDuration(samples: Sample[], targetSec: number): 
     for (let i = run.start + run.len - take; i < run.start + run.len; i++) drop[i] = 1;
     toDrop -= take;
   }
+  if (toDrop > 0) {
+    for (let i = samples.length - 1; i >= 0 && toDrop > 0; i--) {
+      if (!drop[i]) {
+        drop[i] = 1;
+        toDrop--;
+      }
+    }
+  }
+  return drop;
+}
+
+export function compactSamplesToDuration(samples: Sample[], targetSec: number): Sample[] {
+  const drop = compactKeepMask(samples, targetSec);
+  if (!drop) return samples;
   const kept = samples.filter((_, i) => !drop[i]);
-  const trimmed = kept.length > keep ? kept.slice(0, keep) : kept;
-  return trimmed.map((s, idx) => (s.t === idx ? s : { ...s, t: idx }));
+  return kept.map((s, idx) => (s.t === idx ? s : { ...s, t: idx }));
 }
 
 /**
@@ -76,8 +92,30 @@ export class Recorder {
   manualPaceSource: ((tSec: number) => { spdKmh: number; inclinePct: number; weightKg: number } | null) | null = null;
   /** Fires when `tick()` jumps >= 3s (e.g. WebView thawed after backgrounding) so native telemetry can back-fill. */
   onGapDetected: ((gapStartEpochMs: number) => void) | null = null;
+  /** In-process wall-clock timestamp cache across pause/resume reconstructions so prior pauses never shift timestamps. */
+  private static readonly sessionTimes = new Map<string, number[]>();
+
   private sampleTimes: number[] = [];
   private backfilled = new Set<number>();
+  private pendingWrites = new Set<Promise<void>>();
+
+  private trackWrite(p: Promise<void> | undefined): void {
+    if (!p || typeof (p as PromiseLike<void>).then !== 'function') return;
+    const tracked = p.catch((e) => {
+      console.warn('[recorder] IDB write failed', e);
+    });
+    this.pendingWrites.add(tracked);
+    void tracked.finally(() => {
+      this.pendingWrites.delete(tracked);
+    });
+  }
+
+  /** Awaits every pending IDB sample/metadata write queued by this Recorder. */
+  async flush(): Promise<void> {
+    while (this.pendingWrites.size > 0) {
+      await Promise.all([...this.pendingWrites]);
+    }
+  }
 
   constructor(
     id: string, equipment: Equipment, programId: string, name: string, eventId: number | null,
@@ -90,9 +128,21 @@ export class Recorder {
     if (resumeFrom) {
       this.meta = { ...resumeFrom.meta };
       this.samples.push(...resumeFrom.samples);
+      const cached = Recorder.sessionTimes.get(this.meta.id);
+      const expectedEndMs = this.meta.startEpochMs + this.samples.length * 1000;
+      const hadPriorPauseOrDelay = Math.abs(Date.now() - expectedEndMs) > 15_000;
       for (let i = 0; i < this.samples.length; i++) {
-        this.sampleTimes[i] = this.meta.startEpochMs + i * 1000;
+        if (cached && cached[i] > 0) {
+          this.sampleTimes[i] = cached[i];
+        } else if (!hadPriorPauseOrDelay) {
+          this.sampleTimes[i] = this.meta.startEpochMs + i * 1000;
+        } else {
+          // Unknown wall-clock epoch across a cold restart after prior pauses: mark 0 so native
+          // backfill never misaligns historical samples against post-resume HR beats.
+          this.sampleTimes[i] = 0;
+        }
       }
+      Recorder.sessionTimes.set(this.meta.id, this.sampleTimes);
       this.recomputeFromSamples();
       if (this.persist) beginPolarSession(this.meta);
       return;
@@ -104,9 +154,10 @@ export class Recorder {
       upload: 'none', patched: false,
       activityId: null, lastError: null,
     };
+    Recorder.sessionTimes.set(this.meta.id, this.sampleTimes);
     if (this.persist) {
       beginPolarSession(this.meta);
-      void putMeta(this.meta);
+      this.trackWrite(putMeta(this.meta));
     }
   }
 
@@ -186,17 +237,27 @@ export class Recorder {
    * and recalculates live stats/aggregates.
    */
   trimTo(targetSec: number): boolean {
-    const next = compactSamplesToDuration(this.samples, targetSec);
-    if (next.length === this.samples.length) return false;
+    const drop = compactKeepMask(this.samples, targetSec);
+    if (!drop) return false;
+    const nextSamples: Sample[] = [];
+    const nextTimes: number[] = [];
+    for (let i = 0; i < this.samples.length; i++) {
+      if (drop[i]) continue;
+      const s = this.samples[i];
+      const idx = nextSamples.length;
+      nextSamples.push(s.t === idx ? s : { ...s, t: idx });
+      nextTimes.push(this.sampleTimes[i] ?? 0);
+    }
     this.samples.length = 0;
-    this.samples.push(...next);
+    this.samples.push(...nextSamples);
     this.backfilled.clear();
-    this.sampleTimes = this.samples.map((_, idx) => this.meta.startEpochMs + idx * 1000);
+    this.sampleTimes = nextTimes;
+    Recorder.sessionTimes.set(this.meta.id, this.sampleTimes);
     this.recomputeFromSamples();
     this.meta.seconds = this.samples.length;
     if (this.persist) {
-      void replaceSamples(this.meta.id, this.samples);
-      void putMeta(this.meta, false);
+      this.trackWrite(replaceSamples(this.meta.id, this.samples));
+      this.trackWrite(putMeta(this.meta, false));
     }
     return true;
   }
@@ -221,9 +282,11 @@ export class Recorder {
     while (this.nextT <= endT) {
       const tEpochMs = now - (elapsed - this.nextT) * 1000;
       this.sampleTimes[this.nextT] = tEpochMs;
-      if (isGap && this.nextT < endT) this.backfilled.add(this.nextT);
+      const isBackfillSec = isGap && this.nextT < endT;
+      if (isBackfillSec) this.backfilled.add(this.nextT);
       const hr = hrAtTime(tEpochMs);
-      const g = this.gpsSource ? this.gpsSource(now) : null;
+      // Avoid stamping one latest live GPS coordinate onto every backfilled second during background gaps.
+      const g = !isBackfillSec && this.gpsSource ? this.gpsSource(now) : null;
       const isGpsRun = this.meta.equipment === 'treadmill' && !!this.gpsSource;
       const mp = !isGpsRun && this.meta.equipment === 'treadmill' && this.manualPaceSource
         ? this.manualPaceSource(this.nextT)
@@ -241,12 +304,13 @@ export class Recorder {
         cad = 0;
         this.accDist = Math.max(this.accDist, dist);
         const deltaDist = Math.max(0, dist - this.lastDist);
+        const gapSecs = isGap && !isBackfillSec ? Math.max(1, Math.min(gapLen, 300)) : 1;
         const spdKmh = g && g.fresh
-          ? (g.speedMs != null && g.speedMs > 0 ? g.speedMs * 3.6 : deltaDist * 3.6)
+          ? (g.speedMs != null && g.speedMs > 0 ? g.speedMs * 3.6 : (deltaDist / gapSecs) * 3.6)
           : 0;
         spd = Math.max(0, spdKmh);
         if (spd > 0.2) {
-          this.accKcal += acsmTreadmillKcalPerMin(spd, 0, this.gpsWeightKg) / 60;
+          this.accKcal += (acsmTreadmillKcalPerMin(spd, 0, this.gpsWeightKg) * gapSecs) / 60;
         }
         kcal = this.accKcal;
       } else if (mp) {
@@ -292,8 +356,8 @@ export class Recorder {
       this.nextT++;
     }
     if (this.persist) {
-      if (batch.length === 1) void putSample(this.meta.id, batch[0]);
-      else if (batch.length > 1) void putSamples(this.meta.id, batch);
+      if (batch.length === 1) this.trackWrite(putSample(this.meta.id, batch[0]));
+      else if (batch.length > 1) this.trackWrite(putSamples(this.meta.id, batch));
     }
     if (isGap && this.onGapDetected) {
       this.onGapDetected(firstGapEpochMs);
@@ -346,8 +410,8 @@ export class Recorder {
     let firstMachinePatchedIdx = -1;
 
     for (let i = 0; i < this.samples.length; i++) {
-      const tEpochMs = this.sampleTimes[i] ?? (this.meta.startEpochMs + i * 1000);
-      if (tEpochMs < earliestNativeMs - 3000) continue;
+      const tEpochMs = this.sampleTimes[i];
+      if (!tEpochMs || tEpochMs < earliestNativeMs - 3000) continue;
       const s = this.samples[i];
       let touched = false;
 
@@ -396,8 +460,8 @@ export class Recorder {
       let curKcal = firstMachinePatchedIdx > 0 ? this.samples[firstMachinePatchedIdx - 1].kcal : 0;
       let origPrevDist = firstMachinePatchedIdx > 0 ? this.samples[firstMachinePatchedIdx - 1].dist : 0;
       let origPrevKcal = firstMachinePatchedIdx > 0 ? this.samples[firstMachinePatchedIdx - 1].kcal : 0;
-      let prevAirBikeB: NativeBikeBucket | null = firstMachinePatchedIdx > 0
-        ? findBikeBucket(this.sampleTimes[firstMachinePatchedIdx - 1] ?? (this.meta.startEpochMs + (firstMachinePatchedIdx - 1) * 1000)) ?? null
+      let prevAirBikeB: NativeBikeBucket | null = firstMachinePatchedIdx > 0 && this.sampleTimes[firstMachinePatchedIdx - 1] > 0
+        ? findBikeBucket(this.sampleTimes[firstMachinePatchedIdx - 1]) ?? null
         : null;
 
       for (let i = firstMachinePatchedIdx; i < this.samples.length; i++) {
@@ -466,14 +530,14 @@ export class Recorder {
           const samp = this.samples[idx];
           if (samp) toSave.push(samp);
         }
-        if (toSave.length) void putSamples(this.meta.id, toSave);
-        void putMeta(this.meta, false);
+        if (toSave.length) this.trackWrite(putSamples(this.meta.id, toSave));
+        this.trackWrite(putMeta(this.meta, false));
       }
     }
     return repairedSamples;
   }
 
-  /** Freeze final stats into the meta record. */
+  /** Freeze final stats into the meta record (synchronous; call `finalizeAsync()` or `await flush()` before syncing). */
   finalize(): WorkoutMeta {
     this.meta.status = 'finished';
     this.meta.seconds = this.samples.length;
@@ -485,10 +549,18 @@ export class Recorder {
     } else if (this.meta.equipment === 'treadmill' && this.lastDist > 0) {
       this.meta.distanceM = Math.round(this.lastDist * 10) / 10;
     }
+    Recorder.sessionTimes.delete(this.meta.id);
     if (this.persist) {
-      void putMeta(this.meta);
+      this.trackWrite(putMeta(this.meta));
       finishPolarSession(this.meta, this.samples);
     }
     return this.meta;
+  }
+
+  /** Freeze final stats and await all queued IDB sample & metadata writes before returning. */
+  async finalizeAsync(): Promise<WorkoutMeta> {
+    const meta = this.finalize();
+    await this.flush();
+    return meta;
   }
 }

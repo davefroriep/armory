@@ -18,6 +18,7 @@ import re
 import shutil
 import sqlite3
 import threading
+from typing import Iterable
 
 
 _SEG_STEM_RE = re.compile(r"seg_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})")
@@ -136,6 +137,53 @@ class ThumbStore:
                 (str(cam_slug), str(crop_key), str(seg_stem), t_ms, sqlite3.Binary(jpg)),
             )
             con.commit()
+
+    def _flush_day_batch(
+        self,
+        day_str: str,
+        batch: list[tuple[str, str, str, int, sqlite3.Binary]],
+    ) -> int:
+        if not batch:
+            return 0
+        with self._lock:
+            con = self._get_conn(day_str, create=True)
+            assert con is not None
+            with con:
+                con.executemany(
+                    """
+                    INSERT OR REPLACE INTO thumbs (cam_slug, crop_key, seg_stem, ts_ms, jpg)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    batch,
+                )
+        return len(batch)
+
+    def put_many(
+        self,
+        rows: Iterable[tuple[str, str, str, int, bytes]],
+        *,
+        batch_size: int = 200,
+    ) -> int:
+        """Batch insert/replace thumbnail BLOBs inside chunked daily SQLite transactions."""
+        chunk_sz = max(1, int(batch_size))
+        by_day: dict[str, list[tuple[str, str, str, int, sqlite3.Binary]]] = {}
+        total = 0
+        for row in rows:
+            cam_slug, crop_key, seg_stem, ts_ms, jpg = row
+            if not jpg:
+                continue
+            t_ms = int(ts_ms) if ts_ms else day_and_ts_from_stem(seg_stem)[1]
+            day_str = day_str_from_ms(t_ms)
+            bucket = by_day.setdefault(day_str, [])
+            bucket.append((str(cam_slug), str(crop_key), str(seg_stem), t_ms, sqlite3.Binary(jpg)))
+            if len(bucket) >= chunk_sz:
+                total += self._flush_day_batch(day_str, bucket)
+                bucket.clear()
+        for day_str, bucket in by_day.items():
+            if bucket:
+                total += self._flush_day_batch(day_str, bucket)
+                bucket.clear()
+        return total
 
     def get_exact(
         self,

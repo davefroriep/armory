@@ -1,28 +1,68 @@
+import { classifyLocalModality, type AnalyticsModality } from '../domain/cardioAnalytics';
 import { bodyProfile, kcalFromSamples } from '../domain/energy';
 import { fmtPace, paceSecPerMile } from '../domain/gps';
 import { routeFromSamples, routeSvg } from '../domain/route';
 import { computeRuckMileSplits, computeRuckVertGainFt } from '../domain/ruckHud';
 import { RPE_STEPS, rpeLabel } from '../domain/rpe';
 import { hasKey } from '../intervals/api';
-import { getMeta, getSamples, metaSaved, putMeta } from '../store/db';
+import { allMeta, getMeta, getSamples, metaSaved, putMeta } from '../store/db';
 import { getSettings } from '../store/settings';
-import { EQUIPMENT_LABEL } from '../types';
+import { EQUIPMENT_LABEL, type WorkoutMeta } from '../types';
 import { pullCardioFromIntervals } from '../workout/repair';
 import { buildCardioShareModel, type CardioShareModel } from '../workout/share';
 import { discard, syncWorkout } from '../workout/sync';
+import { MODALITY_BASE_HASH, MODALITY_LABEL } from './cardioAnalytics';
 import { openCardioShareCard, paintCardioShareCanvas } from './cardioShare';
 import { revFooter, topbar } from './chrome';
 import { esc, hms } from './dom';
 import { ZONE_COLOR, hrZone } from './hr';
 import { confirmSheet, mount, toast } from './lifts/kit';
 
+function historyHashForModality(modality: AnalyticsModality | null, fallbackEquip?: WorkoutMeta['equipment']): string {
+  if (modality) return `${MODALITY_BASE_HASH[modality]}/history`;
+  if (fallbackEquip === 'strength') return '#/strength/history';
+  return '#/';
+}
+
+function detailHashForModality(modality: AnalyticsModality | null, id: string): string | null {
+  if (!modality) return null;
+  return `${MODALITY_BASE_HASH[modality]}/w/${id}`;
+}
+
+function historyTitleForModality(modality: AnalyticsModality | null, fallbackEquip?: WorkoutMeta['equipment']): string {
+  if (modality) return `${MODALITY_LABEL[modality]} History`;
+  if (fallbackEquip === 'strength') return 'Strength History';
+  return fallbackEquip ? `${EQUIPMENT_LABEL[fallbackEquip]} History` : 'Workout History';
+}
+
+function fmtWorkoutDateHeader(ms: number): string {
+  const d = new Date(ms);
+  const datePart = d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+  const timePart = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  return `${datePart} · ${timePart}`;
+}
+
+function inferFallbackHistoryHash(): string {
+  const h = location.hash.replace(/^#\/?/, '');
+  if (h.startsWith('treadmill/')) return '#/treadmill/history';
+  if (h.startsWith('spin/')) return '#/spin/history';
+  if (h.startsWith('airbike/')) return '#/airbike/history';
+  if (h.startsWith('strength/hr/')) return '#/strength/hr/history';
+  if (h.startsWith('strength/')) return '#/strength/history';
+  return '#/airbike/history';
+}
+
 /** Detailed cardio / outdoor HR workout view with shareable card, HR zones, RPE editing, Intervals link, and Delete. */
 export function cardioWorkoutScreen(root: HTMLElement, args: string[]): () => void {
-  const id = args[0];
+  let currentId = args[0];
   let dead = false;
+  let paintGen = 0;
   let shareModel: CardioShareModel | null = null;
   let shareStartMs = 0;
   let paintSig: { cancelled: boolean } | null = null;
+  let siblings: WorkoutMeta[] = [];
+  let activeModality: AnalyticsModality | null = null;
+  let slideAnim: '' | 'slide-l' | 'slide-r' = '';
 
   const paintPreview = (): void => {
     if (!shareModel) return;
@@ -35,15 +75,59 @@ export function cardioWorkoutScreen(root: HTMLElement, args: string[]): () => vo
 
   return mount(() => {
     const offMeta = metaSaved.on((updated) => {
-      if (!dead && updated.id === id) void paint();
-    });
-    const paint = async (): Promise<void> => {
-      const [m, samples] = await Promise.all([getMeta(id), getSamples(id)]);
       if (dead) return;
+      if (updated.id === currentId || (activeModality && classifyLocalModality(updated) === activeModality)) {
+        void paint();
+      }
+    });
+
+    const switchByDelta = (delta: number): void => {
+      if (!siblings.length) return;
+      const curIdx = siblings.findIndex((x) => x.id === currentId);
+      if (curIdx < 0) return;
+      const nextIdx = curIdx + delta;
+      if (nextIdx < 0 || nextIdx >= siblings.length) return;
+      const nextMeta = siblings[nextIdx];
+      currentId = nextMeta.id;
+      slideAnim = delta > 0 ? 'slide-l' : 'slide-r';
+      const nextHash = detailHashForModality(activeModality, currentId);
+      if (nextHash) {
+        try {
+          history.replaceState(null, '', nextHash);
+        } catch {
+          // ignore history errors in sandboxed frames
+        }
+      }
+      window.scrollTo(0, 0);
+      void paint();
+    };
+
+    const paint = async (): Promise<void> => {
+      const targetId = currentId;
+      const myGen = ++paintGen;
+      const [m, samples, metas] = await Promise.all([getMeta(targetId), getSamples(targetId), allMeta()]);
+      if (dead || myGen !== paintGen) return;
       if (!m || m.status !== 'saved') {
-        location.replace('#/airbike');
+        location.replace(inferFallbackHistoryHash());
         return;
       }
+
+      const modality = classifyLocalModality(m);
+      activeModality = modality;
+      siblings = modality
+        ? metas
+            .filter((x) => x.status === 'saved' && classifyLocalModality(x) === modality)
+            .sort((a, b) => b.startEpochMs - a.startEpochMs)
+        : [m];
+      if (!siblings.some((x) => x.id === m.id)) {
+        siblings = [m, ...siblings].sort((a, b) => b.startEpochMs - a.startEpochMs);
+      }
+      const curIdx = siblings.findIndex((x) => x.id === m.id);
+      const hasPrev = curIdx > 0;
+      const hasNext = curIdx >= 0 && curIdx < siblings.length - 1;
+      const countLabel = siblings.length > 1 ? `${curIdx + 1} / ${siblings.length} · Swipe cards` : '1 / 1';
+      const dateHeaderTxt = fmtWorkoutDateHeader(m.startEpochMs);
+
       const settings = getSettings();
       const hrs = samples.filter((x) => x.hr > 30);
       const maxHrCfg = settings.hrMax;
@@ -129,8 +213,8 @@ export function cardioWorkoutScreen(root: HTMLElement, args: string[]): () => vo
         ? `<div class="status ok">✓ Synced to Intervals.icu${m.rpe ? ` · ${esc(rpeLabel(m.rpe))} (RPE ${m.rpe})` : ''}${m.activityId ? ` · <a class="link" target="_blank" rel="noopener" href="https://intervals.icu/activities/${esc(m.activityId)}">Open ↗</a>` : ''}</div>`
         : `<div class="status warn">Saved on this phone.${m.lastError ? ` ${esc(m.lastError)}` : ''} <button class="btn sm" data-act="retry">Retry upload</button></div>`;
 
-      const backTo = m.programId === 'ruck' ? '#/calendar' : m.equipment === 'strength' ? '#/strength/history' : (m.equipment === 'airbike' || m.equipment === 'spin' || m.equipment === 'treadmill') ? `#/${m.equipment}` : '#/';
-      const titleLbl = m.programId === 'ruck' ? 'Ruck' : EQUIPMENT_LABEL[m.equipment];
+      const backTo = historyHashForModality(modality, m.equipment);
+      const titleLbl = historyTitleForModality(modality, m.equipment);
       const detailsHtml = `<section class="stats${statCards.length === 4 ? ' four' : ''}">${statCards.map(([l, v]) => `<div><small>${l}</small><b>${esc(v)}</b></div>`).join('')}</section>
         ${m.notes ? `<section class="card"><div class="card-h"><span>SPLITS &amp; RECOVERY</span></div><p class="note-p">${esc(m.notes)}</p></section>` : ''}
         ${routeHtml}
@@ -146,28 +230,71 @@ export function cardioWorkoutScreen(root: HTMLElement, args: string[]): () => vo
             ? `<button class="btn big" type="button" data-act="resync">Re-sync from Intervals.icu</button>`
             : '';
 
+      const deckCls = slideAnim ? `wk-card-deck ${slideAnim}` : 'wk-card-deck';
+      slideAnim = '';
+
+      const dateBarHtml = `<div class="wk-datebar" aria-label="Browse workouts">
+        <button class="wk-nav-btn" type="button" data-wk-step="-1" aria-label="Newer workout" ${hasPrev ? '' : 'disabled'}>‹</button>
+        <div class="wk-datebar-mid">
+          <span class="wk-db-date">${esc(dateHeaderTxt)}</span>
+          <small class="wk-db-meta">${esc(countLabel)}</small>
+        </div>
+        <button class="wk-nav-btn" type="button" data-wk-step="1" aria-label="Older workout" ${hasNext ? '' : 'disabled'}>›</button>
+      </div>`;
+
       root.innerHTML = `${topbar({ back: backTo, title: titleLbl, share: !!shareModel })}
-        <main class="page summary">
-          ${shareModel
-            ? `<div class="share-preview-card" id="sharePreview" role="button" tabindex="0" aria-label="Preview and share workout card">
-                <canvas class="share-preview-cvs" id="shareCvs" width="1080" height="1350"></canvas>
-                <span class="share-preview-hint">Tap card to share</span>
-              </div>
-              <details class="card sum-details"><summary>Detailed stats &amp; splits</summary><div class="sum-details-body">${detailsHtml}</div></details>`
-            : `<h1 class="sum-title">${esc(m.name)}</h1>
-              <div class="sum-sub">${new Date(m.startEpochMs).toLocaleString([], { weekday: 'long', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</div>
-              ${detailsHtml}`}
-          ${syncHtml}
-          <h2 class="sec">EFFORT RATING (RPE)</h2>
-          <section class="rpe" id="rpe">${RPE_STEPS.map((r) => `<button data-rpe="${r.value}" class="rpe-${r.value}${m.rpe === r.value ? ' on' : ''}">${r.label}</button>`).join('')}</section>
-          ${actionRowHtml}
-          <button class="btn danger big" type="button" data-act="del">Delete workout</button>
+        <main class="page summary wk-detail">
+          ${dateBarHtml}
+          <div class="${deckCls}">
+            ${shareModel
+              ? `<div class="share-preview-card" id="sharePreview" role="button" tabindex="0" aria-label="Preview and share workout card">
+                  <canvas class="share-preview-cvs" id="shareCvs" width="1080" height="1350"></canvas>
+                  <span class="share-preview-hint">Tap card to share</span>
+                </div>
+                <details class="card sum-details"><summary>Detailed stats &amp; splits</summary><div class="sum-details-body">${detailsHtml}</div></details>`
+              : `<h1 class="sum-title">${esc(m.name)}</h1>
+                ${detailsHtml}`}
+            ${syncHtml}
+            <h2 class="sec">EFFORT RATING (RPE)</h2>
+            <section class="rpe" id="rpe">${RPE_STEPS.map((r) => `<button data-rpe="${r.value}" class="rpe-${r.value}${m.rpe === r.value ? ' on' : ''}">${r.label}</button>`).join('')}</section>
+            ${actionRowHtml}
+            <button class="btn danger big" type="button" data-act="del">Delete workout</button>
+          </div>
           ${revFooter()}
         </main>`;
 
       paintPreview();
     };
     void paint();
+
+    let swipeStartX = 0;
+    let swipeStartY = 0;
+    let swipeActive = false;
+    const onTouchStart = (e: TouchEvent): void => {
+      if (dead || siblings.length <= 1 || e.touches.length !== 1) {
+        swipeActive = false;
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('input, textarea, select, .lmodal, .modal')) {
+        swipeActive = false;
+        return;
+      }
+      swipeStartX = e.touches[0].clientX;
+      swipeStartY = e.touches[0].clientY;
+      swipeActive = true;
+    };
+    const onTouchEnd = (e: TouchEvent): void => {
+      if (dead || !swipeActive || e.changedTouches.length !== 1) return;
+      swipeActive = false;
+      const dx = e.changedTouches[0].clientX - swipeStartX;
+      const dy = e.changedTouches[0].clientY - swipeStartY;
+      if (Math.abs(dx) > 56 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+        switchByDelta(dx < 0 ? 1 : -1);
+      }
+    };
+    root.addEventListener('touchstart', onTouchStart, { passive: true });
+    root.addEventListener('touchend', onTouchEnd, { passive: true });
 
     const onKeydown = (e: KeyboardEvent): void => {
       if (dead) return;
@@ -182,6 +309,11 @@ export function cardioWorkoutScreen(root: HTMLElement, args: string[]): () => vo
     const onClick = async (e: MouseEvent): Promise<void> => {
       if (dead) return;
       const t = e.target as HTMLElement;
+      const stepBtn = t.closest<HTMLButtonElement>('[data-wk-step]');
+      if (stepBtn && !stepBtn.disabled) {
+        switchByDelta(Number(stepBtn.dataset.wkStep));
+        return;
+      }
       if ((t.closest('#sharePreview') || t.closest('[data-act="share"]')) && shareModel) {
         void openCardioShareCard(shareModel, shareStartMs, paintPreview);
         return;
@@ -193,7 +325,7 @@ export function cardioWorkoutScreen(root: HTMLElement, args: string[]): () => vo
       if (!rpe && !act) return;
       busy = true;
       try {
-        const m = await getMeta(id);
+        const m = await getMeta(currentId);
         if (dead || !m) return;
         if (rpe) {
           m.rpe = Number(rpe.dataset.rpe);
@@ -252,9 +384,9 @@ export function cardioWorkoutScreen(root: HTMLElement, args: string[]): () => vo
           return;
         }
         if (act === 'del') {
-          const backTo = m.programId === 'ruck' ? '#/calendar' : m.equipment === 'strength' ? '#/strength/history' : (m.equipment === 'airbike' || m.equipment === 'spin' || m.equipment === 'treadmill') ? `#/${m.equipment}` : '#/';
+          const backTo = historyHashForModality(classifyLocalModality(m), m.equipment);
           if (await confirmSheet('Delete workout?', 'Removes this workout and its 1 Hz samples from your phone. Any Intervals.icu copy stays.', 'Delete', true)) {
-            await discard(id);
+            await discard(currentId);
             if (dead) return;
             toast('Workout deleted');
             location.hash = backTo;
@@ -268,6 +400,8 @@ export function cardioWorkoutScreen(root: HTMLElement, args: string[]): () => vo
     return () => {
       dead = true;
       offMeta();
+      root.removeEventListener('touchstart', onTouchStart);
+      root.removeEventListener('touchend', onTouchEnd);
       root.removeEventListener('keydown', onKeydown);
       root.removeEventListener('click', onClick);
       if (paintSig) paintSig.cancelled = true;

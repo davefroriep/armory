@@ -1,11 +1,12 @@
 import { Emitter, sleep } from '../emitter';
+import * as nativeService from '../native/service';
 import { transport, type DeviceSpec } from './transport';
 import { linkStatus } from './telemetry';
 
 export type LinkState = 'unsupported' | 'idle' | 'connecting' | 'connected' | 'lost';
 
 const CONNECT_TIMEOUT_MS = 10000;
-const RETRY_MS = 1500;
+const RETRY_BACKOFF_MS = [1500, 3000, 6000, 12000, 20000] as const;
 /** A disconnect that never completes (device already gone) must not stall the next attempt. */
 const DISCONNECT_WAIT_MS = 1500;
 const WATCHDOG_MS = 1000;
@@ -44,9 +45,50 @@ export abstract class BleLink {
   private dropping: Promise<void> | null = null;
   private watchdog: ReturnType<typeof setInterval> | null = null;
   private resumeGraceUntil = 0;
+  private retryStep = 0;
+
+  private static readonly instances = new Set<BleLink>();
+  private static silenceWired = false;
 
   constructor(private readonly storeKey: string, protected readonly spec: DeviceSpec) {
     if (!transport.supported()) this.state = 'unsupported';
+    BleLink.instances.add(this);
+    BleLink.ensureNativeSilenceListener();
+  }
+
+  private static ensureNativeSilenceListener(): void {
+    if (BleLink.silenceWired) return;
+    let subscribe: typeof nativeService.onNativeBleSilence | undefined;
+    try {
+      subscribe = nativeService.onNativeBleSilence;
+    } catch {
+      return;
+    }
+    if (typeof subscribe !== 'function') return;
+    BleLink.silenceWired = true;
+    subscribe((ev) => {
+      const targetId = (ev?.deviceId ?? '').trim();
+      const kind = (ev?.kind ?? 'all').toLowerCase();
+      for (const link of BleLink.instances) {
+        if (!link.wanted) continue;
+        const isHr = link.storeKey.includes('polar') || link.storeKey.includes('hr');
+        const matches = targetId
+          ? link.deviceId === targetId
+          : (kind === 'all'
+              || (kind === 'hr' && isHr)
+              || (kind === 'bike' && !isHr)
+              || (!isHr && link.storeKey.includes(kind)));
+        if (!matches) continue;
+        link.retryStep = 0;
+        if (link.connected) {
+          if (!link.isHealthy() || Date.now() - link.connectedAt >= 10_000) {
+            link.forceReconnect(`Native BLE silence (${link.silenceLabel})`);
+          }
+        } else {
+          link.kick(true);
+        }
+      }
+    });
   }
 
   protected abstract subscribe(id: string): Promise<void>;
@@ -64,6 +106,7 @@ export abstract class BleLink {
     this.state = s;
     if (s === 'connected') {
       this.attempts = 0;
+      this.retryStep = 0;
       this.lastError = '';
       this.connectedAt = Date.now();
       this.startWatchdog();
@@ -101,6 +144,7 @@ export abstract class BleLink {
     if (this.state === 'unsupported') return;
     this.wanted = true;
     if (this.connected || this.looping) return;
+    this.retryStep = 0;
     if (!this.id) {
       this.id = await transport.known(this.spec, localStorage.getItem(this.storeKey));
       if (!this.id) {
@@ -119,6 +163,7 @@ export abstract class BleLink {
   /** Skip any retry wait and try right now (app came to the foreground, chip tapped), or recover a stalled link. */
   kick(forceHealthCheck = false): void {
     if (this.state === 'unsupported' || !this.wanted) return;
+    this.retryStep = 0;
     if (this.connected) {
       const hidden = typeof document !== 'undefined' && document.hidden;
       const inGrace = Date.now() < this.resumeGraceUntil;
@@ -135,12 +180,25 @@ export abstract class BleLink {
   async pair(): Promise<void> {
     if (this.state === 'unsupported') return;
     this.wanted = true;
+    const prevId = this.id;
     const id = await transport.pick(this.spec);
     if (!id) return;
+    this.gen++;
+    this.retryStep = 0;
     this.id = id;
     this.deviceName = transport.name(id);
     localStorage.setItem(this.storeKey, id);
-    void this.connectLoop();
+    if (prevId && (prevId !== id || this.connected)) {
+      void this.dropLink(prevId);
+    }
+    if (this.state === 'connected') {
+      this.setState('connecting');
+    }
+    if (this.looping) {
+      this.wake?.();
+    } else {
+      void this.connectLoop();
+    }
   }
 
   /** Stop reconnecting and drop the link (the stored pairing is kept). */
@@ -168,6 +226,7 @@ export abstract class BleLink {
 
   private onDrop(gen: number): void {
     if (gen !== this.gen || !this.wanted) return;
+    this.retryStep = 0;
     this.onLinkEvent('disconnected', 'gatt_drop');
     this.setState('lost');
     void this.connectLoop();
@@ -175,6 +234,7 @@ export abstract class BleLink {
 
   protected forceReconnect(reason: string): void {
     this.lastError = reason;
+    this.retryStep = 0;
     this.onLinkEvent('watchdog_reconnect', reason);
     const id = this.id;
     this.gen++;
@@ -214,6 +274,13 @@ export abstract class BleLink {
     });
   }
 
+  private nextRetryDelayMs(): number {
+    const base = RETRY_BACKOFF_MS[Math.min(this.retryStep, RETRY_BACKOFF_MS.length - 1)];
+    this.retryStep = Math.min(this.retryStep + 1, RETRY_BACKOFF_MS.length - 1);
+    const jitter = Math.round(base * (Math.random() * 0.3 - 0.15));
+    return Math.max(500, base + jitter);
+  }
+
   private async connectLoop(): Promise<void> {
     if (this.looping) return;
     this.looping = true;
@@ -229,23 +296,27 @@ export abstract class BleLink {
           await transport.connect(id, () => this.onDrop(gen), CONNECT_TIMEOUT_MS);
           if (!this.wanted || gen !== this.gen) {
             await this.dropLink(id);
-            return;
+            if (!this.wanted || !this.id) return;
+            continue;
           }
           await this.subscribe(id);
           if (!this.wanted || gen !== this.gen) {
             await this.dropLink(id);
-            return;
+            if (!this.wanted || !this.id) return;
+            continue;
           }
           this.deviceName = transport.name(id);
+          this.retryStep = 0;
           this.setState('connected');
           return;
         } catch (e) {
           this.lastError = (e as Error)?.message ?? String(e);
           await this.dropLink(id);
           if (!this.wanted) break;
+          if (gen !== this.gen) continue;
           this.setState('lost');
           linkStatus.emit();
-          await this.nap(RETRY_MS);
+          await this.nap(this.nextRetryDelayMs());
           console.debug('retry connect', this.constructor.name, e);
         }
       }

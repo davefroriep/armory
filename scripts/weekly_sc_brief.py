@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import calendar
 import csv
 from collections import defaultdict
 from datetime import date, datetime, timedelta
@@ -24,8 +25,10 @@ import os
 from pathlib import Path
 import re
 import smtplib
+import socket
 import statistics
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -41,6 +44,82 @@ EMAIL_CONFIG_CANDIDATES = [
 NTFY_TOPIC = "FroriepAntigravity"
 RECIPIENT_EMAIL = "davefroriep@gmail.com"
 USER_AGENT = "ArmoryFit/1.0"
+
+_MONTH_NUM = {
+    "jan": 1, "january": 1,
+    "feb": 2, "february": 2,
+    "mar": 3, "march": 3,
+    "apr": 4, "april": 4,
+    "may": 5,
+    "jun": 6, "june": 6,
+    "jul": 7, "july": 7,
+    "aug": 8, "august": 8,
+    "sep": 9, "sept": 9, "september": 9,
+    "oct": 10, "october": 10,
+    "nov": 11, "november": 11,
+    "dec": 12, "december": 12,
+}
+_DAILY_DATE_RE = re.compile(r"\b(\d{4})[.\-](\d{2})[.\-](\d{2})\b")
+_WEEKLY_DATE_RE = re.compile(r"\b(\d{1,2})-(\d{4})\b")
+_MONTHLY_DATE_RE = re.compile(
+    r"\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
+    r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{4})\b",
+    re.IGNORECASE,
+)
+
+
+def _warn(msg: str) -> None:
+    print(f"[WARN] {msg}", file=sys.stderr)
+
+
+def _csv_overlaps_window(
+    filename: str,
+    start_date: date,
+    end_date: date,
+    *,
+    pad_before_days: int = 1,
+    pad_after_days: int = 1,
+) -> bool:
+    """Return True if a Health Sync CSV filename could contain rows inside `[start_date, end_date]`."""
+    win_lo = start_date - timedelta(days=pad_before_days)
+    win_hi = end_date + timedelta(days=pad_after_days)
+
+    m_day = _DAILY_DATE_RE.search(filename)
+    if m_day:
+        try:
+            f_day = date(int(m_day.group(1)), int(m_day.group(2)), int(m_day.group(3)))
+            return win_lo <= f_day <= win_hi
+        except ValueError:
+            return True
+
+    m_wk = _WEEKLY_DATE_RE.search(filename)
+    if m_wk:
+        try:
+            wk = int(m_wk.group(1))
+            yr = int(m_wk.group(2))
+            if 1 <= wk <= 54:
+                approx_start = date(yr, 1, 1) + timedelta(days=(wk - 1) * 7)
+                f_lo = approx_start - timedelta(days=10)
+                f_hi = approx_start + timedelta(days=17)
+                return f_lo <= win_hi and f_hi >= win_lo
+        except ValueError:
+            return True
+
+    m_mo = _MONTHLY_DATE_RE.search(filename)
+    if m_mo:
+        mo = _MONTH_NUM.get(m_mo.group(1).lower())
+        if mo is not None:
+            try:
+                yr = int(m_mo.group(2))
+                last_dom = calendar.monthrange(yr, mo)[1]
+                f_lo = date(yr, mo, 1)
+                f_hi = date(yr, mo, last_dom)
+                return f_lo <= win_hi and f_hi >= win_lo
+            except ValueError:
+                return True
+
+    # Unknown filename shape: include conservatively so new export formats are never skipped.
+    return True
 
 
 def load_intervals_creds() -> tuple[str, str]:
@@ -65,10 +144,40 @@ def intervals_request(
     if payload is not None:
         headers["Content-Type"] = "application/json"
         body = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(url, data=body, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=25) as resp:
-        raw = resp.read().decode("utf-8")
-        return json.loads(raw) if raw.strip() else None
+
+    retry_delays = (1.0, 2.0, 4.0)
+    for attempt in range(len(retry_delays) + 1):
+        req = urllib.request.Request(url, data=body, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=25) as resp:
+                raw = resp.read().decode("utf-8")
+                return json.loads(raw) if raw.strip() else None
+        except urllib.error.HTTPError as exc:
+            retryable = exc.code == 429 or (500 <= exc.code < 600)
+            if not retryable or attempt >= len(retry_delays):
+                raise
+            delay = retry_delays[attempt]
+            ra = exc.headers.get("Retry-After") if exc.headers else None
+            if ra:
+                try:
+                    delay = max(delay, min(15.0, float(ra)))
+                except ValueError:
+                    pass
+            _warn(
+                f"Intervals.icu {method} {path} returned HTTP {exc.code}; "
+                f"retrying in {delay:.1f}s ({attempt + 1}/{len(retry_delays)})"
+            )
+            time.sleep(delay)
+        except (urllib.error.URLError, TimeoutError, socket.timeout, OSError) as exc:
+            if attempt >= len(retry_delays):
+                raise
+            delay = retry_delays[attempt]
+            _warn(
+                f"Intervals.icu {method} {path} network error ({type(exc).__name__}: {exc}); "
+                f"retrying in {delay:.1f}s ({attempt + 1}/{len(retry_delays)})"
+            )
+            time.sleep(delay)
+    return None
 
 
 def hhmm_to_min(hhmm: str) -> int:
@@ -79,6 +188,7 @@ def hhmm_to_min(hhmm: str) -> int:
 def load_health_sync_hr(start_date: date, end_date: date) -> dict[str, dict[int, int]]:
     """
     Load & deduplicate Health Sync 1-min HR CSVs across daily, weekly, and monthly files.
+    Prefilters filenames by date window and logs malformed rows/files to stderr.
     Returns {YYYY-MM-DD: {minute_of_day: hr_bpm}}.
     """
     if not HEALTH_SYNC_DIR.exists():
@@ -88,22 +198,35 @@ def load_health_sync_hr(start_date: date, end_date: date) -> dict[str, dict[int,
     files = sorted(glob.glob(str(HEALTH_SYNC_DIR / "Heart rate *.csv")))
     by_day: dict[str, dict[int, int]] = defaultdict(dict)
     for fpath in files:
-        with open(fpath, "r", encoding="utf-8", errors="replace") as f:
-            reader = csv.reader(f)
-            next(reader, None)
-            for row in reader:
-                if len(row) < 3:
-                    continue
-                try:
-                    day_raw = row[0].split()[0].replace(".", "-")
-                    if not (start_str <= day_raw <= end_str):
+        fname = os.path.basename(fpath)
+        if not _csv_overlaps_window(fname, start_date, end_date, pad_before_days=1, pad_after_days=1):
+            continue
+        bad_rows = 0
+        first_err = ""
+        try:
+            with open(fpath, "r", encoding="utf-8", errors="replace") as f:
+                reader = csv.reader(f)
+                next(reader, None)
+                for row in reader:
+                    if len(row) < 3:
                         continue
-                    hhmm = row[1][:5]
-                    hr = int(round(float(row[2])))
-                    if 35 <= hr <= 210:
-                        by_day[day_raw][hhmm_to_min(hhmm)] = hr
-                except Exception:
-                    continue
+                    try:
+                        day_raw = row[0].split()[0].replace(".", "-")
+                        if not (start_str <= day_raw <= end_str):
+                            continue
+                        hhmm = row[1][:5]
+                        hr = int(round(float(row[2])))
+                        if 35 <= hr <= 210:
+                            by_day[day_raw][hhmm_to_min(hhmm)] = hr
+                    except Exception as exc:
+                        bad_rows += 1
+                        if not first_err:
+                            first_err = f"{type(exc).__name__}: {exc}"
+        except Exception as exc:
+            _warn(f"Failed to read Health Sync HR CSV '{fname}': {type(exc).__name__}: {exc}")
+            continue
+        if bad_rows > 0:
+            _warn(f"Skipped {bad_rows} malformed HR row(s) in '{fname}' (first: {first_err})")
     return by_day
 
 
@@ -117,7 +240,8 @@ def build_workout_windows(activities: list[dict]) -> dict[str, list[tuple[int, i
         day = sdl[:10]
         try:
             start_min = hhmm_to_min(sdl[11:16])
-        except Exception:
+        except Exception as exc:
+            _warn(f"Skipping malformed activity timestamp '{sdl}': {exc}")
             continue
         dur_sec = act.get("elapsed_time") or act.get("moving_time") or 0
         dur_min = max(1, int(round(dur_sec / 60.0)))
@@ -159,6 +283,9 @@ def load_health_sync_sleep_details(
         return {}
     by_day_candidates: dict[str, list[dict]] = {}
     for fpath in sorted(glob.glob(str(HEALTH_SYNC_SLEEP_DIR / "Sleep *.csv"))):
+        fname = os.path.basename(fpath)
+        if not _csv_overlaps_window(fname, start_date, end_date, pad_before_days=2, pad_after_days=1):
+            continue
         try:
             with open(fpath, "r", encoding="utf-8", errors="replace") as f:
                 reader = csv.reader(f)
@@ -191,7 +318,8 @@ def load_health_sync_sleep_details(
                 "span_s": span_s,
                 "totals": totals,
             })
-        except Exception:
+        except Exception as exc:
+            _warn(f"Failed to parse Health Sync Sleep CSV '{fname}': {type(exc).__name__}: {exc}")
             continue
 
     merged: dict[str, dict] = {}
@@ -360,30 +488,31 @@ def percentile(sorted_vals: list[float], pct: float) -> float:
 def cmd_sync_rhr(args: argparse.Namespace) -> int:
     athlete_id, api_key = load_intervals_creds()
     today = date.today()
-    yesterday = today - timedelta(days=1)
+    today_str = today.isoformat()
     start_date = today - timedelta(days=args.days)
 
-    hr_by_day = load_health_sync_hr(start_date - timedelta(days=1), yesterday)
+    hr_by_day = load_health_sync_hr(start_date - timedelta(days=1), today)
     sleep_details = load_health_sync_sleep_details(start_date, today)
     sleep_windows = {k: v["windows"] for k, v in sleep_details.items()}
     acts = intervals_request(
         "GET",
-        f"/athlete/{athlete_id}/activities?oldest={(start_date - timedelta(days=1)).isoformat()}&newest={today.isoformat()}",
+        f"/athlete/{athlete_id}/activities?oldest={(start_date - timedelta(days=1)).isoformat()}&newest={today_str}",
         api_key,
     ) or []
     well_rows = intervals_request(
         "GET",
-        f"/athlete/{athlete_id}/wellness?oldest={start_date.isoformat()}&newest={today.isoformat()}",
+        f"/athlete/{athlete_id}/wellness?oldest={start_date.isoformat()}&newest={today_str}",
         api_key,
     ) or []
 
     windows = build_workout_windows(acts)
     wellness_by_day = {r["id"]: r for r in well_rows if r.get("id")}
     day_metrics = compute_day_metrics(
-        start_date, yesterday, hr_by_day, windows, wellness_by_day, sleep_windows
+        start_date, today, hr_by_day, windows, wellness_by_day, sleep_windows
     )
 
     synced: list[tuple[str, dict, dict]] = []
+    failed_days: list[tuple[str, str]] = []
     skipped_existing = 0
     skipped_sparse = 0
 
@@ -391,14 +520,25 @@ def cmd_sync_rhr(args: argparse.Namespace) -> int:
     for d_str in all_sync_days:
         dm = day_metrics.get(d_str)
         payload: dict[str, int] = {}
-        if dm and dm["non_workout_samples"] >= 180 and dm["rhr_int"] is not None:
+        is_today = d_str == today_str
+        # Today syncs overnight sleeping RHR immediately without locking partial daytime waking HR;
+        # completed past days sync either sleeping RHR or full-day (>=180 samples) waking RHR.
+        has_valid_rhr = bool(
+            dm
+            and dm["rhr_int"] is not None
+            and (
+                dm["rhr_source"] == "sleep"
+                or ((not is_today) and dm["non_workout_samples"] >= 180)
+            )
+        )
+        if dm and has_valid_rhr:
             if dm["restingHR_existing"] is None or args.force:
                 payload["restingHR"] = dm["rhr_int"]
             if dm["avg_sleeping_hr"] is not None and (
                 dm["avgSleepingHR_existing"] is None or args.force
             ):
                 payload["avgSleepingHR"] = dm["avg_sleeping_hr"]
-        elif dm is not None:
+        elif dm is not None and not is_today:
             skipped_sparse += 1
 
         sd = sleep_details.get(d_str)
@@ -411,16 +551,22 @@ def cmd_sync_rhr(args: argparse.Namespace) -> int:
                 payload["REMSleep"] = sd["rem_s"]
 
         if not payload:
-            if dm and dm["non_workout_samples"] >= 180 and dm["rhr_int"] is not None:
+            if dm and has_valid_rhr:
                 skipped_existing += 1
             continue
         if not args.dry_run:
-            intervals_request(
-                "PUT",
-                f"/athlete/{athlete_id}/wellness/{d_str}",
-                api_key,
-                payload=payload,
-            )
+            try:
+                intervals_request(
+                    "PUT",
+                    f"/athlete/{athlete_id}/wellness/{d_str}",
+                    api_key,
+                    payload=payload,
+                )
+            except Exception as exc:
+                err_msg = f"{type(exc).__name__}: {exc}"
+                failed_days.append((d_str, err_msg))
+                _warn(f"Failed to sync Intervals.icu wellness for {d_str}: {err_msg}")
+                continue
         synced.append((d_str, payload, dm or {"weight_lbs": None, "steps": None}))
 
     if synced:
@@ -447,20 +593,27 @@ def cmd_sync_rhr(args: argparse.Namespace) -> int:
         check_candidates = [x for x in synced if x[2]["weight_lbs"] or x[2]["steps"]]
         if check_candidates and not args.dry_run:
             sample_day = check_candidates[-1][0]
-            after_rows = intervals_request(
-                "GET",
-                f"/athlete/{athlete_id}/wellness?oldest={sample_day}&newest={sample_day}",
-                api_key,
-            ) or []
-            if after_rows:
-                ar = after_rows[0]
-                print(
-                    f"Verified intact merge on {sample_day}: restingHR={ar.get('restingHR')}, "
-                    f"avgSleepingHR={ar.get('avgSleepingHR')}, steps={ar.get('steps')}, weight={ar.get('weight')}"
-                )
+            try:
+                after_rows = intervals_request(
+                    "GET",
+                    f"/athlete/{athlete_id}/wellness?oldest={sample_day}&newest={sample_day}",
+                    api_key,
+                ) or []
+                if after_rows:
+                    ar = after_rows[0]
+                    print(
+                        f"Verified intact merge on {sample_day}: restingHR={ar.get('restingHR')}, "
+                        f"avgSleepingHR={ar.get('avgSleepingHR')}, steps={ar.get('steps')}, weight={ar.get('weight')}"
+                    )
+            except Exception as exc:
+                _warn(f"Post-sync verification GET failed on {sample_day}: {type(exc).__name__}: {exc}")
     else:
         print("Synced 0 new days.")
     print(f"Skipped: existing={skipped_existing}, sparse(<180 samples)={skipped_sparse}")
+    if failed_days:
+        summary = ", ".join(f"{d} ({err})" for d, err in failed_days)
+        print(f"Failed {len(failed_days)} day(s): {summary}", file=sys.stderr)
+        return 1
     return 0
 
 

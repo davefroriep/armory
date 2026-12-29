@@ -39,6 +39,33 @@ MAX_PLAYLIST_SEND = 100
 
 _VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,20}$")
 
+_YTM_TLS = threading.local()
+_SEARCH_POOL_LOCK = threading.Lock()
+_SEARCH_POOL: ThreadPoolExecutor | None = None
+
+
+def _get_ytmusic() -> Any:
+    """Return a thread-local pooled YTMusic() client to reuse TLS keep-alive sessions."""
+    client = getattr(_YTM_TLS, "client", None)
+    if client is None:
+        from ytmusicapi import YTMusic  # type: ignore[import-untyped]
+
+        client = YTMusic()
+        _YTM_TLS.client = client
+    return client
+
+
+def _reset_ytmusic() -> None:
+    _YTM_TLS.client = None
+
+
+def _get_search_pool() -> ThreadPoolExecutor:
+    global _SEARCH_POOL
+    with _SEARCH_POOL_LOCK:
+        if _SEARCH_POOL is None:
+            _SEARCH_POOL = ThreadPoolExecutor(max_workers=6, thread_name_prefix="ytm-search")
+        return _SEARCH_POOL
+
 
 def _parse_dur_sec(text: str) -> int:
     s = str(text or "").strip()
@@ -253,11 +280,10 @@ def search_ytmusic_standalone(query: str, limit: int = 12, search_filter: str = 
     q = str(query or "").strip()
     if not q:
         return []
-    from ytmusicapi import YTMusic  # type: ignore[import-untyped]
 
     def _run_unfiltered(want_kind: str | None) -> list[dict[str, Any]]:
         try:
-            ytm = YTMusic()
+            ytm = _get_ytmusic()
             rows = ytm.search(q, limit=12)
             if not isinstance(rows, list):
                 return []
@@ -275,11 +301,12 @@ def search_ytmusic_standalone(query: str, limit: int = 12, search_filter: str = 
                     out.append(c)
             return out
         except Exception:
+            _reset_ytmusic()
             return []
 
     def _run_filter(filt: str, lim: int) -> list[dict[str, Any]]:
         try:
-            ytm = YTMusic()
+            ytm = _get_ytmusic()
             rows = ytm.search(q, filter=filt, limit=lim)
             if not isinstance(rows, list):
                 return []
@@ -291,29 +318,29 @@ def search_ytmusic_standalone(query: str, limit: int = 12, search_filter: str = 
                     out.append(c)
             return out
         except Exception:
+            _reset_ytmusic()
             return []
 
     filt_norm = str(search_filter or "all").strip().lower()
     want = max(8, min(20, int(limit or 12)))
     if filt_norm == "songs":
         return _run_filter("songs", want)
+    pool = _get_search_pool()
     if filt_norm == "videos":
         # Unfiltered search captures YouTube Music's official 'Top result' music videos
         # that filter='videos' frequently drops in favor of fan/lyrics re-uploads.
-        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="ytm-search") as pool:
-            f_top = pool.submit(_run_unfiltered, "video")
-            f_vid = pool.submit(_run_filter, "videos", want)
-            tops = f_top.result(timeout=12.0)
-            vids = f_vid.result(timeout=12.0)
-        return tops + vids
-
-    with ThreadPoolExecutor(max_workers=3, thread_name_prefix="ytm-search") as pool:
-        f_top = pool.submit(_run_unfiltered, None)
+        f_top = pool.submit(_run_unfiltered, "video")
         f_vid = pool.submit(_run_filter, "videos", want)
-        f_song = pool.submit(_run_filter, "songs", max(8, want))
         tops = f_top.result(timeout=12.0)
         vids = f_vid.result(timeout=12.0)
-        songs = f_song.result(timeout=12.0)
+        return tops + vids
+
+    f_top = pool.submit(_run_unfiltered, None)
+    f_vid = pool.submit(_run_filter, "videos", want)
+    f_song = pool.submit(_run_filter, "songs", max(8, want))
+    tops = f_top.result(timeout=12.0)
+    vids = f_vid.result(timeout=12.0)
+    songs = f_song.result(timeout=12.0)
     # Place unfiltered Top Results first, then interleave songs and videos
     merged: list[dict[str, Any]] = list(tops)
     for i in range(max(len(vids), len(songs))):
@@ -564,8 +591,7 @@ class CubeYouTubeClient:
         def _worker() -> None:
             updates: list[dict[str, Any]] = []
             try:
-                from ytmusicapi import YTMusic  # type: ignore[import-untyped]
-                ytm = YTMusic()
+                ytm = _get_ytmusic()
                 for vid in todo:
                     try:
                         data = ytm.get_song(vid)
@@ -980,12 +1006,14 @@ class CubeYouTubeClient:
             except Exception as exc:
                 return {"ok": False, "error": f"Unable to reach Fire TV Cube DIAL: {exc}"}
             deadline = time.monotonic() + max(2.0, float(wait_sec))
+            poll_delay = 0.25
             while time.monotonic() < deadline:
-                time.sleep(0.75)
+                time.sleep(min(poll_delay, max(0.05, deadline - time.monotonic())))
                 dial = self.probe_dial(force=True)
                 screen_id = str(dial.get("screenId") or "")
                 if dial.get("running") and screen_id:
                     break
+                poll_delay = min(0.75, poll_delay * 1.4)
         if not screen_id:
             return {"ok": False, "error": "YouTube launched on Cube, but screenId did not appear yet — try again in a moment"}
         try:

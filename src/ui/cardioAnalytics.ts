@@ -31,7 +31,7 @@ export const MODALITY_LABEL: Record<AnalyticsModality, string> = {
   ruck: 'Ruck',
 };
 
-const MODALITY_BASE_HASH: Record<AnalyticsModality, string> = {
+export const MODALITY_BASE_HASH: Record<AnalyticsModality, string> = {
   airbike: '#/airbike',
   spin: '#/spin',
   treadmill: '#/treadmill',
@@ -186,9 +186,15 @@ function formatRecordSub(r: CardioSessionRecord): string {
 }
 
 function openSessionDetail(r: CardioSessionRecord): void {
-  if (r.localId && (r.modality === 'airbike' || r.modality === 'spin' || r.modality === 'treadmill')) {
-    location.hash = `#/${r.modality}/w/${r.localId}`;
-    return;
+  if (r.localId) {
+    if (r.modality === 'ruck') {
+      location.hash = `#/strength/hr/w/${r.localId}`;
+      return;
+    }
+    if (r.modality === 'airbike' || r.modality === 'spin' || r.modality === 'treadmill') {
+      location.hash = `#/${r.modality}/w/${r.localId}`;
+      return;
+    }
   }
   const dateTxt = new Date(r.startEpochMs).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
   const cells: [string, string][] = [
@@ -254,7 +260,7 @@ export function cardioHistoryScreen(root: HTMLElement, modality: AnalyticsModali
         }).join('')}</section>`
       : `<div class="empty big">${syncing ? 'Loading workouts…' : `No ${MODALITY_LABEL[modality]} workouts logged yet.`}</div>`;
 
-    root.innerHTML = `${topbar({ back: '#/', title: `${MODALITY_LABEL[modality]} History`, bike: false, room: false, cog: false })}
+    root.innerHTML = `${topbar({ back: MODALITY_BASE_HASH[modality], title: `${MODALITY_LABEL[modality]} History`, bike: false, room: false, cog: false })}
       <main class="page has-tabs">
         ${pillsHtml}
         ${syncing && records.length ? '<p class="hint c" style="margin:0">Syncing Intervals.icu…</p>' : ''}
@@ -510,7 +516,7 @@ export function cardioProgressScreen(root: HTMLElement, modality: AnalyticsModal
         </section>`
       : '';
 
-    root.innerHTML = `${topbar({ back: '#/', title: `${MODALITY_LABEL[modality]} Progress`, bike: false, room: false, cog: false, share: records.length > 0 })}
+    root.innerHTML = `${topbar({ back: MODALITY_BASE_HASH[modality], title: `${MODALITY_LABEL[modality]} Progress`, bike: false, room: false, cog: false, share: records.length > 0 })}
       <main class="page has-tabs">
         ${syncing && !records.length ? '<div class="empty big">Loading analytics…</div>' : `
           <section class="card">

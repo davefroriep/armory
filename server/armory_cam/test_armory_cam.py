@@ -5534,8 +5534,8 @@ class ArmoryCamTests(unittest.TestCase):
         flat_s = [" ".join(c) for c in cmds]
         self.assertTrue(any("KEYCODE_SLEEP" in s for s in flat_s))
         self.assertFalse(any("sleep_timeout 1200000" in s for s in flat_s))
-        self.assertTrue(any("sleep_timeout 0" in s for s in flat_s))
-        self.assertTrue(any("dumpsys deviceidle disable" in s for s in flat_s))
+        self.assertFalse(any("sleep_timeout 0" in s for s in flat_s))
+        self.assertFalse(any("dumpsys deviceidle disable" in s for s in flat_s))
         self.assertEqual(cmds[-1], ["disconnect", "192.168.1.204:5555"])
 
     def test_house_audio_cube_wav_normalization_dedup_poll_and_timing(self) -> None:

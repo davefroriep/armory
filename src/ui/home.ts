@@ -1,6 +1,5 @@
 import { ensureSensors } from '../ble/sources';
 import { buildWeekGlimpse, dayOfWeek, modalityOf, projectPlan, shiftYmd, type StripModality } from '../domain/plan';
-import { buildWeeklyReport, weekSunOf } from '../domain/weeklyReview';
 import { calendar, localDate } from '../intervals/calendar';
 import { hasKey } from '../intervals/api';
 import { retryPending, syncWorkout, discard } from '../workout/sync';
@@ -17,7 +16,6 @@ import { confirmSheet, toast } from './lifts/kit';
 import { machineDock, programHeroCard, revFooter, topbar, weekStripCard, wireCalendar, wireChips } from './chrome';
 import { groupDayLogs, renderDayZoomCard, todayCompletedItems, type DayLogs } from './dayZoom';
 import { currentZoomLookup, launchDayZoomSlot, launchDayZoomWorkout, openStepSheet, shiftScheduleToStep } from './program';
-import { isReviewSeen, markReviewSeen } from './review';
 
 export function homeScreen(root: HTMLElement, _args: string[] = [], query?: URLSearchParams): () => void {
   root.classList.add('home-app');
@@ -140,6 +138,11 @@ export function homeScreen(root: HTMLElement, _args: string[] = [], query?: URLS
     const nowDt = new Date();
     const nowDow = nowDt.getDay();
     if (nowDow === 1 || (nowDow === 0 && nowDt.getHours() >= 18)) {
+      const [{ buildWeeklyReport, weekSunOf }, { isReviewSeen }] = await Promise.all([
+        import('../domain/weeklyReview'),
+        import('./review'),
+      ]);
+      if (dead || seq !== loadSeq) return;
       const todayYmd = localDate(nowDt);
       const lastSun = shiftYmd(weekSunOf(todayYmd), -7);
       if (!isReviewSeen(lastSun)) {
@@ -275,6 +278,7 @@ export function homeScreen(root: HTMLElement, _args: string[] = [], query?: URLS
     }
     const rvDis = t.closest<HTMLElement>('[data-rv-dismiss]');
     if (rvDis?.dataset.rvDismiss) {
+      const { markReviewSeen } = await import('./review');
       markReviewSeen(rvDis.dataset.rvDismiss);
       await loadDynamic();
     }
@@ -393,7 +397,27 @@ async function recover(m: WorkoutMeta): Promise<void> {
     toast(`Only ${mmss(samples.length)} recorded — discarded`);
     return;
   }
-  const rec: WorkoutMeta = { ...m, ...summarize(samples), status: 'saved', upload: 'pending' };
+  const lastDist = samples[samples.length - 1]?.dist ?? 0;
+  const hasGps = !!m.outdoor || samples.some((x) => x.lat !== undefined);
+  const roundedDist = Math.round(lastDist * 10) / 10;
+  const distanceM = m.distanceM != null && m.distanceM > 0
+    ? Math.max(m.distanceM, roundedDist)
+    : ((hasGps || m.equipment === 'treadmill' || m.programId === 'ruck') && roundedDist > 0)
+      ? roundedDist
+      : m.distanceM;
+  const rec: WorkoutMeta = {
+    ...m,
+    ...summarize(samples),
+    ...(distanceM !== undefined ? { distanceM } : {}),
+    ...(hasGps ? { outdoor: true } : {}),
+    rpe: m.rpe ?? null,
+    patched: false,
+    status: 'saved',
+    upload: 'pending',
+  };
   await putMeta(rec);
+  if (rec.planSlot) {
+    calendar.markSlotDoneEarly(rec.planSlot, rec.activityId, localDate(new Date(rec.startEpochMs)));
+  }
   await syncWorkout(rec);
 }

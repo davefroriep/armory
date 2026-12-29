@@ -2,9 +2,8 @@ import { bikeFrame, bikeFresh, hrBeat, hrFresh, live, mergeNativeHr, pushTreadmi
 import { spinLink } from '../ble/devices';
 import { bikeStatusNote, ensureSensors, setRunGpsStatus } from '../ble/sources';
 import { createTreadmillLanFailover, type TreadmillLanFailover } from '../ble/treadmillLan';
-import {
-  createTreadmillController, sanitizeTreadUpperUrl, shouldPreRampTreadmill, type TreadmillController,
-} from '../ble/treadmillControl';
+import { shouldPreRampTreadmill } from '../ble/treadmillControl';
+import { TreadmillDeckSession } from '../ble/treadmillSession';
 import { audio, buzz } from '../audio/audio';
 import { computeTransitionBeacon } from '../domain/beacon';
 import { buildNativeCardioSchedule, shouldSuppressLateJsChime } from '../domain/cardioSchedule';
@@ -40,6 +39,7 @@ import {
 import { FTP_LINE_H, profileBar } from '../domain/profile';
 import { WindowAvg } from '../domain/smooth';
 import { calendar } from '../intervals/calendar';
+import * as nativeService from '../native/service';
 import {
   getNativeTelemetry, isNative, onNativeCardioSync, workoutService,
 } from '../native/service';
@@ -54,7 +54,7 @@ import { allowNextRoute } from '../main';
 import { ICON, esc, hms, mmss } from './dom';
 import { topbar, wireChips } from './chrome';
 import { ZONE_COLOR, hrZone } from './hr';
-import { confirmSheet } from './lifts/kit';
+import { WorkoutPauseController } from './pauseModal';
 import { renderSummary } from './summaryView';
 import { consumePendingPhaseOverrides, openProgramTargetsSheet } from './targetSheet';
 import { LeaveGuard } from './leaveGuard';
@@ -67,6 +67,14 @@ import { setWallboardCardioState } from '../wallboard/state';
 /** Display smoothing for cadence and power. The gauge needle + cue use their own window (Settings). */
 const SMOOTH_MS = 3000;
 const rpmTxt = (g: Segment): string => `${fmtRpm(g.rpm ?? 0)}${g.allOut ? '+' : ''}`;
+const appForeground = (): boolean => {
+  try {
+    if (typeof nativeService.isAppForeground === 'function') return nativeService.isAppForeground();
+  } catch {
+    // Partial test mocks of native/service may omit isAppForeground.
+  }
+  return typeof document === 'undefined' || !document.hidden;
+};
 
 export { computeTreadHudModel, type TreadHudModel };
 
@@ -106,8 +114,8 @@ class Hud {
   private offSpinLink: (() => void) | null = null;
   private offSettings: (() => void) | null = null;
   private treadLan: TreadmillLanFailover | null = null;
-  private treadCtrl: TreadmillController | null = null;
-  private lastUpperProbeAt = 0;
+  private treadDeck: TreadmillDeckSession | null = null;
+  private pauseCtl: WorkoutPauseController | null = null;
   private preRampedIndex = -1;
   private freePreRampedBlockStart = -1;
   private gps: GpsTracker | null = null;
@@ -123,7 +131,6 @@ class Hud {
   private lastBgDriveAt = 0;
   private lastIndex = -2;
   private lastBeaconTransitionAt: number | null = null;
-  private pausedAtMs: number | null = null;
   private pausePlan: PauseModalPlan | null = null;
   private beaconCells: HTMLElement[] = [];
   private ratioBtns: HTMLButtonElement[] = [];
@@ -136,7 +143,7 @@ class Hud {
   private lastSvc = 0;
   private completeShown = false;
   private finishing = false;
-  private drainingNative = false;
+  private drainingNativePromise: Promise<void> | null = null;
   private dead = false;
   private view: 'hud' | 'summary' = 'hud';
   private cadAvg = new WindowAvg(SMOOTH_MS);
@@ -144,6 +151,17 @@ class Hud {
   private spdAvg = new WindowAvg(SMOOTH_MS);
   private tlIndex = -2;
   private tlReady = true;
+  private tlSegEls: HTMLElement[] = [];
+  private tlGeom: { trackW: number; segs: { left: number; width: number }[] } | null = null;
+  private vertCacheRecId = '';
+  private vertCacheLen = 0;
+  private vertCacheHasInc = false;
+  private vertCacheElevM = 0;
+  private vertCacheAnchorAlt: number | null = null;
+  private vertCacheFt = 0;
+  private lastWbPushAt = 0;
+  private lastWbSig = '';
+  private wbActive = false;
   private wbProfileSegs: WallboardCardioProfileSeg[] = [];
   private wbMetricsKey = '';
   private wbMetricsCache: {
@@ -193,11 +211,12 @@ class Hud {
     return this.eq === 'treadmill' ? getSettings().runSource : 'smart';
   }
 
+  private get isGpsRun(): boolean {
+    return this.eq === 'treadmill' && this.runSource() === 'gps';
+  }
+
   private isAutoTreadActive(): boolean {
-    return this.eq === 'treadmill'
-      && this.runSource() === 'smart'
-      && getSettings().autoTreadEnabled
-      && this.treadCtrl?.status.online === true;
+    return this.treadDeck?.isAutoActive() === true;
   }
 
   private currentTreadSegment(now = Date.now()): Segment | null {
@@ -210,61 +229,34 @@ class Hud {
   }
 
   private pushAutoTreadTarget(seg: Segment | null, opts: { immediate?: boolean; force?: boolean } = {}): void {
-    if (!this.isAutoTreadActive() || this.engine.state !== 'running' || !seg || seg.mph == null) return;
-    void this.treadCtrl!.setTarget(seg.mph, seg.incline ?? null, opts);
+    if (!this.treadDeck || !seg || seg.mph == null) return;
+    void this.treadDeck.applyTarget(seg.mph, seg.incline ?? null, {
+      ...opts,
+      running: this.engine.state === 'running',
+    });
   }
 
   private releaseAutoTread(): void {
-    if (this.eq !== 'treadmill' || !this.treadCtrl) return;
-    if (!this.treadCtrl.status.online) {
-      this.treadCtrl.resetDedupe();
-      return;
-    }
-    void this.treadCtrl.releaseTarget();
+    void this.treadDeck?.releaseOnPauseOrFinish();
   }
 
   private probeUpperMaster(force = false): void {
-    if (this.eq !== 'treadmill' || !this.treadCtrl || this.runSource() !== 'smart') return;
-    const now = Date.now();
-    if (!force && now - this.lastUpperProbeAt < 18_000) return;
-    this.lastUpperProbeAt = now;
-    const wasOnline = this.treadCtrl.status.online;
-    void this.treadCtrl.probe(1200).then((st) => {
-      if (this.dead) return;
-      this.paintAutoTreadPill();
-      if (!wasOnline && st.online && this.engine.state === 'running' && getSettings().autoTreadEnabled) {
-        this.syncNativeCardio(false);
-      }
+    if (!this.treadDeck) return;
+    void this.treadDeck.probe(force, 1200).then(() => {
+      if (!this.dead) this.paintAutoTreadPill();
     });
   }
 
   private paintAutoTreadPill(): void {
-    const btn = this.el?.tnAuto as HTMLButtonElement | undefined;
-    if (!btn) return;
-    const show = this.eq === 'treadmill' && this.runSource() === 'smart' && this.treadCtrl?.status.online === true;
-    btn.hidden = !show;
-    if (!show) return;
-    const enabled = getSettings().autoTreadEnabled;
-    const state = this.treadCtrl?.status.targetState ?? 'idle';
-    const isManual = enabled && state === 'manual_override';
-    const txt = !enabled ? 'AUTO OFF' : isManual ? 'AUTO · MAN' : 'AUTO ON';
-    if (btn.textContent !== txt) btn.textContent = txt;
-    btn.classList.toggle('ok', enabled && !isManual);
-    btn.classList.toggle('warn', isManual);
-    btn.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+    this.treadDeck?.paintPill(this.el?.tnAuto);
   }
 
   private toggleAutoTread(): void {
-    if (this.eq !== 'treadmill' || this.runSource() !== 'smart') return;
-    const next = !getSettings().autoTreadEnabled;
-    updateSettings({ autoTreadEnabled: next });
-    if (getSettings().haptics) buzz([20]);
-    if (!next) {
-      this.releaseAutoTread();
-    } else if (this.engine.state === 'running') {
-      this.treadCtrl?.resetDedupe();
-      this.pushAutoTreadTarget(this.currentTreadSegment(), { immediate: true, force: true });
-    }
+    if (!this.treadDeck) return;
+    this.treadDeck.toggleAuto(() => {
+      const seg = this.currentTreadSegment();
+      return seg ? { mph: seg.mph, incline: seg.incline ?? null } : null;
+    }, this.engine.state === 'running');
     if (this.engine.state === 'running') this.syncNativeCardio(false);
     this.paintAutoTreadPill();
   }
@@ -346,10 +338,16 @@ class Hud {
     ensureSensors({ bike: this.eq, useRunSource: this.eq === 'treadmill' });
     workoutKeepAlive.acquireScreen('hud');
     if (this.eq === 'treadmill') {
-      this.treadCtrl = createTreadmillController({
-        baseUrl: () => getSettings().treadUpperUrl,
+      this.treadDeck = new TreadmillDeckSession({
+        isEligible: () => this.eq === 'treadmill' && this.runSource() === 'smart',
         onStatus: () => { if (!this.dead) this.paintAutoTreadPill(); },
+        onCameOnline: () => {
+          if (!this.dead && this.engine.state === 'running' && getSettings().autoTreadEnabled) {
+            this.syncNativeCardio(false);
+          }
+        },
       });
+      this.treadDeck.attach();
     }
     this.paintHud();
     if (this.eq === 'treadmill') this.syncTreadmillSourceMode();
@@ -378,7 +376,7 @@ class Hud {
     });
     this.timer = setInterval(() => this.loop(), 100);
     const bgTick = (): void => {
-      if (!document.hidden || this.engine.state !== 'running') return;
+      if (appForeground() || this.engine.state !== 'running') return;
       const now = Date.now();
       if (now - this.lastBgDriveAt < 200) return;
       this.lastBgDriveAt = now;
@@ -392,6 +390,7 @@ class Hud {
         void this.drainNativeTelemetry();
       }
     };
+    const onResize = () => { this.tlGeom = null; };
     const unload = (e: BeforeUnloadEvent) => { if (this.active) e.preventDefault(); };
     this.offCardioSync = onNativeCardioSync((ev) => {
       if (this.dead) return;
@@ -420,11 +419,14 @@ class Hud {
       }
     });
     document.addEventListener('visibilitychange', vis);
+    window.addEventListener('resize', onResize);
     window.addEventListener('beforeunload', unload);
     return () => {
       this.dead = true;
       if (this.timer) clearInterval(this.timer);
       this.guard.dispose();
+      this.pauseCtl?.dispose();
+      this.pauseCtl = null;
       this.offFrame?.();
       this.offRec?.();
       this.offSmooth?.();
@@ -434,9 +436,8 @@ class Hud {
       this.offSpinLink?.();
       this.offSettings?.();
       this.treadLan?.stop();
-      this.releaseAutoTread();
-      this.treadCtrl?.dispose();
-      this.treadCtrl = null;
+      this.treadDeck?.dispose();
+      this.treadDeck = null;
       void this.gps?.stop();
       setRunGpsStatus('idle');
       this.clearHoldRepeaters();
@@ -444,11 +445,15 @@ class Hud {
       this.closeTargetsSheet = null;
       audio.setMetronome(false, null);
       this.releaseErg();
+      this.wbActive = false;
+      this.lastWbPushAt = 0;
+      this.lastWbSig = '';
       setWallboardCardioState(null);
       void workoutService.clearCardio();
       workoutKeepAlive.endWorkout('cardio');
       workoutKeepAlive.releaseScreen('hud');
       document.removeEventListener('visibilitychange', vis);
+      window.removeEventListener('resize', onResize);
       window.removeEventListener('beforeunload', unload);
     };
   }
@@ -495,9 +500,10 @@ class Hud {
       : '';
     this.tlIndex = -2;
     this.tlReady = true;
+    this.tlGeom = null;
     this.freeTlSig = '';
     this.freeTlSec = -1;
-    const hasTrim = !isTread && this.sessionTarget != null && (this.baseProgram.zone === 'Z5' || this.baseProgram.zone === 'Z2');
+    const hasTrim = !isTread && this.sessionTarget != null;
     const hasFreeLvl = this.eq === 'spin' && !segs.length;
     const hasRepBar = canAdjustProgramReps(this.baseProgram);
     const hasGallowayRatio = isGallowayProgram(this.baseProgram);
@@ -662,7 +668,7 @@ class Hud {
 
     this.root.innerHTML = `<div class="hud${this.guest ? ' guest' : ''}${isTread ? ' tread' : ''}${isTreadCockpit ? ' tread-plan' : ''}${isTreadFree ? ' tread-free' : ''}">
       <div class="hud-wash" id="hudWash" data-stage="idle" data-tone="neutral" aria-hidden="true"></div>
-      ${topbar({ back: this.guest ? `#/${this.eq}` : '#/', title: this.guest ? `Guest · ${p.name}` : p.name, bike: true, more: segs.length > 0 })}
+      ${topbar({ back: this.guest ? `#/${this.eq}` : '#/', title: this.guest ? `Guest · ${p.name}` : p.name, bike: true, room: !(isTread && src === 'gps'), more: segs.length > 0 })}
       <div class="hud-beacon" id="hudBeacon" data-stage="idle" data-tone="neutral" aria-hidden="true">
         <div class="hb-wing hb-l"><i data-idx="4"></i><i data-idx="3"></i><i data-idx="2"></i><i data-idx="1"></i><i data-idx="0"></i></div>
         <div class="hb-gap"></div>
@@ -743,6 +749,8 @@ class Hud {
 
     this.offChips?.();
     this.offChips = wireChips(this.root);
+    this.tlSegEls = [...(this.el.tl?.querySelectorAll<HTMLElement>('.tl-seg') ?? [])];
+    this.tlGeom = null;
     this.rebuildWallboardProfileSegs();
     this.bind();
   }
@@ -807,6 +815,8 @@ class Hud {
     if (!tl || !head) return;
     tl.querySelectorAll('.tl-seg').forEach((n) => n.remove());
     head.insertAdjacentHTML('beforebegin', this.p.segments.map((g, i) => this.profileSeg(g, i)).join(''));
+    this.tlSegEls = [...tl.querySelectorAll<HTMLElement>('.tl-seg')];
+    this.tlGeom = null;
     this.tlIndex = -2;
     this.tlReady = true;
     this.refreshProfileBars();
@@ -826,7 +836,9 @@ class Hud {
     tl.querySelectorAll('.tl-seg').forEach((n) => n.remove());
     head.insertAdjacentHTML('beforebegin', segs.map((g, i) => this.profileSeg(g, i)).join(''));
     const curIdx = segs.length - 1;
-    tl.querySelectorAll<HTMLElement>('.tl-seg').forEach((el, i) => {
+    this.tlSegEls = [...tl.querySelectorAll<HTMLElement>('.tl-seg')];
+    this.tlGeom = null;
+    this.tlSegEls.forEach((el, i) => {
       el.classList.toggle('past', !ready && i < curIdx);
       el.classList.toggle('cur', !ready && i === curIdx);
     });
@@ -856,7 +868,7 @@ class Hud {
 
   private refreshProfileBars(): void {
     const ftp = getSettings().ftp;
-    this.el.tl?.querySelectorAll<HTMLElement>('.tl-seg').forEach((el, i) => {
+    this.tlSegEls.forEach((el, i) => {
       const g = this.p.segments[i];
       if (!g) return;
       const b = profileBar(g, ftp);
@@ -869,6 +881,7 @@ class Hud {
           ? `${g.label} · full rest`
           : `${g.label} · ${rpmTxt(g)} RPM${g.allOut ? ' · all out' : ` · ${segWatts(g)} · ${Math.round(b.pct)}% FTP`}`;
     });
+    this.tlGeom = null;
     if (this.el.ovText && this.p.segments.length && this.eq !== 'treadmill') {
       this.el.ovText.textContent = formatProgramOverview(this.p);
     }
@@ -1182,19 +1195,50 @@ class Hud {
       this.loop();
     });
     on('go', () => (this.engine.state === 'ready' ? this.start() : this.pause()));
-    on('resume', () => this.resume());
-    on('resumeAlt', () => this.resumeWithAlt());
-    on('finish', () => void this.confirmFinish());
-    on('discardHud', () => void this.discardActive());
-    on('doneFinish', () => void this.finish());
-    on('doneKeep', () => {
-      this.el.doneModal.hidden = true;
-      this.engine.resume(Date.now());
-      const src = this.runSource();
-      if (src === 'smart') this.treadLan?.start();
-      else if (src === 'gps') this.gps?.setActive(true);
-      this.nativeScheduleActive = false;
-      void workoutService.clearCardio();
+    this.pauseCtl?.dispose();
+    this.pauseCtl = new WorkoutPauseController({
+      root: this.root,
+      pauseModal: this.el.pauseModal,
+      pauseTitle: this.el.pauseTitle,
+      pauseSub: this.el.pauseSub,
+      resumeBtn: this.el.resume,
+      resumeAltBtn: this.el.resumeAlt,
+      finishBtn: this.root.querySelector<HTMLElement>('#finish')!,
+      discardBtn: this.root.querySelector<HTMLElement>('#discardHud')!,
+      doneModal: this.el.doneModal,
+      doneFinishBtn: this.root.querySelector<HTMLElement>('#doneFinish'),
+      doneKeepBtn: this.root.querySelector<HTMLElement>('#doneKeep'),
+      isActive: () => this.active,
+      onPauseRequest: () => this.pause(),
+      onResume: () => this.resume(),
+      onResumeAlt: () => this.resumeWithAlt(),
+      onFinish: () => this.finish(),
+      onDiscard: () => this.discardActive(),
+      onDoneFinish: () => this.finish(),
+      onDoneKeep: () => {
+        this.engine.resume(Date.now());
+        const src = this.runSource();
+        if (src === 'smart') this.treadLan?.start();
+        else if (src === 'gps') this.gps?.setActive(true);
+        this.nativeScheduleActive = false;
+        void workoutService.clearCardio();
+      },
+      getFinishConfirm: () => {
+        const elapsed = this.engine.elapsed(Date.now());
+        const dist = this.rec?.lastDist ?? 0;
+        const sub = this.eq === 'treadmill' && dist > 16
+          ? `${hms(elapsed)} · ${(dist / 1609.344).toFixed(2)} mi recorded. End now and go to summary?`
+          : `${hms(elapsed)} recorded. End now and go to summary?`;
+        return { title: 'Finish workout?', sub, okLabel: 'Finish' };
+      },
+      getMetaForFlush: () => {
+        if (!this.rec || this.guest) return null;
+        this.rec.meta.releasedGates = this.engine.exportReleased();
+        if (!this.isFreeTread && this.p.segments.length) this.rec.meta.customSegments = this.p.segments;
+        if (this.isFreeTread) this.rec.meta.freestyleState = this.freestyle;
+        return this.rec.meta;
+      },
+      onRenderPause: (now) => this.updatePauseModal(now),
     });
     on('metro', () => {
       audio.unlock();
@@ -1250,10 +1294,6 @@ class Hud {
         this.goal = Math.min(g.max, Math.max(g.min, this.goal + Number(b.dataset.goal) * g.step));
         this.root.querySelector('#goalVal')!.textContent = String(this.goal);
       }));
-    // Back arrow mid-workout opens the pause sheet instead of dropping the session.
-    this.root.querySelector<HTMLAnchorElement>('.bar a.icon-btn')?.addEventListener('click', (e) => {
-      if (this.active) { e.preventDefault(); this.pause(); }
-    });
   }
 
   // ------------------------------------------------------------------ actions
@@ -1302,13 +1342,11 @@ class Hud {
     }
     this.attachRecorderSensors();
     this.engine.hydratePaused(samples.length, meta.releasedGates);
-    this.pausedAtMs = Date.now();
     this.guard.arm();
     this.el.go.textContent = 'PAUSED';
     this.el.go.classList.add('pause');
     this.root.querySelector('#goalCtl')?.setAttribute('hidden', '');
-    this.updatePauseModal(Date.now());
-    this.el.pauseModal.hidden = false;
+    this.pauseCtl?.open({ flush: false });
     this.loop();
   }
 
@@ -1329,17 +1367,23 @@ class Hud {
     });
   }
 
-  private async drainNativeTelemetry(sinceMs?: number, timeoutMs = 1000): Promise<void> {
-    if (!isNative() || this.guest || !this.rec || this.drainingNative) return;
-    this.drainingNative = true;
-    try {
-      const batch = await getNativeTelemetry(sinceMs ?? this.rec.meta.startEpochMs, timeoutMs);
-      if (!batch || this.dead || !this.rec) return;
-      mergeNativeHr(batch.hr);
-      this.rec.applyNativeTelemetry(batch, getSettings().weightKg ?? 88.5);
-    } finally {
-      this.drainingNative = false;
-    }
+  private drainNativeTelemetry(sinceMs?: number, timeoutMs = 1000): Promise<void> {
+    if (!isNative() || this.guest || !this.rec) return Promise.resolve();
+    if (this.drainingNativePromise) return this.drainingNativePromise;
+    const rec = this.rec;
+    let run!: Promise<void>;
+    run = (async () => {
+      try {
+        const batch = await getNativeTelemetry(sinceMs ?? rec.meta.startEpochMs, timeoutMs);
+        if (!batch || this.dead || !this.rec) return;
+        mergeNativeHr(batch.hr);
+        this.rec.applyNativeTelemetry(batch, getSettings().weightKg ?? 88.5);
+      } finally {
+        if (this.drainingNativePromise === run) this.drainingNativePromise = null;
+      }
+    })();
+    this.drainingNativePromise = run;
+    return run;
   }
 
   private adjustManualLevel(delta: number): void {
@@ -1354,6 +1398,8 @@ class Hud {
 
   private syncErg(running: boolean, seg: Segment | null): void {
     if (this.eq !== 'spin' || !spinLink.connected) return;
+    // Native ForegroundService owns active Spin ERG transitions when the app is backgrounded.
+    if (running && isNative() && this.nativeScheduleActive && !appForeground()) return;
     const now = Date.now();
     const desiredW = running && seg?.watts != null ? Math.max(50, Math.min(800, Math.round(seg.watts))) : null;
     const action = spinErgAction({
@@ -1382,10 +1428,10 @@ class Hud {
         live.tgtW >= 50 &&
         live.tgtW !== desiredW &&
         now - this.lastErgAt > 1500 &&
-        (this.baseProgram.zone === 'Z2' || this.baseProgram.zone === 'Z5')
+        this.sessionTarget != null
       ) {
         const delta = live.tgtW - desiredW;
-        if (Math.abs(delta) <= 25 && this.sessionTarget != null) {
+        if (Math.abs(delta) <= 25) {
           this.lastErgWatts = live.tgtW;
           this.lastErgAt = now;
           this.setSessionTarget(this.sessionTarget + delta);
@@ -1428,7 +1474,7 @@ class Hud {
       ? Math.max(st.metroVolume, 0.9)
       : st.metroVolume;
     const elapsedSec = this.engine.elapsed(now);
-    const treadTargetUrl = this.isAutoTreadActive() ? sanitizeTreadUpperUrl(st.treadUpperUrl) : '';
+    const treadTargetUrl = this.treadDeck?.activeBaseUrl() ?? '';
     if (this.isFreeTread) {
       if (this.freestyle.mode === 'rest' && this.freestyle.restCountdownSec != null) {
         const restSeg: Segment = {
@@ -1573,9 +1619,10 @@ class Hud {
     workoutKeepAlive.startWorkout('cardio', {
       title: this.guest ? `Guest · ${this.p.name}` : `Armory Fit · ${this.p.name}`,
       text: 'Starting…',
+      startMs: now,
     });
     if (src === 'smart') this.treadLan?.start();
-    this.treadCtrl?.resetDedupe();
+    this.treadDeck?.resetDedupe();
     this.pushAutoTreadTarget(this.currentTreadSegment(now), { immediate: true, force: true });
     this.syncNativeCardio(true, now);
     this.el.go.textContent = 'PAUSE';
@@ -1585,9 +1632,6 @@ class Hud {
 
   private updatePauseModal(now: number): void {
     const elapsed = this.engine.elapsed(now);
-    const pausedSec = this.pausedAtMs != null ? Math.max(0, Math.floor((now - this.pausedAtMs) / 1000)) : 0;
-    this.el.pauseTitle.textContent = pausedSec > 0 ? `Paused · ${mmss(pausedSec)}` : 'Paused';
-
     const loc = this.engine.locate(now);
     const freeTick = this.isFreeTread ? checkFreestyleTick(this.freestyle, elapsed) : null;
     const baseSeg = !this.isFreeTread && loc.index >= 0
@@ -1619,7 +1663,6 @@ class Hud {
     if (this.engine.state !== 'running') return;
     const now = Date.now();
     this.engine.pause(now);
-    this.pausedAtMs = now;
     this.lastBeaconTransitionAt = null;
     this.preRampedIndex = -1;
     this.freePreRampedBlockStart = -1;
@@ -1630,14 +1673,7 @@ class Hud {
     this.gps?.setActive(false);
     this.nativeScheduleActive = false;
     void workoutService.clearCardio();
-    if (this.rec && !this.guest) {
-      this.rec.meta.releasedGates = this.engine.exportReleased();
-      if (!this.isFreeTread && this.p.segments.length) this.rec.meta.customSegments = this.p.segments;
-      if (this.isFreeTread) this.rec.meta.freestyleState = this.freestyle;
-      void putMeta(this.rec.meta);
-    }
-    this.updatePauseModal(now);
-    this.el.pauseModal.hidden = false;
+    this.pauseCtl?.open({ now });
     this.loop();
     workoutKeepAlive.updateWorkout('cardio', {
       title: `Armory Fit · ${this.p.name}`,
@@ -1646,19 +1682,19 @@ class Hud {
   }
 
   private resume(): void {
-    this.el.pauseModal.hidden = true;
-    this.pausedAtMs = null;
+    this.pauseCtl?.close();
     this.pausePlan = null;
     const now = Date.now();
     this.engine.resume(now);
     workoutKeepAlive.startWorkout('cardio', {
       title: this.guest ? `Guest · ${this.p.name}` : `Armory Fit · ${this.p.name}`,
       text: 'Resumed…',
+      startMs: Math.round(now - this.engine.elapsed(now) * 1000),
     });
     const src = this.runSource();
     if (src === 'smart') this.treadLan?.start();
     else if (src === 'gps') this.gps?.setActive(true);
-    this.treadCtrl?.resetDedupe();
+    this.treadDeck?.resetDedupe();
     this.pushAutoTreadTarget(this.currentTreadSegment(now), { immediate: true, force: true });
     this.syncNativeCardio(true, now);
     this.loop();
@@ -1672,8 +1708,7 @@ class Hud {
     }
     const now = Date.now();
     if (plan.altAction === 'freestyle_run') {
-      this.el.pauseModal.hidden = true;
-      this.pausedAtMs = null;
+      this.pauseCtl?.close();
       this.pausePlan = null;
       this.engine.resume(now);
       const src = this.runSource();
@@ -1682,6 +1717,7 @@ class Hud {
       workoutKeepAlive.startWorkout('cardio', {
         title: this.guest ? `Guest · ${this.p.name}` : `Armory Fit · ${this.p.name}`,
         text: 'Resumed…',
+        startMs: Math.round(now - this.engine.elapsed(now) * 1000),
       });
       if (this.freestyle.mode === 'rest') this.toggleFreestyle();
       else {
@@ -1707,8 +1743,7 @@ class Hud {
       return;
     }
     if (plan.altAction === 'skip_to_next') {
-      this.el.pauseModal.hidden = true;
-      this.pausedAtMs = null;
+      this.pauseCtl?.close();
       this.pausePlan = null;
       this.engine.resume(now);
       if (this.engine.skip(now)) {
@@ -1723,26 +1758,16 @@ class Hud {
       workoutKeepAlive.startWorkout('cardio', {
         title: this.guest ? `Guest · ${this.p.name}` : `Armory Fit · ${this.p.name}`,
         text: 'Resumed…',
+        startMs: Math.round(now - this.engine.elapsed(now) * 1000),
       });
       const src = this.runSource();
       if (src === 'smart') this.treadLan?.start();
       else if (src === 'gps') this.gps?.setActive(true);
-      this.treadCtrl?.resetDedupe();
+      this.treadDeck?.resetDedupe();
       this.pushAutoTreadTarget(this.currentTreadSegment(now), { immediate: true, force: true });
       this.syncNativeCardio(true, now);
       this.loop();
     }
-  }
-
-  private async confirmFinish(): Promise<void> {
-    if (this.finishing) return;
-    const elapsed = this.engine.elapsed(Date.now());
-    const dist = this.rec?.lastDist ?? 0;
-    const sub = this.eq === 'treadmill' && dist > 16
-      ? `${hms(elapsed)} · ${(dist / 1609.344).toFixed(2)} mi recorded. End now and go to summary?`
-      : `${hms(elapsed)} recorded. End now and go to summary?`;
-    if (!(await confirmSheet('Finish workout?', sub, 'Finish'))) return;
-    await this.finish();
   }
 
   private async finish(): Promise<void> {
@@ -1759,20 +1784,22 @@ class Hud {
     audio.setMetronome(false, null);
     this.releaseErg();
     this.releaseAutoTread();
-    this.el.pauseModal.hidden = true;
-    this.el.doneModal.hidden = true;
+    this.pauseCtl?.close();
+    this.pauseCtl?.closeDone();
     this.treadLan?.stop();
     void this.gps?.stop();
     setRunGpsStatus('idle');
     this.nativeScheduleActive = false;
     void workoutService.clearCardio();
+    this.wbActive = false;
+    this.lastWbPushAt = 0;
+    this.lastWbSig = '';
     setWallboardCardioState(null);
     workoutKeepAlive.endWorkout('cardio');
-    this.showSummary();
+    await this.showSummary();
   }
 
   private async discardActive(): Promise<void> {
-    if (!(await confirmSheet('Discard workout?', 'Everything recorded so far is lost.', 'Discard', true))) return;
     if (this.timer) { clearInterval(this.timer); this.timer = null; }
     this.engine.finish(Date.now());
     this.guard.dispose();
@@ -1781,13 +1808,16 @@ class Hud {
     audio.setMetronome(false, null);
     this.releaseErg();
     this.releaseAutoTread();
-    this.el.pauseModal.hidden = true;
-    this.el.doneModal.hidden = true;
+    this.pauseCtl?.close();
+    this.pauseCtl?.closeDone();
     this.treadLan?.stop();
     void this.gps?.stop();
     setRunGpsStatus('idle');
     this.nativeScheduleActive = false;
     void workoutService.clearCardio();
+    this.wbActive = false;
+    this.lastWbPushAt = 0;
+    this.lastWbSig = '';
     setWallboardCardioState(null);
     workoutKeepAlive.endWorkout('cardio');
     if (this.rec) {
@@ -1822,7 +1852,7 @@ class Hud {
       }
     }
     const elapsed = this.engine.elapsed(now);
-    if (this.eq === 'treadmill' && this.runSource() === 'smart' && this.treadCtrl && !this.treadCtrl.status.online) {
+    if (this.eq === 'treadmill' && this.runSource() === 'smart' && this.treadDeck && !this.treadDeck.online) {
       this.probeUpperMaster(false);
     }
     const loc = this.engine.locate(now);
@@ -1830,8 +1860,8 @@ class Hud {
     if (this.isFreeTread && running && freeTick) {
       if (freeTick.warning5s && this.freeWarnedBlockStart !== this.freestyle.blockStartSec) {
         this.freeWarnedBlockStart = this.freestyle.blockStartSec;
-        const hidden = typeof document !== 'undefined' && document.hidden;
-        if (!isNative() || !this.nativeScheduleActive || !hidden) {
+        const inBackground = !appForeground();
+        if (!isNative() || !this.nativeScheduleActive || !inBackground) {
           if (this.freestyle.mode === 'rest' && this.freestyle.restCountdownSec != null && shouldPreRampTreadmill({
             curMph: this.freestyle.restMph,
             nextMph: this.freestyle.runMph,
@@ -1858,7 +1888,7 @@ class Hud {
         }
         const suppress = shouldSuppressLateJsChime({
           isNative: isNative(),
-          hidden: typeof document !== 'undefined' && document.hidden,
+          hidden: !appForeground(),
           nativeScheduleActive: this.nativeScheduleActive,
           locIndex: 1,
           locIntoSec: 0,
@@ -1870,7 +1900,7 @@ class Hud {
           if (!wasPreRamped) {
             this.pushAutoTreadTarget(freestyleCurrentSegment(this.freestyle, elapsed, false), { immediate: true, force: true });
           }
-          const isEaseDown = loc.seg?.kind === 'rest' || loc.seg?.kind === 'float' || loc.seg?.kind === 'cooldown';
+          const isEaseDown = this.freestyle.mode === 'rest';
           if (st.chime) {
             if (isEaseDown) audio.chimeDown();
             else audio.chime();
@@ -1906,8 +1936,7 @@ class Hud {
     // Planned treadmill 5s pre-ramp on upward speed transitions ONLY (REST/WALK -> JOG)
     if (!this.isFreeTread && running && this.eq === 'treadmill' && loc.seg && loc.next && this.isAutoTreadActive()) {
       const nextIdx = loc.index + 1;
-      const hidden = typeof document !== 'undefined' && document.hidden;
-      const bgOwned = isNative() && this.nativeScheduleActive && hidden;
+      const bgOwned = isNative() && this.nativeScheduleActive && !appForeground();
       const waitingOnHrNow = !!this.gateState?.waiting && !this.gateState.timerOnly;
       const curDurSec = this.p.segments[loc.index]?.seconds ?? loc.seg.seconds;
       if (!bgOwned && this.preRampedIndex !== nextIdx && shouldPreRampTreadmill({
@@ -1930,7 +1959,7 @@ class Hud {
         if (alreadyPreRamped) this.preRampedIndex = -1;
         const suppress = shouldSuppressLateJsChime({
           isNative: isNative(),
-          hidden: typeof document !== 'undefined' && document.hidden,
+          hidden: !appForeground(),
           nativeScheduleActive: this.nativeScheduleActive,
           locIndex: loc.index,
           locIntoSec: loc.into,
@@ -2048,14 +2077,14 @@ class Hud {
         this.releaseAutoTread();
         this.treadLan?.stop();
         this.gps?.setActive(false);
-        const hidden = typeof document !== 'undefined' && document.hidden;
-        if (!isNative() || (!this.nativeHandledComplete && !hidden)) {
+        const inBackground = !appForeground();
+        if (!isNative() || (!this.nativeHandledComplete && !inBackground)) {
           audio.end();
           if (st.haptics) buzz([300, 100, 300, 100, 300]);
         }
         this.nativeScheduleActive = false;
         void workoutService.clearCardio();
-        this.el.doneModal.hidden = false;
+        this.pauseCtl?.openDone();
       }
     }
 
@@ -2287,14 +2316,16 @@ class Hud {
       cell.classList.toggle('lit', idx < beacon.litPerSide);
     }
 
-    // timeline
+    // timeline (compute headPct once and reuse for Wallboard; uses cached track geometry to avoid 10 Hz forced reflow)
+    let headPct = 0;
     if (p.segments.length) {
       const total = totalSeconds(p);
-      (e.tlHead as HTMLElement).style.left = `${this.timelineHeadPct(index, seg, into, complete, ready, total)}%`;
+      headPct = this.timelineHeadPct(index, seg, into, complete, ready, total);
+      (e.tlHead as HTMLElement).style.left = `${headPct}%`;
       if (index !== this.tlIndex || ready !== this.tlReady) {
         this.tlIndex = index;
         this.tlReady = ready;
-        e.tl.querySelectorAll<HTMLElement>('.tl-seg').forEach((s, i) => {
+        this.tlSegEls.forEach((s, i) => {
           s.classList.toggle('past', !ready && i < index);
           s.classList.toggle('cur', !ready && i === index);
         });
@@ -2304,7 +2335,8 @@ class Hud {
         : `${mmss(elapsed)} / ${mmss(total)}`;
     } else if (isTreadFree) {
       this.refreshFreestyleTimeline(false, elapsed);
-      (e.tlHead as HTMLElement).style.left = `${this.freestyleHeadPct(elapsed, ready)}%`;
+      headPct = this.freestyleHeadPct(elapsed, ready);
+      (e.tlHead as HTMLElement).style.left = `${headPct}%`;
       e.ovRight.textContent = `${Math.round(this.rec?.lastKcal ?? 0)} kcal`;
     } else if (p.goal?.type === 'time') {
       (e.tlFill as HTMLElement).style.width = `${Math.min(100, (elapsed / (this.goal * 60)) * 100)}%`;
@@ -2347,7 +2379,7 @@ class Hud {
       e.w.textContent = mphS.toFixed(1);
       e.wSub.textContent = isTreadCockpit ? (livePace || 'mph') : wbPowerSub;
       if (src === 'gps') {
-        const vertFt = computeRuckVertGainFt(this.rec?.samples ?? []);
+        const vertFt = this.liveVertGainFt();
         e.cad.textContent = `+${vertFt} ft`;
         e.cadSub.textContent = gpsSample?.alt != null ? `alt ${Math.round(gpsSample.alt * 3.28084)} ft` : 'GPS';
         wbCadSub = e.cadSub.textContent;
@@ -2459,139 +2491,226 @@ class Hud {
     e.skip.textContent = seg?.kind === 'warmup' ? 'SKIP WARM-UP' : 'READY ▶';
     if (this.engine.state === 'paused') {
       e.go.textContent = 'PAUSED';
-      if (!this.el.pauseModal.hidden) this.updatePauseModal(Date.now());
     } else if (running) {
       e.go.textContent = 'PAUSE';
     }
 
     if (running || this.engine.state === 'paused') {
-      const k = shown?.kind;
-      const tone = this.engine.state === 'paused' ? 'done'
-        : k === 'work' || k === 'steady' ? 'work'
-        : k === 'rest' ? 'rest'
-        : k === 'float' ? 'float'
-        : k === 'cooldown' ? 'cool'
-        : 'warm';
-      const totalPlan = totalSeconds(p);
-      const headPct = p.segments.length
-        ? this.timelineHeadPct(index, seg, into, complete, ready, totalPlan)
-        : isTreadFree
-          ? this.freestyleHeadPct(elapsed, ready)
-          : 0;
-      const plainFillPct = !p.segments.length && !isTreadFree
-        ? p.goal?.type === 'time'
-          ? Math.min(100, (elapsed / Math.max(1, this.goal * 60)) * 100)
-          : p.goal?.type === 'cal'
-            ? Math.min(100, ((this.rec?.lastKcal ?? 0) / Math.max(1, this.goal)) * 100)
-            : undefined
-        : undefined;
-      const samps = this.rec?.samples ?? [];
-      const mKey = `${samps.length}:${index}:${p.id}:${p.segments.length}:${this.sessionTarget ?? ''}:${Math.round(st.ftp)}:${Math.round(st.hrMax)}`;
-      if (mKey !== this.wbMetricsKey) {
-        this.wbMetricsKey = mKey;
-        const traceDenom = Math.max(totalPlan, elapsed, samps.length, 1);
-        const hrZones = buildCardioHrZones(samps, st.hrMax);
-        const hrTrace = buildCardioHrTrace(samps, traceDenom, st.hrMax);
-        const isBillat = p.id === 'b6030' || p.id === 'spin-b6030';
-        const repSplits = (p.zone === 'Z5' || p.group === 'hiit') && p.segments.length > 0
-          ? buildCardioRepSplits({
-              segments: this.engine.segments(elapsed),
-              curIndex: index,
-              samples: samps,
-              elapsedSec: elapsed,
-              isBillat,
-            })
-          : undefined;
-        const avgWRounded = Math.round(this.rec?.avgW ?? 0);
-        const avgHrRounded = Math.round(this.rec?.avgHr ?? 0);
-        const z2Stats = p.zone === 'Z2'
-          ? buildCardioZ2Stats({
-              samples: samps,
-              ftp: st.ftp,
-              avgW: avgWRounded,
-              avgHr: avgHrRounded,
-              hasHr: samps.some((x) => x.hr > 30),
-            })
-          : undefined;
-        this.wbMetricsCache = { hrZones, hrTrace, repSplits, z2Stats };
-      }
-      const mc = this.wbMetricsCache!;
-      const gs = this.gateState;
-      const hrGateLimit = gs?.waiting && !gs.timerOnly ? gs.hrLimit : null;
-      const nextPlain = isTreadFree
-        ? `${e.txKicker.textContent}: ${e.txPhase.textContent} · ${this.freestyle.mode === 'run' ? this.freestyle.restMph.toFixed(1) : this.freestyle.runMph.toFixed(1)} mph`
-        : !p.segments.length
-          ? ''
-          : ready
-            ? `FIRST UP: ${p.segments[0].label}`
-            : next
-              ? `NEXT: ${next.label}${next.mph != null ? ` · ${next.mph.toFixed(1)} mph${next.incline != null ? ` · ${next.incline.toFixed(1)}%` : ''}` : next.watts != null ? ` · ${Math.round(next.watts)} W` : next.rpm != null ? ` · ${rpmTxt(next)} RPM${next.allOut ? '' : ` · ${targetWatts(next)} W`}` : ' · full rest'}`
-              : 'LAST BLOCK';
-      const overviewLeft = p.segments.length
-        ? formatProgramOverview(p)
-        : isTreadFree
-          ? (e.ovText?.textContent || 'FREESTYLE · OPEN')
-          : p.goal ? `Goal: ${this.goal} ${p.goal.unit}` : isTread ? 'Free Run / Walk' : 'Free Ride';
+      if (this.isGpsRun) {
+        if (this.wbActive) {
+          this.wbActive = false;
+          this.lastWbPushAt = 0;
+          this.lastWbSig = '';
+          setWallboardCardioState(null);
+        }
+      } else {
+        const gs = this.gateState;
+        const hrGateLimit = gs?.waiting && !gs.timerOnly ? gs.hrLimit : null;
+        const wbSig = `${this.engine.state}|${index}|${e.ph.textContent}|${e.tag.textContent}|${e.cd.textContent}|${targetText}|${cue.level}|${hrGateLimit ?? ''}|${this.wbProfileSegs.length}`;
+        const nowMs = Date.now();
+        if (wbSig !== this.lastWbSig || nowMs - this.lastWbPushAt >= 1000) {
+          this.lastWbSig = wbSig;
+          this.lastWbPushAt = nowMs;
+          this.wbActive = true;
+          const k = shown?.kind;
+          const tone = this.engine.state === 'paused' ? 'done'
+            : k === 'work' || k === 'steady' ? 'work'
+            : k === 'rest' ? 'rest'
+            : k === 'float' ? 'float'
+            : k === 'cooldown' ? 'cool'
+            : 'warm';
+          const totalPlan = totalSeconds(p);
+          const plainFillPct = !p.segments.length && !isTreadFree
+            ? p.goal?.type === 'time'
+              ? Math.min(100, (elapsed / Math.max(1, this.goal * 60)) * 100)
+              : p.goal?.type === 'cal'
+                ? Math.min(100, ((this.rec?.lastKcal ?? 0) / Math.max(1, this.goal)) * 100)
+                : undefined
+            : undefined;
+          const samps = this.rec?.samples ?? [];
+          const mKey = `${samps.length}:${index}:${p.id}:${p.segments.length}:${this.sessionTarget ?? ''}:${Math.round(st.ftp)}:${Math.round(st.hrMax)}`;
+          if (mKey !== this.wbMetricsKey) {
+            this.wbMetricsKey = mKey;
+            const traceDenom = Math.max(totalPlan, elapsed, samps.length, 1);
+            const hrZones = buildCardioHrZones(samps, st.hrMax);
+            const hrTrace = buildCardioHrTrace(samps, traceDenom, st.hrMax);
+            const isBillat = p.id === 'b6030' || p.id === 'spin-b6030';
+            const repSplits = (p.zone === 'Z5' || p.group === 'hiit') && p.segments.length > 0
+              ? buildCardioRepSplits({
+                  segments: this.engine.segments(elapsed),
+                  curIndex: index,
+                  samples: samps,
+                  elapsedSec: elapsed,
+                  isBillat,
+                })
+              : undefined;
+            const avgWRounded = Math.round(this.rec?.avgW ?? 0);
+            const avgHrRounded = Math.round(this.rec?.avgHr ?? 0);
+            const z2Stats = p.zone === 'Z2'
+              ? buildCardioZ2Stats({
+                  samples: samps,
+                  ftp: st.ftp,
+                  avgW: avgWRounded,
+                  avgHr: avgHrRounded,
+                  hasHr: samps.some((x) => x.hr > 30),
+                })
+              : undefined;
+            this.wbMetricsCache = { hrZones, hrTrace, repSplits, z2Stats };
+          }
+          const mc = this.wbMetricsCache!;
+          const nextPlain = isTreadFree
+            ? `${e.txKicker.textContent}: ${e.txPhase.textContent} · ${this.freestyle.mode === 'run' ? this.freestyle.restMph.toFixed(1) : this.freestyle.runMph.toFixed(1)} mph`
+            : !p.segments.length
+              ? ''
+              : ready
+                ? `FIRST UP: ${p.segments[0].label}`
+                : next
+                  ? `NEXT: ${next.label}${next.mph != null ? ` · ${next.mph.toFixed(1)} mph${next.incline != null ? ` · ${next.incline.toFixed(1)}%` : ''}` : next.watts != null ? ` · ${Math.round(next.watts)} W` : next.rpm != null ? ` · ${rpmTxt(next)} RPM${next.allOut ? '' : ` · ${targetWatts(next)} W`}` : ' · full rest'}`
+                  : 'LAST BLOCK';
+          const overviewLeft = p.segments.length
+            ? formatProgramOverview(p)
+            : isTreadFree
+              ? (e.ovText?.textContent || 'FREESTYLE · OPEN')
+              : p.goal ? `Goal: ${this.goal} ${p.goal.unit}` : isTread ? 'Free Run / Walk' : 'Free Ride';
 
-      setWallboardCardioState({
-        title: this.guest ? `GUEST · ${p.name}` : p.name,
-        phase: e.ph.textContent || 'CARDIO',
-        phaseTone: tone,
-        repText: e.tag.textContent || '',
-        countdownText: e.cd.textContent || '0:00',
-        targetText,
-        watts: wS,
-        targetWatts: shown ? targetWatts(shown) : null,
-        rpm: cadS,
-        targetRpm: shown?.rpm ?? null,
-        ...(isTread ? {
-          speedMph: Number(mphS.toFixed(1)),
-          inclinePct: Number((src === 'manual' ? manualPace!.inclinePct : src === 'gps' ? 0 : (bike ? live.incline : 0)).toFixed(1)),
-          avgMph: Number(avgMph.toFixed(1)),
-          paceText: paceStr,
-        } : {}),
-        elapsedSec: elapsed,
-        kcal: this.rec?.lastKcal ?? 0,
-        z5Sec: this.rec?.z5Seconds ?? 0,
-        paused: this.engine.state === 'paused',
-        zone: p.zone,
-        equipment: this.eq,
-        phaseColor: color,
-        overviewLeft,
-        overviewRight: e.ovRight.textContent || '',
-        countdownLabel: e.cdLabel.textContent || '',
-        countdownHot: e.cd.classList.contains('hot'),
-        nextText: nextPlain,
-        cueText: cue.text || '',
-        cueLevel: cue.level,
-        gauge: gaugeModel,
-        profile: {
-          segs: this.wbProfileSegs,
-          curIndex: isTreadFree ? Math.max(0, this.wbProfileSegs.length - 1) : index,
-          headPct: Number(headPct.toFixed(2)),
-          ftpLinePct: Number((FTP_LINE_H * 100).toFixed(2)),
-          ftpW: Math.round(st.ftp),
-          ...(plainFillPct != null ? { plainFillPct: Number(plainFillPct.toFixed(2)) } : {}),
-          ...(mc.hrTrace ? { hrTrace: mc.hrTrace.pts, hrMin: mc.hrTrace.min, hrMax: mc.hrTrace.max } : {}),
-        },
-        powerSub: wbPowerSub,
-        cadSub: wbCadSub,
-        remainingSec: p.segments.length
-          ? this.engine.remainingNominal(Date.now())
-          : p.goal?.type === 'time'
-            ? Math.max(0, this.goal * 60 - elapsed)
-            : null,
-        avgW: Math.round(this.rec?.avgW ?? 0),
-        maxW: Math.round(this.rec?.meta.maxW ?? 0),
-        distMi: Number(((this.rec?.lastDist ?? 0) / 1609.344).toFixed(2)),
-        avgHr: Math.round(this.rec?.avgHr ?? 0),
-        maxHr: Math.round(this.rec?.meta.maxHr ?? 0),
-        hrGateLimit,
-        hrZones: mc.hrZones,
-        ...(mc.repSplits ? { repSplits: mc.repSplits } : {}),
-        ...(mc.z2Stats ? { z2Stats: mc.z2Stats } : {}),
-      });
+          setWallboardCardioState({
+            title: this.guest ? `GUEST · ${p.name}` : p.name,
+            phase: e.ph.textContent || 'CARDIO',
+            phaseTone: tone,
+            repText: e.tag.textContent || '',
+            countdownText: e.cd.textContent || '0:00',
+            targetText,
+            watts: wS,
+            targetWatts: shown ? targetWatts(shown) : null,
+            rpm: cadS,
+            targetRpm: shown?.rpm ?? null,
+            ...(isTread ? {
+              speedMph: Number(mphS.toFixed(1)),
+              inclinePct: Number((src === 'manual' ? manualPace!.inclinePct : (bike ? live.incline : 0)).toFixed(1)),
+              avgMph: Number(avgMph.toFixed(1)),
+              paceText: paceStr,
+            } : {}),
+            elapsedSec: elapsed,
+            kcal: this.rec?.lastKcal ?? 0,
+            z5Sec: this.rec?.z5Seconds ?? 0,
+            paused: this.engine.state === 'paused',
+            zone: p.zone,
+            equipment: this.eq,
+            phaseColor: color,
+            overviewLeft,
+            overviewRight: e.ovRight.textContent || '',
+            countdownLabel: e.cdLabel.textContent || '',
+            countdownHot: e.cd.classList.contains('hot'),
+            nextText: nextPlain,
+            cueText: cue.text || '',
+            cueLevel: cue.level,
+            gauge: gaugeModel,
+            profile: {
+              segs: this.wbProfileSegs,
+              curIndex: isTreadFree ? Math.max(0, this.wbProfileSegs.length - 1) : index,
+              headPct: Number(headPct.toFixed(2)),
+              ftpLinePct: Number((FTP_LINE_H * 100).toFixed(2)),
+              ftpW: Math.round(st.ftp),
+              ...(plainFillPct != null ? { plainFillPct: Number(plainFillPct.toFixed(2)) } : {}),
+              ...(mc.hrTrace ? { hrTrace: mc.hrTrace.pts, hrMin: mc.hrTrace.min, hrMax: mc.hrTrace.max } : {}),
+            },
+            powerSub: wbPowerSub,
+            cadSub: wbCadSub,
+            remainingSec: p.segments.length
+              ? this.engine.remainingNominal(nowMs)
+              : p.goal?.type === 'time'
+                ? Math.max(0, this.goal * 60 - elapsed)
+                : null,
+            avgW: Math.round(this.rec?.avgW ?? 0),
+            maxW: Math.round(this.rec?.meta.maxW ?? 0),
+            distMi: Number(((this.rec?.lastDist ?? 0) / 1609.344).toFixed(2)),
+            avgHr: Math.round(this.rec?.avgHr ?? 0),
+            maxHr: Math.round(this.rec?.meta.maxHr ?? 0),
+            hrGateLimit,
+            hrZones: mc.hrZones,
+            ...(mc.repSplits ? { repSplits: mc.repSplits } : {}),
+            ...(mc.z2Stats ? { z2Stats: mc.z2Stats } : {}),
+          });
+        }
+      }
     }
+  }
+
+  /** Incremental GPS/incline vertical climb cache so 10 Hz `paint()` never rescans the full samples array. */
+  private liveVertGainFt(): number {
+    const rec = this.rec;
+    const samples = rec?.samples ?? [];
+    if (!rec || samples.length < 2) {
+      this.vertCacheLen = 0;
+      this.vertCacheFt = 0;
+      return 0;
+    }
+    if (rec.meta.id !== this.vertCacheRecId || samples.length < this.vertCacheLen) {
+      this.vertCacheRecId = rec.meta.id;
+      this.vertCacheLen = 0;
+      this.vertCacheHasInc = false;
+      this.vertCacheElevM = 0;
+      this.vertCacheAnchorAlt = null;
+      this.vertCacheFt = 0;
+    }
+    if (samples.length === this.vertCacheLen) return this.vertCacheFt;
+
+    const prevLen = this.vertCacheLen;
+    if (!this.vertCacheHasInc) {
+      for (let i = prevLen; i < samples.length; i++) {
+        if (samples[i].inc !== undefined) {
+          this.vertCacheHasInc = true;
+          let elevM = 0;
+          for (let j = 1; j < samples.length; j++) {
+            const dd = Math.max(0, samples[j].dist - samples[j - 1].dist);
+            const inc = Math.max(0, samples[j].inc ?? 0);
+            if (dd > 0 && inc > 0) elevM += dd * (inc / 100);
+          }
+          this.vertCacheElevM = elevM;
+          this.vertCacheLen = samples.length;
+          this.vertCacheFt = Math.round(elevM * 3.28084);
+          return this.vertCacheFt;
+        }
+      }
+      for (let i = prevLen; i < samples.length; i++) {
+        const alt = samples[i].alt;
+        if (alt == null || !Number.isFinite(alt)) continue;
+        if (this.vertCacheAnchorAlt == null) {
+          this.vertCacheAnchorAlt = alt;
+          continue;
+        }
+        const diff = alt - this.vertCacheAnchorAlt;
+        if (diff >= 2.0) {
+          this.vertCacheElevM += diff;
+          this.vertCacheAnchorAlt = alt;
+        } else if (diff <= -2.0) {
+          this.vertCacheAnchorAlt = alt;
+        }
+      }
+    } else {
+      for (let i = Math.max(1, prevLen); i < samples.length; i++) {
+        const dd = Math.max(0, samples[i].dist - samples[i - 1].dist);
+        const inc = Math.max(0, samples[i].inc ?? 0);
+        if (dd > 0 && inc > 0) this.vertCacheElevM += dd * (inc / 100);
+      }
+    }
+    this.vertCacheLen = samples.length;
+    this.vertCacheFt = Math.round(this.vertCacheElevM * 3.28084);
+    return this.vertCacheFt;
+  }
+
+  /** Lazily caches `.tl` track and `.tl-seg` offsets on resize or segment rebuild to avoid 10 Hz forced layout. */
+  private readTimelineGeom(): { trackW: number; segs: { left: number; width: number }[] } | null {
+    if (this.tlGeom && this.tlGeom.trackW > 0 && this.tlGeom.segs.length === this.tlSegEls.length) {
+      return this.tlGeom;
+    }
+    const track = this.el.tl;
+    if (!track || !this.tlSegEls.length) return null;
+    const trackW = track.clientWidth;
+    if (trackW <= 0) return null;
+    const segs = this.tlSegEls.map((el) => ({ left: el.offsetLeft, width: el.offsetWidth }));
+    this.tlGeom = { trackW, segs };
+    return this.tlGeom;
   }
 
   /**
@@ -2614,11 +2733,11 @@ class Hud {
     const len = this.gateState?.waiting ? nominal : Math.max(1, seg.seconds);
     const frac = complete ? 1 : Math.min(1, Math.max(0, into / len));
 
-    const track = this.el.tl;
-    const segEl = track?.querySelector<HTMLElement>(`.tl-seg[data-i="${segIdx}"]`);
-    if (track && segEl && track.clientWidth > 0 && segEl.offsetWidth > 0) {
-      const headPx = segEl.offsetLeft + frac * segEl.offsetWidth;
-      return Math.min(100, Math.max(0, (headPx / track.clientWidth) * 100));
+    const geom = this.readTimelineGeom();
+    const box = geom?.segs[segIdx];
+    if (geom && box && box.width > 0) {
+      const headPx = box.left + frac * box.width;
+      return Math.min(100, Math.max(0, (headPx / geom.trackW) * 100));
     }
 
     let before = 0;
@@ -2628,8 +2747,6 @@ class Hud {
 
   private freestyleHeadPct(elapsed: number, ready: boolean): number {
     if (ready) return 0;
-    const track = this.el.tl;
-    const segEls = track?.querySelectorAll<HTMLElement>('.tl-seg');
     const segs = freestyleToSegments(this.freestyle, elapsed, false);
     const curIdx = segs.length - 1;
     const curSeg = segs[curIdx];
@@ -2637,10 +2754,11 @@ class Hud {
     const frac = this.freestyle.mode === 'rest' && this.freestyle.restCountdownSec != null
       ? Math.min(1, Math.max(0, into / Math.max(1, curSeg?.seconds ?? 1)))
       : 1;
-    const curEl = segEls?.[curIdx];
-    if (track && curEl && track.clientWidth > 0 && curEl.offsetWidth > 0) {
-      const headPx = curEl.offsetLeft + frac * curEl.offsetWidth;
-      return Math.min(100, Math.max(0, (headPx / track.clientWidth) * 100));
+    const geom = this.readTimelineGeom();
+    const box = geom?.segs[curIdx];
+    if (geom && box && box.width > 0) {
+      const headPx = box.left + frac * box.width;
+      return Math.min(100, Math.max(0, (headPx / geom.trackW) * 100));
     }
     return 100;
   }
@@ -2675,12 +2793,13 @@ class Hud {
 
   // ------------------------------------------------------------------ summary / save
 
-  private showSummary(): void {
+  private async showSummary(): Promise<void> {
     this.view = 'summary';
     this.offChips?.();
     this.offChips = null;
     const rec = this.rec;
-    const meta = rec ? rec.finalize() : null;
+    const meta = rec ? await rec.finalizeAsync() : null;
+    if (this.dead) return;
     if (!rec || !meta || meta.seconds < 5) {
       this.root.innerHTML = `${topbar({})}<main class="page"><section class="card"><h3>Nothing recorded</h3><p>The workout ended before any data was captured.</p>
         <a class="btn primary" href="${this.guest ? `#/${this.eq}` : '#/'}">${this.guest ? 'Back' : 'Back to Home'}</a></section></main>`;
@@ -2744,9 +2863,11 @@ class Hud {
     }
     let z5HistoryObs: Z5Observation[] = [];
     if (this.eq === 'airbike' && isAirbikeZ5Program(this.baseProgram.id)) {
-      const hrMaxCfg = getSettings().hrMax;
-      const cutoffMs = meta.startEpochMs - 90 * 86_400_000;
-      void allMeta().then(async (metas) => {
+      try {
+        const hrMaxCfg = getSettings().hrMax;
+        const cutoffMs = meta.startEpochMs - 90 * 86_400_000;
+        const metas = await allMeta();
+        if (this.dead) return;
         const candidates = metas.filter((m) =>
           m.id !== meta.id
           && m.status === 'saved'
@@ -2754,14 +2875,15 @@ class Hud {
           && isAirbikeZ5Program(m.programId)
           && m.startEpochMs >= cutoffMs
           && m.startEpochMs <= meta.startEpochMs);
-        const obs: Z5Observation[] = [];
-        for (const m of candidates) {
+        const loaded = await Promise.all(candidates.map(async (m) => {
           const samps = await getSamples(m.id).catch(() => []);
-          const o = extractAirbikeZ5Observation({ meta: m, samples: samps, hrMax: hrMaxCfg });
-          if (o) obs.push(o);
-        }
-        z5HistoryObs = obs;
-      }).catch(() => {});
+          return extractAirbikeZ5Observation({ meta: m, samples: samps, hrMax: hrMaxCfg });
+        }));
+        if (this.dead) return;
+        z5HistoryObs = loaded.filter((o): o is Z5Observation => o != null);
+      } catch {
+        // Proceed with today's observation alone if historical IDB load fails.
+      }
     }
 
     renderSummary(this.root, {

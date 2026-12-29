@@ -433,15 +433,15 @@ describe('precision active-edge trimmer', () => {
     expect(isTrimmed(s1)).toBe(true);
     expect(isTrimDirty(s1)).toBe(true);
 
-    // ±5f / ±1f moves BOTH start rail and preview playhead at 1/30s (no 0.1s rounding drift)
+    // ±5f / ±1f moves BOTH start rail and preview playhead at 1/24s (Thingino 24fps lock)
     const s1p5 = stepTrimFrames(s1, 5);
-    expect(s1p5.start).toBe(4.167);
-    expect(s1p5.playhead).toBe(4.167);
-    expect(fmtPreciseTime(s1p5.start)).toBe('0:04.17');
+    expect(s1p5.start).toBe(4.208);
+    expect(s1p5.playhead).toBe(4.208);
+    expect(fmtPreciseTime(s1p5.start)).toBe('0:04.21');
 
     const s1p6 = stepTrimFrames(s1p5, 1);
-    expect(s1p6.start).toBe(4.2);
-    expect(s1p6.playhead).toBe(4.2);
+    expect(s1p6.start).toBe(4.25);
+    expect(s1p6.playhead).toBe(4.25);
 
     // Grab Right (End) rail and nudge via jog strip + -5f
     const s2 = dragTrimHandle(s1p6, 'out', 14.0);
@@ -454,12 +454,12 @@ describe('precision active-edge trimmer', () => {
     expect(s2j.playhead).toBe(13.5);
 
     const s2m5 = stepTrimFrames(s2j, -5);
-    expect(s2m5.end).toBe(13.333);
-    expect(s2m5.playhead).toBe(13.333);
+    expect(s2m5.end).toBe(13.292);
+    expect(s2m5.playhead).toBe(13.292);
 
     // Clamps by MIN_TRIM_SPAN_SEC (0.25s) so Start and End rails never cross
     const crossed = dragTrimHandle(s2m5, 'in', 20);
-    expect(crossed.start).toBeCloseTo(13.333 - MIN_TRIM_SPAN_SEC, 3);
+    expect(crossed.start).toBeCloseTo(13.292 - MIN_TRIM_SPAN_SEC, 3);
 
     // Pressing Play after dialing End rail automatically jumps playhead back to Start and focuses playhead
     const playing = resolvePlayStart(s2m5);
@@ -468,9 +468,9 @@ describe('precision active-edge trimmer', () => {
 
     // Focusing playhead lets ±1f step just the preview frame without altering saved Start/End bounds
     const steppedHead = stepTrimFrames(playing, 3);
-    expect(steppedHead.playhead).toBe(4.3);
-    expect(steppedHead.start).toBe(4.2);
-    expect(steppedHead.end).toBe(13.333);
+    expect(steppedHead.playhead).toBe(4.375);
+    expect(steppedHead.start).toBe(4.25);
+    expect(steppedHead.end).toBe(13.292);
 
     // Expanding a heavily trimmed window zooms viewport to fill the rail left-to-right
     const longFull = createTrimState(60);
@@ -761,13 +761,15 @@ describe('Phase 1 routine seed', () => {
     expect(parentHash('#/')).toBeNull();
     expect(parentHash('#/program')).toBe('#/');
     expect(parentHash('#/strength')).toBe('#/');
-    expect(parentHash('#/strength/history')).toBe('#/');
-    expect(parentHash('#/strength/progress')).toBe('#/');
-    expect(parentHash('#/strength/exercises')).toBe('#/');
+    expect(parentHash('#/strength/history')).toBe('#/strength');
+    expect(parentHash('#/strength/progress')).toBe('#/strength');
+    expect(parentHash('#/strength/exercises')).toBe('#/strength');
     expect(parentHash('#/airbike')).toBe('#/');
     expect(parentHash('#/settings')).toBe('#/');
     expect(parentHash('#/strength/session')).toBe('#/');
     expect(parentHash('#/strength/hr')).toBe('#/');
+    expect(parentHash('#/strength/hr/history')).toBe('#/strength/hr');
+    expect(parentHash('#/strength/hr/w/r1')).toBe('#/strength/hr/history');
     expect(parentHash('#/strength/session/s1')).toBe('#/strength/workout/s1');
     expect(parentHash('#/strength/routine/r1')).toBe('#/strength');
     expect(parentHash('#/strength/settings')).toBe('#/strength');
@@ -775,7 +777,9 @@ describe('Phase 1 routine seed', () => {
     expect(parentHash('#/strength/workout/s1')).toBe('#/strength/history');
     expect(parentHash('#/strength/exercise/bench')).toBe('#/strength/exercises');
     expect(parentHash('#/airbike/p/1')).toBe('#/');
-    expect(parentHash('#/airbike/w/w1')).toBe('#/airbike');
+    expect(parentHash('#/airbike/w/w1')).toBe('#/airbike/history');
+    expect(parentHash('#/treadmill/history')).toBe('#/treadmill');
+    expect(parentHash('#/treadmill/w/t1')).toBe('#/treadmill/history');
   });
 
   it('pauses and resumes active lift sessions without counting multi-hour break time', () => {
@@ -1937,7 +1941,7 @@ describe('Wave 2 lifting logic & PR parity', () => {
       durB: 8,
       anchorA: 5,
       anchorB: 7,
-      frames: 30, // +1s
+      frames: 24, // +1s @ 24fps
     });
     expect(s1).toEqual({ nextA: 6, nextB: 8 });
     expect(s1.nextB - s1.nextA).toBeCloseTo(2, 3);
@@ -1954,7 +1958,7 @@ describe('Wave 2 lifting logic & PR parity', () => {
     });
     expect(sEdge).toEqual({ nextA: 6, nextB: 8 });
 
-    // Stepping backward -5f moves both symmetrically by -5/30s
+    // Stepping backward -5f moves both symmetrically by -5/24s
     const sBack = stepLockedCompareTimes({
       curA: 6,
       curB: 8,
@@ -1965,7 +1969,7 @@ describe('Wave 2 lifting logic & PR parity', () => {
       frames: -5,
     });
     expect(sBack.nextB - sBack.nextA).toBeCloseTo(2, 3);
-    expect(sBack.nextA).toBeCloseTo(5.833, 3);
+    expect(sBack.nextA).toBeCloseTo(5.792, 3);
   });
 
   it('probeAndEnterCam only enters OptiPlex recording for started, unpaused sessions (never 0:00 previews)', () => {

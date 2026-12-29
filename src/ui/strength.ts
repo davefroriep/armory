@@ -2,6 +2,7 @@ import { audio, buzz } from '../audio/audio';
 import { bikeStatusNote, ensureSensors, releaseBike } from '../ble/sources';
 import { bikeFrame, bikeFresh, hrFresh, live, mergeNativeHr, resetTreadmillOdometer, setTreadmillPackKg } from '../ble/telemetry';
 import { createTreadmillLanFailover, type TreadmillLanFailover } from '../ble/treadmillLan';
+import { TreadmillDeckSession } from '../ble/treadmillSession';
 import { bodyProfile, kcalFromSamples } from '../domain/energy';
 import { M_PER_MILE, fmtMiles, fmtPace, paceSecPerMile } from '../domain/gps';
 import { routeFromSamples, routeSvg } from '../domain/route';
@@ -26,7 +27,8 @@ import { revFooter, topbar, wireChips } from './chrome';
 import { cardioTabBar } from './cardioAnalytics';
 import { $, ICON, esc, hms, mmss } from './dom';
 import { ZONE_COLOR, hrZone } from './hr';
-import { confirmSheet, toast } from './lifts/kit';
+import { toast } from './lifts/kit';
+import { WorkoutPauseController } from './pauseModal';
 import { renderSummary } from './summaryView';
 import { LeaveGuard } from './leaveGuard';
 
@@ -52,12 +54,28 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
   let lastSvc = 0;
   let dead = false;
   let finishing = false;
-  let drainingNative = false;
+  let drainingNativePromise: Promise<void> | null = null;
   let completeShown = false;
   let lastMileChimed = 0;
+  let pauseCtl: WorkoutPauseController | null = null;
+  let recoveredSubActive = false;
   let offChips: (() => void) | null = null;
   let offRec: (() => void) | null = null;
   let offBikeFrame: (() => void) | null = null;
+  let statsCacheKey = '';
+  let statsCache: {
+    vertGainFt: number;
+    aero: ReturnType<typeof computeRuckAerobicStats>;
+    splits: ReturnType<typeof computeRuckMileSplits>;
+    outdoorKcal: number;
+  } = {
+    vertGainFt: 0,
+    aero: { z2HrPct: null, hrDriftPct: null },
+    splits: [],
+    outdoorKcal: 0,
+  };
+  let lastWbPushAt = 0;
+  let lastWbSig = '';
   let wbMetricsKey = '';
   let wbMetricsCache: {
     hrZones: [number, number, number, number, number];
@@ -66,6 +84,24 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
   const guard = new LeaveGuard(() => state === 'running' || state === 'paused');
 
   const isIndoor = (): boolean => tgt.mode === 'indoor';
+  const treadDeck = new TreadmillDeckSession({
+    isEligible: () => isIndoor(),
+    onStatus: () => { if (!dead) treadDeck.paintPill(root.querySelector<HTMLElement>('#tnAuto')); },
+    onCameOnline: () => {
+      if (!dead && state === 'running' && getSettings().autoTreadEnabled) {
+        treadDeck.resetDedupe();
+        pushRuckDeckTarget(true, true);
+      }
+    },
+  });
+  const pushRuckDeckTarget = (immediate: boolean, force = false): void => {
+    if (!isIndoor() || state !== 'running') return;
+    if (tgt.targetMph == null) {
+      void treadDeck.releaseOnPauseOrFinish();
+      return;
+    }
+    void treadDeck.applyTarget(tgt.targetMph, tgt.targetIncline ?? null, { immediate, force, running: true });
+  };
   const sessionTitle = (): string => (tgt.packLb > 0 ? `Ruck · ${tgt.packLb} lb` : 'Ruck') + (isIndoor() ? ' · Indoor' : '');
   const persist = (): void => saveRuckTarget(tgt);
   const elapsed = (): number => (accMs + (state === 'running' ? Date.now() - t0 : 0)) / 1000;
@@ -76,8 +112,11 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
       ensureSensors({ bike: 'treadmill' });
       if (!treadLan) treadLan = createTreadmillLanFailover();
       treadLan.start();
+      treadDeck.attach();
+      void treadDeck.probe(true, 1200);
     } else {
       treadLan?.stop();
+      void treadDeck.releaseOnPauseOrFinish();
       releaseBike();
       ensureSensors({ bike: false });
       setTreadmillPackKg(0);
@@ -325,6 +364,7 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
         <div class="tn-pills">
           <span class="tn-pill" id="tnPace"></span>
           <span class="tn-pill" id="tnGrade"></span>
+          ${indoor ? '<button type="button" class="tn-pill tn-auto" id="tnAuto" hidden aria-label="Toggle Auto-Tread control">AUTO ON</button>' : ''}
         </div>
         <div class="tn-clock">
           <b class="cd" id="cd">0:00</b>
@@ -363,8 +403,9 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
       <div class="rt-note" id="sigNote"></div>
     </div>
     <div class="modal" id="pauseModal" hidden>
-      <div class="sheet" role="dialog" aria-modal="true"><h2>Paused</h2><p id="pauseSub"></p>
+      <div class="sheet" role="dialog" aria-modal="true"><h2 id="pauseTitle">Paused</h2><p id="pauseSub"></p>
         <button class="btn primary big" id="resume">Resume</button>
+        <div class="pause-sep" aria-hidden="true"></div>
         <button class="btn big" id="finish">Finish session</button>
         <button class="btn danger big" id="discardRuck">Discard workout</button></div></div>
     <div class="modal" id="doneModal" hidden>
@@ -375,15 +416,45 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
     offChips?.();
     offChips = wireChips(root);
     $('#go', root).addEventListener('click', () => pause());
-    $('#resume', root).addEventListener('click', resume);
-    $('#finish', root).addEventListener('click', () => void finish());
-    $('#discardRuck', root).addEventListener('click', () => void discardSession());
-    $('#doneFinish', root).addEventListener('click', () => {
-      $('#doneModal', root).hidden = true;
-      void finish();
-    });
-    $('#doneKeep', root).addEventListener('click', () => {
-      $('#doneModal', root).hidden = true;
+    pauseCtl?.dispose();
+    pauseCtl = new WorkoutPauseController({
+      root,
+      pauseModal: $('#pauseModal', root),
+      pauseTitle: $('#pauseTitle', root),
+      pauseSub: $('#pauseSub', root),
+      resumeBtn: $('#resume', root),
+      finishBtn: $('#finish', root),
+      discardBtn: $('#discardRuck', root),
+      doneModal: $('#doneModal', root),
+      doneFinishBtn: $('#doneFinish', root),
+      doneKeepBtn: $('#doneKeep', root),
+      isActive: () => state === 'running' || state === 'paused',
+      onPauseRequest: () => pause(),
+      onResume: () => resume(),
+      onFinish: () => finish(),
+      onDiscard: () => discardSession(),
+      onDoneFinish: () => finish(),
+      getFinishConfirm: () => {
+        const el = elapsed();
+        const distM = isIndoor() ? (rec?.lastDist ?? 0) : (gps ? gps.distM : (rec?.lastDist ?? 0));
+        const sub = distM > 16
+          ? `${hms(el)} · ${fmtMiles(distM)} mi recorded. End now and go to summary?`
+          : `${hms(el)} recorded. End now and go to summary?`;
+        return { title: 'Finish ruck?', sub, okLabel: 'Finish' };
+      },
+      getMetaForFlush: () => {
+        if (!rec) return null;
+        rec.meta.seconds = Math.round(elapsed());
+        const distM = isIndoor() ? rec.lastDist : (gps ? gps.distM : rec.lastDist);
+        if (distM > 0) rec.meta.distanceM = Math.round(distM);
+        return rec.meta;
+      },
+      onRenderPause: () => {
+        if (!recoveredSubActive) {
+          const el = root.querySelector<HTMLElement>('#pauseSub');
+          if (el) el.textContent = `${hms(elapsed())} elapsed`;
+        }
+      },
     });
     $('#chimeBtn', root).addEventListener('click', () => {
       const next = !getSettings().chime;
@@ -393,6 +464,14 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
     });
 
     if (indoor) {
+      root.querySelector('#tnAuto')?.addEventListener('click', () => {
+        treadDeck.toggleAuto(
+          () => (tgt.targetMph != null ? { mph: tgt.targetMph, incline: tgt.targetIncline ?? null } : null),
+          state === 'running',
+        );
+        treadDeck.paintPill(root.querySelector<HTMLElement>('#tnAuto'));
+      });
+      treadDeck.paintPill(root.querySelector<HTMLElement>('#tnAuto'));
       root.querySelectorAll<HTMLElement>('[data-rtrim]').forEach((b) =>
         b.addEventListener('click', () => {
           const [kind, deltaStr] = (b.dataset.rtrim ?? '').split(':');
@@ -403,17 +482,20 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
             tgt = { ...tgt, targetIncline: clampRuckIncline((tgt.targetIncline ?? 4.0) + d) };
           }
           persist();
+          pushRuckDeckTarget(false);
           paintLive();
         }),
       );
       root.querySelector('#rtSpdLbl')?.addEventListener('click', () => {
         tgt = { ...tgt, targetMph: tgt.targetMph == null ? 3.2 : null };
         persist();
+        pushRuckDeckTarget(true, true);
         paintLive();
       });
       root.querySelector('#rtIncLbl')?.addEventListener('click', () => {
         tgt = { ...tgt, targetIncline: tgt.targetIncline == null ? 4.0 : null };
         persist();
+        pushRuckDeckTarget(false);
         paintLive();
       });
     }
@@ -440,9 +522,19 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
     const distMi = distM / M_PER_MILE;
 
     const samps = rec?.samples ?? [];
-    const vertGainFt = computeRuckVertGainFt(samps);
-    const aero = computeRuckAerobicStats(samps, st.hrMax);
-    const splits = computeRuckMileSplits(samps);
+    const bodyKg = st.weightKg ?? 88.5;
+    const sKey = `${rec?.meta.id ?? ''}:${samps.length}:${Math.round(st.hrMax)}:${tgt.mode}:${Math.round(bodyKg)}`;
+    if (sKey !== statsCacheKey) {
+      statsCacheKey = sKey;
+      const prof = !indoor ? bodyProfile(st) : null;
+      statsCache = {
+        vertGainFt: computeRuckVertGainFt(samps),
+        aero: computeRuckAerobicStats(samps, st.hrMax),
+        splits: computeRuckMileSplits(samps),
+        outdoorKcal: !indoor && prof && samps.length ? kcalFromSamples(samps, prof) : 0,
+      };
+    }
+    const { vertGainFt, aero, splits, outdoorKcal } = statsCache;
     const lastSplit = splits.length ? splits[splits.length - 1] : null;
 
     if (state === 'running' && splits.length > lastMileChimed) {
@@ -452,13 +544,12 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
       toast(`Mile ${lastSplit!.mile} · ${lastSplit!.paceText}/mi`);
     }
 
-    const bodyKg = st.weightKg ?? 88.5;
-    const prof = bodyProfile(st);
-    const liveKcal = indoor
-      ? Math.round(rec?.lastKcal ?? 0)
-      : prof && samps.length
-        ? kcalFromSamples(samps, prof)
-        : 0;
+    const liveKcal = indoor ? Math.round(rec?.lastKcal ?? 0) : outdoorKcal;
+
+    if (indoor) {
+      if (!treadDeck.online) void treadDeck.probe(false, 1200);
+      treadDeck.paintPill(root.querySelector<HTMLElement>('#tnAuto'));
+    }
 
     const model = computeRuckHudModel({
       target: tgt,
@@ -481,7 +572,7 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
       completeShown = true;
       audio.end();
       if (st.haptics) buzz([300, 100, 300, 100, 300]);
-      root.querySelector<HTMLElement>('#doneModal')!.hidden = false;
+      pauseCtl?.openDone();
     }
 
     const avgPaceStr = fmtPace(paceSecPerMile(el, distM));
@@ -594,117 +685,129 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
       workoutKeepAlive.updateWorkout('ruck', { title: `Armory Fit · ${sessionTitle()}`, text: svcBody });
     }
 
-    // TV Wallboard state push
-    const mKey = `${samps.length}:${tgt.mode}:${tgt.packLb}:${Math.round(st.hrMax)}`;
-    if (mKey !== wbMetricsKey || !wbMetricsCache) {
-      wbMetricsKey = mKey;
-      const goalDenom = tgt.minutes > 0 ? tgt.minutes * 60 : el;
-      wbMetricsCache = {
-        hrZones: buildCardioHrZones(samps, st.hrMax),
-        hrTrace: buildCardioHrTrace(samps, Math.max(goalDenom, el, samps.length, 1), st.hrMax),
-      };
-    }
-    const mc = wbMetricsCache;
-    const avgMph = el > 0 && distM > 0 ? (distM / el) * 2.236936 : 0;
-    const goalText = tgt.miles
-      ? `${distMi.toFixed(2)} / ${tgt.miles} mi${model.etaText ? ` · ${model.etaText}` : ''}`
-      : tgt.minutes > 0
-        ? `${mmss(el)} / ${mmss(tgt.minutes * 60)}`
-        : model.coachMeta;
+    // TV Wallboard state push (throttled to 1 Hz or immediate meaningful state delta)
+    const nowMs = Date.now();
+    const wbSig = `${state}|${tgt.mode}|${tgt.packLb}|${tgt.targetMph ?? ''}|${tgt.targetIncline ?? ''}|${tgt.targetPaceSec ?? ''}|${model.clockText}|${model.statusLevel}`;
+    if (wbSig !== lastWbSig || nowMs - lastWbPushAt >= 1000) {
+      lastWbSig = wbSig;
+      lastWbPushAt = nowMs;
+      const mKey = `${samps.length}:${tgt.mode}:${tgt.packLb}:${Math.round(st.hrMax)}`;
+      if (mKey !== wbMetricsKey || !wbMetricsCache) {
+        wbMetricsKey = mKey;
+        const goalDenom = tgt.minutes > 0 ? tgt.minutes * 60 : el;
+        wbMetricsCache = {
+          hrZones: buildCardioHrZones(samps, st.hrMax),
+          hrTrace: buildCardioHrTrace(samps, Math.max(goalDenom, el, samps.length, 1), st.hrMax),
+        };
+      }
+      const mc = wbMetricsCache;
+      const avgMph = el > 0 && distM > 0 ? (distM / el) * 2.236936 : 0;
+      const goalText = tgt.miles
+        ? `${distMi.toFixed(2)} / ${tgt.miles} mi${model.etaText ? ` · ${model.etaText}` : ''}`
+        : tgt.minutes > 0
+          ? `${mmss(el)} / ${mmss(tgt.minutes * 60)}`
+          : model.coachMeta;
 
-    setWallboardCardioState({
-      title: sessionTitle(),
-      phase: state === 'paused' ? 'PAUSED' : indoor ? 'INDOOR RUCK' : 'OUTDOOR RUCK',
-      phaseTone: state === 'paused' ? 'done' : 'warm',
-      repText: tgt.packLb > 0 ? `${tgt.packLb} LB · ${model.bwPct ?? ''}% BW`.replace(' · % BW', '') : 'BODYWEIGHT',
-      countdownText: model.clockText,
-      targetText: indoor
-        ? (tgt.targetMph != null ? `${tgt.targetMph.toFixed(1)} mph${tgt.targetIncline != null ? ` · ${tgt.targetIncline.toFixed(1)}%` : ''}` : 'Free Treadmill')
-        : (tgt.targetPaceSec != null ? `Target ${fmtPace(tgt.targetPaceSec)} /mi` : 'GPS Ruck'),
-      watts: 0,
-      targetWatts: null,
-      rpm: cadSpm,
-      targetRpm: null,
-      ...(indoor ? {
-        speedMph: Number(mph.toFixed(1)),
-        inclinePct: Number(inc.toFixed(1)),
-        avgMph: Number(avgMph.toFixed(1)),
-        paceText: livePaceStr,
-      } : {
-        paceText: avgPaceStr,
-      }),
-      elapsedSec: el,
-      kcal: liveKcal,
-      z5Sec: rec?.z5Seconds ?? 0,
-      paused: state === 'paused',
-      equipment: indoor ? 'treadmill' : 'hr',
-      phaseColor: state === 'paused' ? '#64748b' : '#f59e0b',
-      overviewLeft: ovLeftParts.join(' · '),
-      overviewRight: $('#ovRight', root).textContent || hms(el),
-      countdownLabel: model.clockLabel,
-      countdownHot: model.clockHot,
-      nextText: model.coachTitle,
-      cueText: model.speedCue.text || model.statusText,
-      cueLevel: model.speedCue.text ? model.speedCue.level : model.statusLevel,
-      gauge: model.gauge,
-      profile: {
-        segs: [],
-        curIndex: 0,
-        headPct: 0,
-        ftpLinePct: 66.67,
-        ftpW: Math.round(st.ftp),
-        ...(model.hasGoal ? { plainFillPct: Number(model.progressPct.toFixed(2)) } : {}),
-        ...(mc.hrTrace ? { hrTrace: mc.hrTrace.pts, hrMin: mc.hrTrace.min, hrMax: mc.hrTrace.max } : {}),
-      },
-      powerSub: indoor
-        ? (tgt.targetMph != null ? `target ${tgt.targetMph.toFixed(1)} mph · ${livePaceStr} /mi` : `${livePaceStr} /mi`)
-        : (tgt.targetPaceSec != null ? `target ${fmtPace(tgt.targetPaceSec)} /mi` : '/mi pace'),
-      cadSub: indoor
-        ? `+${vertGainFt} ft climb${cadSpm > 0 ? ` · ${Math.round(cadSpm)} spm` : ''}`
-        : (gps?.latest ? `GPS ±${Math.round(gps.latest.acc)} m` : 'GPS distance'),
-      remainingSec: tgt.minutes > 0 ? Math.max(0, tgt.minutes * 60 - el) : null,
-      distMi: Number(distMi.toFixed(2)),
-      avgHr: Math.round(rec?.avgHr ?? 0),
-      maxHr: Math.round(rec?.meta.maxHr ?? 0),
-      hrZones: mc.hrZones,
-      ruck: {
-        mode: tgt.mode,
-        packLb: tgt.packLb,
-        bwPct: model.bwPct,
-        targetMph: tgt.targetMph,
-        targetInclinePct: tgt.targetIncline,
-        targetPaceSec: tgt.targetPaceSec,
-        vertGainFt,
-        vertRateFtHr: model.vertRateFtHr,
-        goalText,
-        goalPct: model.goalPct != null ? Number(model.goalPct.toFixed(1)) : null,
-        etaText: model.etaText,
-        livePaceText: livePaceStr,
-        avgPaceText: avgPaceStr,
-        cadenceSpm: Math.round(cadSpm),
-        splits: splits.map((sp) => ({
-          mile: sp.mile,
-          paceText: sp.paceText,
-          avgHr: sp.avgHr,
-          avgInc: sp.avgInc,
-        })),
-        z2Pct: aero.z2HrPct,
-        hrDriftPct: aero.hrDriftPct,
-      },
-    });
+      setWallboardCardioState({
+        title: sessionTitle(),
+        phase: state === 'paused' ? 'PAUSED' : indoor ? 'INDOOR RUCK' : 'OUTDOOR RUCK',
+        phaseTone: state === 'paused' ? 'done' : 'warm',
+        repText: tgt.packLb > 0 ? `${tgt.packLb} LB · ${model.bwPct ?? ''}% BW`.replace(' · % BW', '') : 'BODYWEIGHT',
+        countdownText: model.clockText,
+        targetText: indoor
+          ? (tgt.targetMph != null ? `${tgt.targetMph.toFixed(1)} mph${tgt.targetIncline != null ? ` · ${tgt.targetIncline.toFixed(1)}%` : ''}` : 'Free Treadmill')
+          : (tgt.targetPaceSec != null ? `Target ${fmtPace(tgt.targetPaceSec)} /mi` : 'GPS Ruck'),
+        watts: 0,
+        targetWatts: null,
+        rpm: cadSpm,
+        targetRpm: null,
+        ...(indoor ? {
+          speedMph: Number(mph.toFixed(1)),
+          inclinePct: Number(inc.toFixed(1)),
+          avgMph: Number(avgMph.toFixed(1)),
+          paceText: livePaceStr,
+        } : {
+          paceText: avgPaceStr,
+        }),
+        elapsedSec: el,
+        kcal: liveKcal,
+        z5Sec: rec?.z5Seconds ?? 0,
+        paused: state === 'paused',
+        equipment: indoor ? 'treadmill' : 'hr',
+        phaseColor: state === 'paused' ? '#64748b' : '#f59e0b',
+        overviewLeft: ovLeftParts.join(' · '),
+        overviewRight: $('#ovRight', root).textContent || hms(el),
+        countdownLabel: model.clockLabel,
+        countdownHot: model.clockHot,
+        nextText: model.coachTitle,
+        cueText: model.speedCue.text || model.statusText,
+        cueLevel: model.speedCue.text ? model.speedCue.level : model.statusLevel,
+        gauge: model.gauge,
+        profile: {
+          segs: [],
+          curIndex: 0,
+          headPct: 0,
+          ftpLinePct: 66.67,
+          ftpW: Math.round(st.ftp),
+          ...(model.hasGoal ? { plainFillPct: Number(model.progressPct.toFixed(2)) } : {}),
+          ...(mc.hrTrace ? { hrTrace: mc.hrTrace.pts, hrMin: mc.hrTrace.min, hrMax: mc.hrTrace.max } : {}),
+        },
+        powerSub: indoor
+          ? (tgt.targetMph != null ? `target ${tgt.targetMph.toFixed(1)} mph · ${livePaceStr} /mi` : `${livePaceStr} /mi`)
+          : (tgt.targetPaceSec != null ? `target ${fmtPace(tgt.targetPaceSec)} /mi` : '/mi pace'),
+        cadSub: indoor
+          ? `+${vertGainFt} ft climb${cadSpm > 0 ? ` · ${Math.round(cadSpm)} spm` : ''}`
+          : (gps?.latest ? `GPS ±${Math.round(gps.latest.acc)} m` : 'GPS distance'),
+        remainingSec: tgt.minutes > 0 ? Math.max(0, tgt.minutes * 60 - el) : null,
+        distMi: Number(distMi.toFixed(2)),
+        avgHr: Math.round(rec?.avgHr ?? 0),
+        maxHr: Math.round(rec?.meta.maxHr ?? 0),
+        hrZones: mc.hrZones,
+        ruck: {
+          mode: tgt.mode,
+          packLb: tgt.packLb,
+          bwPct: model.bwPct,
+          targetMph: tgt.targetMph,
+          targetInclinePct: tgt.targetIncline,
+          targetPaceSec: tgt.targetPaceSec,
+          vertGainFt,
+          vertRateFtHr: model.vertRateFtHr,
+          goalText,
+          goalPct: model.goalPct != null ? Number(model.goalPct.toFixed(1)) : null,
+          etaText: model.etaText,
+          livePaceText: livePaceStr,
+          avgPaceText: avgPaceStr,
+          cadenceSpm: Math.round(cadSpm),
+          splits: splits.map((sp) => ({
+            mile: sp.mile,
+            paceText: sp.paceText,
+            avgHr: sp.avgHr,
+            avgInc: sp.avgInc,
+          })),
+          z2Pct: aero.z2HrPct,
+          hrDriftPct: aero.hrDriftPct,
+        },
+      });
+    }
   };
 
-  const drainNativeTelemetry = async (sinceMs?: number, timeoutMs = 1000): Promise<void> => {
-    if (!isNative() || !rec || drainingNative) return;
-    drainingNative = true;
-    try {
-      const batch = await getNativeTelemetry(sinceMs ?? rec.meta.startEpochMs, timeoutMs);
-      if (!batch || dead || !rec) return;
-      mergeNativeHr(batch.hr);
-      rec.applyNativeTelemetry(batch, getSettings().weightKg ?? 88.5, packKg());
-    } finally {
-      drainingNative = false;
-    }
+  const drainNativeTelemetry = (sinceMs?: number, timeoutMs = 1000): Promise<void> => {
+    if (!isNative() || !rec) return Promise.resolve();
+    if (drainingNativePromise) return drainingNativePromise;
+    const curRec = rec;
+    let run!: Promise<void>;
+    run = (async () => {
+      try {
+        const batch = await getNativeTelemetry(sinceMs ?? curRec.meta.startEpochMs, timeoutMs);
+        if (!batch || dead || !rec) return;
+        mergeNativeHr(batch.hr);
+        rec.applyNativeTelemetry(batch, getSettings().weightKg ?? 88.5, packKg());
+      } finally {
+        if (drainingNativePromise === run) drainingNativePromise = null;
+      }
+    })();
+    drainingNativePromise = run;
+    return run;
   };
 
   const attachRecorder = (r: Recorder): void => {
@@ -757,7 +860,12 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
       workoutKeepAlive.startWorkout('ruck', {
         title: `Armory Fit · ${title}`,
         text: isIndoor() ? 'Logging SmartTread + HR…' : 'Logging GPS + HR…',
+        startMs: t0,
       });
+      if (isIndoor()) {
+        treadDeck.resetDedupe();
+        pushRuckDeckTarget(true, true);
+      }
       paintCockpit();
       paintLive();
     } finally {
@@ -768,10 +876,12 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
 
   const pause = (): void => {
     if (state !== 'running') return;
-    accMs += Date.now() - t0;
+    const now = Date.now();
+    accMs += now - t0;
     state = 'paused';
-    $('#pauseSub', root).textContent = `${hms(elapsed())} elapsed`;
-    $('#pauseModal', root).hidden = false;
+    recoveredSubActive = false;
+    void treadDeck.releaseOnPauseOrFinish();
+    pauseCtl?.open({ now });
     workoutKeepAlive.updateWorkout('ruck', {
       title: `Armory Fit · ${sessionTitle()}`,
       text: `PAUSED · ${hms(elapsed())}`,
@@ -780,30 +890,39 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
   };
 
   const resume = (): void => {
-    $('#pauseModal', root).hidden = true;
+    recoveredSubActive = false;
+    pauseCtl?.close();
     t0 = Date.now();
     state = 'running';
     workoutKeepAlive.startWorkout('ruck', {
       title: `Armory Fit · ${sessionTitle()}`,
       text: isIndoor() ? 'Logging SmartTread + HR…' : 'Logging GPS + HR…',
+      startMs: Math.round(t0 - accMs),
     });
+    if (isIndoor()) {
+      treadDeck.resetDedupe();
+      pushRuckDeckTarget(true, true);
+    }
     paintLive();
   };
 
   const discardSession = async (): Promise<void> => {
-    if (!(await confirmSheet('Discard workout?', 'Everything recorded so far is lost.', 'Discard', true))) return;
     if (timer) { clearInterval(timer); timer = null; }
     rec?.tick(elapsed(), 0);
     offRec?.();
     offRec = null;
     state = 'summary';
     treadLan?.stop();
+    void treadDeck.releaseOnPauseOrFinish();
     setTreadmillPackKg(0);
     void gps?.stop();
     guard.dispose();
+    lastWbPushAt = 0;
+    lastWbSig = '';
     setWallboardCardioState(null);
     workoutKeepAlive.endWorkout('ruck');
-    $('#pauseModal', root).hidden = true;
+    pauseCtl?.close();
+    pauseCtl?.closeDone();
     if (rec) {
       await discard(rec.meta.id);
       rec = null;
@@ -823,14 +942,20 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
     offRec = null;
     state = 'summary';
     treadLan?.stop();
+    void treadDeck.releaseOnPauseOrFinish();
     setTreadmillPackKg(0);
     void gps?.stop();
     guard.disarm();
+    pauseCtl?.close();
+    pauseCtl?.closeDone();
+    lastWbPushAt = 0;
+    lastWbSig = '';
     setWallboardCardioState(null);
     workoutKeepAlive.endWorkout('ruck');
     offChips?.();
     offChips = null;
-    const meta = rec?.finalize();
+    const meta = rec ? await rec.finalizeAsync() : undefined;
+    if (dead) return;
     if (!rec || !meta || meta.seconds < 5) {
       allowNextRoute();
       root.innerHTML = `${topbar({})}<main class="page"><section class="card"><h3>Nothing recorded</h3><p>No ruck telemetry was captured.</p><a class="btn primary" href="#/">Back to Home</a></section>${revFooter()}</main>`;
@@ -927,8 +1052,11 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
     attachRecorder(rec);
     guard.arm();
     paintCockpit();
-    $('#pauseSub', root).textContent = `${hms(samples.length)} recovered · ready to resume`;
-    $('#pauseModal', root).hidden = false;
+    recoveredSubActive = true;
+    (pauseCtl as WorkoutPauseController | null)?.open({
+      flush: false,
+      initialSub: `${hms(samples.length)} recovered · ready to resume`,
+    });
     paintLive();
   })();
 
@@ -946,7 +1074,10 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
   return () => {
     dead = true;
     document.removeEventListener('visibilitychange', onVis);
+    pauseCtl?.dispose();
+    pauseCtl = null;
     treadLan?.stop();
+    treadDeck.dispose();
     setTreadmillPackKg(0);
     releaseBike();
     void gps?.stop();
@@ -954,6 +1085,8 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
     offBikeFrame?.();
     offRec?.();
     guard.dispose();
+    lastWbPushAt = 0;
+    lastWbSig = '';
     setWallboardCardioState(null);
     offChips?.();
     workoutKeepAlive.endWorkout('ruck');

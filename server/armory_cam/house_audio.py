@@ -675,6 +675,8 @@ class DenonAvrClient:
         self._night_mode_path = (Path(state_dir) / "denon_night_mode.json") if state_dir is not None else None
         self._lock = threading.RLock()
         self._tx_lock = threading.Lock()
+        self._port23_lock = threading.Lock()
+        self._audio_info_lock = threading.Lock()
         self._daemon_lock = threading.Lock()
         self._daemon_cond = threading.Condition(self._daemon_lock)
         self._daemon_stop = threading.Event()
@@ -699,6 +701,9 @@ class DenonAvrClient:
         self._wake_duck_s330_fallback: bool = False
         self._wake_duck_active = False
         self._wake_duck_timer: threading.Timer | None = None
+        self._show_volume_active: bool = False
+        self._show_saved_db: float | None = None
+        self._show_current_db: float | None = None
         self._saved_db: float | None = None
         self._ducked_db: float | None = None
         self._last_ramp_db: float | None = None
@@ -974,8 +979,31 @@ class DenonAvrClient:
                 self._daemon_drop_socket(sock)
                 return False
 
+    def _is_daemon_state_hydrated_locked(self) -> bool:
+        st = self._daemon_state
+        pwr = str(st.get("power") or "").upper()
+        if not pwr:
+            return False
+        if pwr == "STANDBY":
+            return True
+        return bool(st.get("input")) and bool(st.get("surround")) and (st.get("volumeAbs") is not None)
+
     def _daemon_bootstrap_queries(self, sock: socket.socket) -> None:
-        boot_cmds = ("PW?", "SI?", "MV?", "MU?", "MS?", "PSMODE: ?", "PSCINEMA EQ. ?", "CV?")
+        boot_cmds = (
+            "PW?",
+            "SI?",
+            "MV?",
+            "MU?",
+            "MS?",
+            "PSMODE: ?",
+            "PSCINEMA EQ. ?",
+            "PSDCO ?",
+            "PSDRC ?",
+            "PSTONE CTRL ?",
+            "PSBAS ?",
+            "PSTRE ?",
+            "CV?",
+        )
         with self._tx_lock:
             for idx, q in enumerate(boot_cmds):
                 if self._daemon_stop.is_set():
@@ -992,10 +1020,23 @@ class DenonAvrClient:
                     return
                 if idx < len(boot_cmds) - 1:
                     self._daemon_stop.wait(0.025)
-        # Allow final CV?/MS? tokens to drain into _daemon_state before marking fully hydrated
-        self._daemon_stop.wait(0.12)
+        # Wait up to 0.5s until power + (STANDBY or input+surround+volumeAbs) are populated
+        deadline = time.monotonic() + 0.50
         with self._daemon_lock:
-            if self._daemon_sock is sock and self._daemon_connected and self._daemon_state.get("power"):
+            while not self._daemon_stop.is_set():
+                if self._daemon_sock is not sock or not self._daemon_connected:
+                    return
+                if self._is_daemon_state_hydrated_locked():
+                    break
+                rem = deadline - time.monotonic()
+                if rem <= 0.0:
+                    break
+                self._daemon_cond.wait(timeout=min(0.05, rem))
+            # Brief drain window (bounded by remaining 0.5s budget) for trailing PS*/CV* tokens
+            settle_rem = min(0.08, max(0.0, deadline - time.monotonic()))
+            if settle_rem > 0.0 and self._daemon_sock is sock and self._daemon_connected:
+                self._daemon_cond.wait(timeout=settle_rem)
+            if self._daemon_sock is sock and self._daemon_connected and self._is_daemon_state_hydrated_locked():
                 self._daemon_hydrated = True
                 self._daemon_cond.notify_all()
 
@@ -1011,27 +1052,28 @@ class DenonAvrClient:
                 continue
             sock: socket.socket | None = None
             try:
-                sock = socket.create_connection((host, self._telnet_port), timeout=2.5)
-                try:
-                    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                except OSError:
-                    pass
-                try:
-                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
-                except OSError:
-                    pass
-                sock.setblocking(False)
-                now_m = time.monotonic()
-                with self._daemon_lock:
-                    self._daemon_sock = sock
-                    self._daemon_host = host
-                    self._daemon_connected = True
-                    self._daemon_hydrated = False
-                    self._daemon_state = self._blank_daemon_state()
-                    self._daemon_last_rx_mono = now_m
-                    self._daemon_last_tx_mono = now_m
-                    self._daemon_rehydrate_at = 0.0
-                    self._daemon_cond.notify_all()
+                with self._port23_lock:
+                    sock = socket.create_connection((host, self._telnet_port), timeout=2.5)
+                    try:
+                        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    except OSError:
+                        pass
+                    try:
+                        sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+                    except OSError:
+                        pass
+                    sock.setblocking(False)
+                    now_m = time.monotonic()
+                    with self._daemon_lock:
+                        self._daemon_sock = sock
+                        self._daemon_host = host
+                        self._daemon_connected = True
+                        self._daemon_hydrated = False
+                        self._daemon_state = self._blank_daemon_state()
+                        self._daemon_last_rx_mono = now_m
+                        self._daemon_last_tx_mono = now_m
+                        self._daemon_rehydrate_at = 0.0
+                        self._daemon_cond.notify_all()
                 backoff = 0.5
                 boot_t = threading.Thread(
                     target=self._daemon_bootstrap_queries,
@@ -1096,10 +1138,24 @@ class DenonAvrClient:
                             if (time.monotonic() - ping_sent_at) >= keepalive_timeout_sec:
                                 break
                         elif idle >= keepalive_sec:
-                            if self._daemon_send_raw("PW?"):
-                                ping_sent_at = time.monotonic()
-                            else:
-                                break
+                            # Non-blocking _tx_lock acquire prevents ABBA deadlock if another thread
+                            # holds _tx_lock while waiting for this reader loop to deliver tokens!
+                            if self._tx_lock.acquire(blocking=False):
+                                try:
+                                    with self._daemon_lock:
+                                        active_sock = self._daemon_sock if self._daemon_connected else None
+                                    if active_sock is not sock:
+                                        break
+                                    try:
+                                        sock.sendall(b"PW?\r")
+                                        tx_now = time.monotonic()
+                                        with self._daemon_lock:
+                                            self._daemon_last_tx_mono = tx_now
+                                        ping_sent_at = tx_now
+                                    except OSError:
+                                        break
+                                finally:
+                                    self._tx_lock.release()
             except OSError:
                 pass
             finally:
@@ -1136,6 +1192,7 @@ class DenonAvrClient:
                 def _run_queries(q_list: Sequence[str]) -> bool:
                     if not q_list:
                         return True
+                    has_cv = any(str(q).strip().upper() == "CV?" for q in q_list)
                     with self._daemon_lock:
                         cap.clear()
                         seq_before = self._daemon_seq
@@ -1144,22 +1201,32 @@ class DenonAvrClient:
                         if qi < len(q_list) - 1:
                             self._sleep(0.025)
                     self._sleep(0.04)
-                    # Wait for responses until quiet for 60ms (max 240ms initial wait)
-                    deadline = time.monotonic() + 0.24
+                    # Quiet-window idle timeout (60ms since last received token) bounded by outer deadline
+                    # (never shrink outer_deadline on token #1 so multi-line CV? bursts never truncate).
+                    outer_deadline = time.monotonic() + (0.45 if has_cv else 0.35)
+                    quiet_sec = 0.06
                     with self._daemon_lock:
                         last_seen = self._daemon_seq
+                        last_tok_mono = time.monotonic() if last_seen > seq_before else 0.0
                         while True:
-                            rem = deadline - time.monotonic()
-                            if rem <= 0.0:
+                            now_m = time.monotonic()
+                            rem_outer = outer_deadline - now_m
+                            if rem_outer <= 0.0 or not self._daemon_connected:
                                 break
-                            wait_t = min(rem, 0.06 if last_seen > seq_before else rem)
-                            self._daemon_cond.wait(timeout=wait_t)
+                            if has_cv and "CVEND" in cap:
+                                if len(q_list) == 1 or (last_tok_mono > 0.0 and (now_m - last_tok_mono) >= 0.03):
+                                    break
+                            if last_seen > seq_before:
+                                rem_quiet = quiet_sec - (now_m - last_tok_mono)
+                                if rem_quiet <= 0.0:
+                                    break
+                                wait_t = min(rem_outer, rem_quiet)
+                            else:
+                                wait_t = rem_outer
+                            self._daemon_cond.wait(timeout=max(0.005, wait_t))
                             if self._daemon_seq > last_seen:
                                 last_seen = self._daemon_seq
-                                deadline = min(deadline, time.monotonic() + 0.06)
-                            else:
-                                if last_seen > seq_before:
-                                    break
+                                last_tok_mono = time.monotonic()
                         responses[q_list[0]] = "\r".join(cap)
                     return True
 
@@ -1427,38 +1494,54 @@ class DenonAvrClient:
             responses[q_list[0]] = "".join(chunks)
 
         try:
-            sock = socket.create_connection((host, self._telnet_port), timeout=timeout)
-            sock.settimeout(0.03)
-            try:
-                while sock.recv(4096):
-                    pass
-            except socket.timeout:
-                pass
-            if is_query:
-                _drain_pipelined(clean_cmds)
-            else:
-                has_followup = bool(clean_fq)
-                for idx, c_str in enumerate(clean_cmds):
-                    sock.sendall((c_str + "\r").encode("ascii"))
-                    has_more = (idx < len(clean_cmds) - 1) or has_followup
-                    up = c_str.upper()
-                    if up.startswith("SI"):
-                        wait_s = max(0.40, spacing_sec) if has_more else 0.08
-                    elif up.startswith("MS"):
-                        wait_s = max(0.22, spacing_sec) if has_more else 0.06
-                    elif up.startswith("PS"):
-                        wait_s = max(0.10, spacing_sec) if has_more else 0.05
-                    else:
-                        wait_s = spacing_sec if has_more else 0.04
-                    self._sleep(wait_s)
+            with self._port23_lock:
+                if self.is_telnet_daemon_connected():
+                    daemon_ready = True
+                else:
+                    daemon_ready = False
+                    sock = socket.create_connection((host, self._telnet_port), timeout=timeout)
+                    sock.settimeout(0.03)
                     try:
-                        while sock.recv(1024):
+                        while sock.recv(4096):
                             pass
                     except socket.timeout:
                         pass
-                if clean_fq:
-                    _drain_pipelined(clean_fq)
-            return {"ok": True, "host": host, "responses": responses}
+                    if is_query:
+                        _drain_pipelined(clean_cmds)
+                    else:
+                        has_followup = bool(clean_fq)
+                        for idx, c_str in enumerate(clean_cmds):
+                            sock.sendall((c_str + "\r").encode("ascii"))
+                            has_more = (idx < len(clean_cmds) - 1) or has_followup
+                            up = c_str.upper()
+                            if up.startswith("SI"):
+                                wait_s = max(0.40, spacing_sec) if has_more else 0.08
+                            elif up.startswith("MS"):
+                                wait_s = max(0.22, spacing_sec) if has_more else 0.06
+                            elif up.startswith("PS"):
+                                wait_s = max(0.10, spacing_sec) if has_more else 0.05
+                            else:
+                                wait_s = spacing_sec if has_more else 0.04
+                            self._sleep(wait_s)
+                            try:
+                                while sock.recv(1024):
+                                    pass
+                            except socket.timeout:
+                                pass
+                        if clean_fq:
+                            _drain_pipelined(clean_fq)
+                    return {"ok": True, "host": host, "responses": responses}
+            if daemon_ready:
+                d_res = self._daemon_run_session(
+                    cfg,
+                    cmds,
+                    is_query=is_query,
+                    spacing_sec=spacing_sec,
+                    follow_up_queries=follow_up_queries,
+                )
+                if d_res is not None:
+                    return d_res
+                return {"ok": False, "host": host, "error": "Denon daemon disconnected", "responses": responses}
         except Exception as exc:
             return {"ok": False, "host": host, "error": str(exc), "responses": responses}
         finally:
@@ -1621,20 +1704,26 @@ class DenonAvrClient:
         now = time.monotonic()
         if self._http_get is not None:
             info = self._fetch_denon_audio_info_sync(cfg)
-            if info:
-                self._last_audio_info = dict(info)
-                self._last_audio_info_mono = now
-            return dict(self._last_audio_info)
+            with self._audio_info_lock:
+                if info:
+                    self._last_audio_info = dict(info)
+                    self._last_audio_info_mono = now
+                return dict(self._last_audio_info)
 
-        if (force or not self._last_audio_info or (now - self._last_audio_info_mono) >= 12.0) and not self._audio_info_inflight:
-            self._audio_info_inflight = True
+        should_spawn = False
+        with self._audio_info_lock:
+            if (force or not self._last_audio_info or (now - self._last_audio_info_mono) >= 12.0) and not self._audio_info_inflight:
+                self._audio_info_inflight = True
+                should_spawn = True
+            snap = dict(self._last_audio_info)
 
+        if should_spawn:
             def _bg_refresh() -> None:
                 info: dict[str, str] = {}
                 try:
                     info = self._fetch_denon_audio_info_sync(cfg)
                 finally:
-                    with self._lock:
+                    with self._audio_info_lock:
                         if info:
                             self._last_audio_info = dict(info)
                             self._last_audio_info_mono = time.monotonic()
@@ -1644,7 +1733,7 @@ class DenonAvrClient:
 
             threading.Thread(target=_bg_refresh, daemon=True).start()
 
-        return dict(self._last_audio_info)
+        return snap
 
     def _enrich_live_remote_state(self, cfg: HouseAudioConfig, host: str, responses: dict[str, str]) -> dict[str, Any]:
         parsed = _parse_denon_live_remote_responses(responses, default_mvmax_abs=self._mvmax_abs)
@@ -1818,6 +1907,8 @@ class DenonAvrClient:
             # surround mode & input (Denon resets per-mode DSP on MS*/SI* changes, so keep full set then).
             daemon_hydrated = False
             daemon_snap: dict[str, Any] = {}
+            diff_ran = False
+            skipped_cmds: list[str] = []
             if self._telnet_exec is None:
                 with self._daemon_lock:
                     daemon_hydrated = bool(self._daemon_connected and self._daemon_hydrated)
@@ -1832,39 +1923,60 @@ class DenonAvrClient:
                     and want_ms_name
                     and (
                         cur_ms_raw == want_ms_name
+                        or cur_ms_raw == want_ms
                         or (want_ms_name == "DOLBY DIGITAL" and "DOLBY" in cur_ms_raw)
                         or (want_ms_name == "MCH STEREO" and "MCH" in cur_ms_raw)
                     )
                 )
                 if same_surround:
+                    diff_ran = True
                     cur_dco = str(daemon_snap.get("dco") or "").strip().upper()
                     cur_drc = str(daemon_snap.get("drc") or "").strip().upper()
-                    cur_tone = daemon_snap.get("toneCtrl")
+                    cur_ps_mode = str(daemon_snap.get("psMode") or "").strip().upper()
+                    raw_tone = daemon_snap.get("toneCtrl")
+                    if raw_tone is True:
+                        cur_tone = "ON"
+                    elif raw_tone is False:
+                        cur_tone = "OFF"
+                    else:
+                        cur_tone = str(raw_tone or "").strip().upper()
                     cur_bas = daemon_snap.get("bassDb")
                     cur_tre = daemon_snap.get("trebleDb")
                     cur_cv_db = daemon_snap.get("cvDb") if isinstance(daemon_snap.get("cvDb"), dict) else {}
                     filtered: list[str] = []
                     for c in send_cmds:
                         cu = c.strip().upper()
-                        if cu.startswith("MS") or cu.startswith("PSMODE:"):
+                        if cu.startswith("MS"):
+                            skipped_cmds.append(c)
                             continue
+                        if cu.startswith("PSMODE:"):
+                            want_mode = cu.split(":", 1)[1].strip()
+                            if cur_ps_mode and cur_ps_mode == want_mode:
+                                skipped_cmds.append(c)
+                                continue
                         if cu.startswith("PSDCO ") and cur_dco and cu.split(" ", 1)[1] == cur_dco:
+                            skipped_cmds.append(c)
                             continue
                         if cu.startswith("PSDRC ") and cur_drc and cu.split(" ", 1)[1] == cur_drc:
+                            skipped_cmds.append(c)
                             continue
-                        if cu == "PSTONE CTRL ON" and cur_tone is True:
+                        if cu == "PSTONE CTRL ON" and cur_tone == "ON":
+                            skipped_cmds.append(c)
                             continue
-                        if cu == "PSTONE CTRL OFF" and cur_tone is False:
+                        if cu == "PSTONE CTRL OFF" and cur_tone == "OFF":
+                            skipped_cmds.append(c)
                             continue
                         if cu.startswith("PSBAS ") and cur_bas is not None:
                             try:
                                 if abs(_denon_code_to_offset(cu.split(" ", 1)[1], 50.0) - float(cur_bas)) < 0.05:
+                                    skipped_cmds.append(c)
                                     continue
                             except Exception:
                                 pass
                         if cu.startswith("PSTRE ") and cur_tre is not None:
                             try:
                                 if abs(_denon_code_to_offset(cu.split(" ", 1)[1], 50.0) - float(cur_tre)) < 0.05:
+                                    skipped_cmds.append(c)
                                     continue
                             except Exception:
                                 pass
@@ -1873,12 +1985,42 @@ class DenonAvrClient:
                             if ch_k in cur_cv_db and cur_cv_db[ch_k] is not None:
                                 try:
                                     if abs(_denon_code_to_offset(ch_v, 50.0) - float(cur_cv_db[ch_k])) < 0.05:
+                                        skipped_cmds.append(c)
                                         continue
                                 except Exception:
                                     pass
                         filtered.append(c)
-                    if filtered:
-                        send_cmds = filtered
+                    send_cmds = filtered
+
+            if diff_ran and not send_cmds:
+                # Zero-diff short-circuit: preset already active -> zero Telnet writes and zero readback!
+                if bool(self._night_mode_state.get("enabled")) != (pid == "night"):
+                    self._night_mode_state["enabled"] = (pid == "night")
+                    self._night_mode_state["updatedAtMs"] = int(time.time() * 1000)
+                    self._night_mode_state["lastError"] = ""
+                    self._save_night_mode_state()
+                snap = self._daemon_snapshot_dict(cfg)
+                if snap is not None:
+                    self._live_state_cache = copy.deepcopy(snap)
+                    self._live_state_mono = time.monotonic()
+                label = str(spec["label"])
+                msg = f"Denon {label}"
+                speech = f"{label} mode" if pid != "night" else "Night mode on"
+                return {
+                    "ok": True,
+                    "alreadyActive": True,
+                    "preset": pid,
+                    "label": label,
+                    "switchedInput": False,
+                    "blastGuarded": False,
+                    "previousVolumeAbs": None,
+                    "guardedVolumeAbs": None,
+                    "commands": [],
+                    "skippedCommands": skipped_cmds,
+                    "state": snap if snap is not None else copy.deepcopy(self._live_state_cache or {}),
+                    "message": msg,
+                    "speech": speech,
+                }
 
             self._live_state_mono = 0.0
             self._last_status_mono = 0.0
@@ -2038,26 +2180,115 @@ class DenonAvrClient:
             state = self.get_live_remote_state(force=True)
             return {"ok": True, "commands": clean_cmds, "state": state}
 
-    def save_volume_guard(self, saved_db: float) -> None:
+    def save_volume_guard(self, saved_db: float, *, owner: str = "duck") -> None:
         if self._guard_path is None:
             return
+        own = "show" if str(owner or "").strip().lower() == "show" else "duck"
+        if own == "duck" and self._show_volume_active:
+            return
         try:
+            self._guard_path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self._guard_path.with_suffix(".json.tmp")
             tmp.write_text(
-                json.dumps({"savedDb": float(saved_db), "ts": time.time()}),
+                json.dumps({"savedDb": float(saved_db), "ts": time.time(), "owner": own}),
                 encoding="utf-8",
             )
             tmp.replace(self._guard_path)
         except OSError:
             pass
 
-    def clear_volume_guard(self) -> None:
+    def clear_volume_guard(self, *, owner: str | None = None) -> None:
         if self._guard_path is None:
+            return
+        if owner is not None and str(owner).strip().lower() == "duck" and self._show_volume_active:
             return
         try:
             self._guard_path.unlink(missing_ok=True)
         except OSError:
             pass
+
+    def acquire_show_volume(
+        self,
+        target_db: float,
+        *,
+        baseline_db: float | None = None,
+        steps: int = 3,
+        step_ms: int = 20,
+    ) -> dict[str, Any]:
+        """Claim Denon volume ownership for a ShowDirector run without clobbering pre-duck baseline."""
+        pre_st: dict[str, Any] | None = None
+        with self._lock:
+            need_status = not (self._duck_depth > 0 and self._saved_db is not None) and baseline_db is None
+        if need_status:
+            pre_st = self.get_status()
+        with self._lock:
+            if self._duck_depth > 0 and self._saved_db is not None:
+                orig_db = float(self._saved_db)
+                start_db = float(self._ducked_db) if self._ducked_db is not None else orig_db
+            elif baseline_db is not None:
+                orig_db = float(baseline_db)
+                start_db = orig_db
+            elif pre_st is not None and pre_st.get("ok") and pre_st.get("volumeDb") is not None:
+                orig_db = float(pre_st["volumeDb"])
+                start_db = orig_db
+            else:
+                return {"ok": False, "hasBaseline": False, "reason": "volume_unknown"}
+
+            self._cancel_wake_timer_locked()
+            self._show_volume_active = True
+            self._show_saved_db = orig_db
+            self.save_volume_guard(orig_db, owner="show")
+            ok = self._ramp_volume(start_db, float(target_db), steps=steps, step_ms=step_ms)
+            self._show_current_db = (
+                float(self._last_ramp_db) if self._last_ramp_db is not None else float(target_db)
+            )
+            return {
+                "ok": bool(ok),
+                "hasBaseline": True,
+                "baselineDb": orig_db,
+                "fromDb": start_db,
+                "targetDb": float(target_db),
+            }
+
+    def release_show_volume(
+        self,
+        restore_db: float | None = None,
+        *,
+        fast: bool = False,
+        from_db: float | None = None,
+        skip_ramp: bool = False,
+    ) -> dict[str, Any]:
+        """Release ShowDirector volume ownership, ramping back to baseline and clearing guard only on success."""
+        with self._lock:
+            if not self._show_volume_active and restore_db is None:
+                return {"ok": True, "skipped": True}
+            target_db = float(restore_db) if restore_db is not None else self._show_saved_db
+            cur_db = float(from_db) if from_db is not None else self._show_current_db
+            if cur_db is None and self.last_status.get("ok") and self.last_status.get("volumeDb") is not None:
+                cur_db = float(self.last_status["volumeDb"])
+
+            ok = True
+            if not skip_ramp and target_db is not None:
+                steps = 3 if fast else 6
+                step_ms = 50 if fast else 135
+                if cur_db is not None and abs(cur_db - target_db) > 0.4:
+                    ok = bool(self._ramp_volume_retry(cur_db, target_db, steps, step_ms, attempts=3))
+                else:
+                    ok = False
+                    for attempt in range(3):
+                        res = self.send_command(db_to_denon_mv(target_db))
+                        if res.get("ok"):
+                            ok = True
+                            break
+                        if attempt < 2:
+                            self._sleep(0.3)
+
+            self._show_volume_active = False
+            self._show_saved_db = None
+            self._show_current_db = None
+            if ok:
+                self.clear_volume_guard(owner="show")
+            return {"ok": ok, "restoredToDb": target_db, "fromDb": cur_db}
 
     def restore_stale_volume_guard(self, max_age_sec: float = 1800.0) -> dict[str, Any]:
         """Recover Denon volume if the process died mid-duck or mid-show within `max_age_sec`."""
@@ -2067,22 +2298,30 @@ class DenonAvrClient:
             data = json.loads(self._guard_path.read_text(encoding="utf-8"))
             saved_db = float(data["savedDb"])
             age_sec = time.time() - float(data.get("ts") or 0.0)
+            owner = str(data.get("owner") or "").strip().lower()
         except Exception:
             self.clear_volume_guard()
             return {"ok": False, "skipped": True, "reason": "invalid"}
         if age_sec > max_age_sec or age_sec < 0:
             self.clear_volume_guard()
             return {"ok": False, "skipped": True, "reason": "expired"}
-        with self._lock:
-            st = self.get_status()
-            now_db = st.get("volumeDb") if st.get("ok") else None
-            if st.get("power") == "ON" and now_db is not None:
-                cfg = self._get_cfg()
-                ok = self._ramp_volume_retry(float(now_db), saved_db, cfg.denon_ramp_steps, cfg.denon_ramp_step_ms)
+        # Perform HTTP/status read outside self._lock so volume sliders never freeze
+        st = self.get_status()
+        if not st.get("ok"):
+            return {"ok": False, "skipped": True, "reason": "denon_offline"}
+        now_db = st.get("volumeDb")
+        if st.get("power") == "ON" and now_db is not None:
+            cur_db = float(now_db)
+            if owner == "show" and cur_db <= saved_db + 0.4:
                 self.clear_volume_guard()
-                return {"ok": ok, "restoredToDb": saved_db, "fromDb": float(now_db)}
-        self.clear_volume_guard()
-        return {"ok": False, "skipped": True, "reason": "denon_offline"}
+                return {"ok": True, "alreadySafe": True, "restoredToDb": saved_db, "fromDb": cur_db}
+            with self._lock:
+                cfg = self._get_cfg()
+                ok = self._ramp_volume_retry(cur_db, saved_db, cfg.denon_ramp_steps, cfg.denon_ramp_step_ms)
+            if ok or cur_db <= saved_db:
+                self.clear_volume_guard()
+            return {"ok": ok, "restoredToDb": saved_db, "fromDb": cur_db}
+        return {"ok": False, "skipped": True, "reason": "denon_standby"}
 
     def _base_url(self, cfg: HouseAudioConfig) -> str:
         host = (cfg.denon_host or "").strip()
@@ -2320,7 +2559,7 @@ class DenonAvrClient:
                         }
                         self.last_duck_info = res_info
         finally:
-            self.clear_volume_guard()
+            self.clear_volume_guard(owner="duck")
         return res_info
 
     def begin_wake_duck(
@@ -2331,6 +2570,7 @@ class DenonAvrClient:
         drop_db: float | None = None,
     ) -> dict[str, Any]:
         """Instantly dip Denon volume (single-step MV) when wake-word triggers, with leak-proof auto-restore."""
+        # Fast path check under lock; perform any slow HTTP status probe outside self._lock
         with self._lock:
             cfg = self._get_cfg()
             if self._wake_duck_active or self._duck_depth > 0:
@@ -2386,7 +2626,22 @@ class DenonAvrClient:
             if not (cfg.denon_enabled and self._base_url(cfg) and cfg.denon_duck_enabled):
                 return {"ducked": False, "reason": "disabled"}
 
-            st = self.get_cached_status(max_age_sec=use_cache_sec)
+        st = self.get_cached_status(max_age_sec=use_cache_sec)
+        with self._lock:
+            cfg = self._get_cfg()
+            if self._wake_duck_active or self._duck_depth > 0:
+                if not self._wake_duck_active:
+                    self._duck_depth += 1
+                    self._wake_duck_active = True
+                self._arm_wake_timer_locked(max_hold_sec)
+                return {
+                    "ducked": True,
+                    "alreadyActive": True,
+                    "fromDb": self._saved_db,
+                    "toDb": self._ducked_db,
+                }
+            if not (cfg.denon_enabled and self._base_url(cfg) and cfg.denon_duck_enabled):
+                return {"ducked": False, "reason": "disabled"}
             cur = st.get("volumeDb")
             if not st.get("ok"):
                 return {"ducked": False, "reason": st.get("error", "unreachable")}
@@ -2423,7 +2678,7 @@ class DenonAvrClient:
                 self._hold_listen_duck = False
                 self._wake_duck_s330_fallback = ext_input
                 self._wake_duck_active = True
-                self.save_volume_guard(current_db)
+                self.save_volume_guard(current_db, owner="duck")
                 self._arm_wake_timer_locked(max_hold_sec)
                 info = {
                     "ducked": True,
@@ -2454,6 +2709,14 @@ class DenonAvrClient:
                 return {"restored": False, "skipped": True}
             self._wake_duck_active = False
             self._duck_depth = max(0, self._duck_depth - 1)
+            if self._show_volume_active:
+                if self._duck_depth == 0:
+                    self._saved_db = None
+                    self._ducked_db = None
+                    self._duck_gen += 1
+                    self._hold_listen_duck = False
+                    self._wake_duck_s330_fallback = False
+                return {"restored": False, "suppressedByShow": True}
             if self._duck_depth > 0:
                 return {"restored": False, "stillNested": True}
             return self._restore_if_zero_locked()
@@ -2473,16 +2736,26 @@ class DenonAvrClient:
         host = self._extract_host(cfg)
         if not host:
             return {"ok": False, "command": cmd, "via": "telnet", "error": "Denon host empty"}
+        if self.is_telnet_daemon_connected() and self._daemon_send_raw(cmd):
+            return {"ok": True, "command": cmd, "via": "telnet_persistent"}
         sock: socket.socket | None = None
         try:
-            sock = socket.create_connection((host, self._telnet_port), timeout=timeout)
-            sock.settimeout(0.15)
-            sock.sendall((cmd + "\r").encode("ascii"))
-            try:
-                sock.recv(256)
-            except socket.timeout:
-                pass
-            return {"ok": True, "command": cmd, "via": "telnet"}
+            with self._port23_lock:
+                if self.is_telnet_daemon_connected():
+                    daemon_ready = True
+                else:
+                    daemon_ready = False
+                    sock = socket.create_connection((host, self._telnet_port), timeout=timeout)
+                    sock.settimeout(0.15)
+                    sock.sendall((cmd + "\r").encode("ascii"))
+                    try:
+                        sock.recv(256)
+                    except socket.timeout:
+                        pass
+                    return {"ok": True, "command": cmd, "via": "telnet"}
+            if daemon_ready and self._daemon_send_raw(cmd):
+                return {"ok": True, "command": cmd, "via": "telnet_persistent"}
+            return {"ok": False, "command": cmd, "via": "telnet", "error": "Denon daemon send failed"}
         except Exception as exc:
             return {"ok": False, "command": cmd, "via": "telnet", "error": str(exc)}
         finally:
@@ -2593,10 +2866,19 @@ class DenonAvrClient:
             cfg = self._get_cfg()
             if not (cfg.denon_enabled and self._base_url(cfg)):
                 return {"ok": False, "error": "Denon disabled or unconfigured"}
+            ducked_now = bool(self._duck_depth > 0 and self._saved_db is not None)
+        st: dict[str, Any] | None = None
+        if not ducked_now:
+            st = self.get_status()
+        with self._lock:
+            cfg = self._get_cfg()
+            if not (cfg.denon_enabled and self._base_url(cfg)):
+                return {"ok": False, "error": "Denon disabled or unconfigured"}
             effective_max = float(self._mvmax_abs if max_abs is None else max_abs)
             ducked_now = bool(self._duck_depth > 0 and self._saved_db is not None)
             if not ducked_now:
-                st = self.get_status()
+                if st is None:
+                    st = self.get_status()
                 if not st.get("ok"):
                     return {"ok": False, "error": st.get("error", "Denon unreachable")}
                 if st.get("power") != "ON":
@@ -2614,12 +2896,21 @@ class DenonAvrClient:
             cfg = self._get_cfg()
             if not (cfg.denon_enabled and self._base_url(cfg)):
                 return {"ok": False, "error": "Denon disabled or unconfigured"}
+            ducked_now = bool(self._duck_depth > 0 and self._saved_db is not None)
+        st: dict[str, Any] | None = None
+        if not ducked_now:
+            st = self.get_status()
+        with self._lock:
+            cfg = self._get_cfg()
+            if not (cfg.denon_enabled and self._base_url(cfg)):
+                return {"ok": False, "error": "Denon disabled or unconfigured"}
             effective_max = float(self._mvmax_abs if max_abs is None else max_abs)
             ducked_now = bool(self._duck_depth > 0 and self._saved_db is not None)
             if ducked_now:
                 base_db = float(self._saved_db)  # type: ignore[arg-type]
             else:
-                st = self.get_status()
+                if st is None:
+                    st = self.get_status()
                 if not st.get("ok"):
                     return {"ok": False, "error": st.get("error", "Denon unreachable")}
                 if st.get("power") != "ON":
@@ -2722,6 +3013,22 @@ class DenonAvrClient:
         """
         participating = False
         info: dict[str, Any] = {"ducked": False, "reason": "skipped"}
+        need_probe = False
+        with self._lock:
+            cfg = self._get_cfg()
+            if self._duck_depth == 0 and cfg.denon_enabled and self._base_url(cfg):
+                st_kind_pre = "listen" if str(stage or "").strip().lower() == "listen" else "output"
+                stage_enabled_pre = (
+                    bool(cfg.denon_duck_enabled)
+                    if s330_fallback
+                    else (
+                        (cfg.denon_output_duck_mode != "off")
+                        if (st_kind_pre == "output" and cfg.denon_output_duck_mode != "match")
+                        else bool(cfg.denon_duck_enabled)
+                    )
+                )
+                need_probe = bool(force or stage_enabled_pre)
+        pre_st: dict[str, Any] | None = self.get_status() if need_probe else None
         with self._lock:
             cfg = self._get_cfg()
             if self._duck_depth > 0:
@@ -2733,6 +3040,7 @@ class DenonAvrClient:
                 if (
                     saved is not None
                     and cur_ducked is not None
+                    and not self._show_volume_active
                     and str(stage or "output").lower() == "output"
                     and (s330_fallback or cfg.denon_output_duck_mode != "match")
                 ):
@@ -2760,6 +3068,7 @@ class DenonAvrClient:
                                         or self._saved_db is None
                                         or self._ducked_db is None
                                         or self._hold_listen_duck
+                                        or self._show_volume_active
                                     ):
                                         return
                                     ok = self._ramp_volume_retry(start_from, target_to, steps_n, step_d, attempts=2)
@@ -2807,7 +3116,7 @@ class DenonAvrClient:
                 if not force and not stage_enabled:
                     info = {"ducked": False, "reason": "disabled" if s330_fallback or st_kind == "listen" or cfg.denon_output_duck_mode == "match" else "output_off"}
                 else:
-                    st = self.get_status()
+                    st = pre_st if pre_st is not None else self.get_status()
                     cur = st.get("volumeDb")
                     if not st.get("ok"):
                         info = {"ducked": False, "reason": st.get("error", "unreachable")}
@@ -2843,7 +3152,7 @@ class DenonAvrClient:
                             self._ducked_db = actual_ducked
                             self._duck_depth = 1
                             participating = True
-                            self.save_volume_guard(current_db)
+                            self.save_volume_guard(current_db, owner="duck")
                             info = {
                                 "ducked": True,
                                 "stage": st_kind,
@@ -2865,7 +3174,14 @@ class DenonAvrClient:
                 with self._lock:
                     self._duck_depth = max(0, self._duck_depth - 1)
                     if self._duck_depth == 0:
-                        self._restore_if_zero_locked()
+                        if self._show_volume_active:
+                            self._saved_db = None
+                            self._ducked_db = None
+                            self._duck_gen += 1
+                            self._hold_listen_duck = False
+                            self._wake_duck_s330_fallback = False
+                        else:
+                            self._restore_if_zero_locked()
 
 
 def normalize_wav_for_cube(wav_bytes: bytes, target_sr: int = 48_000, target_ch: int = 2) -> bytes:
