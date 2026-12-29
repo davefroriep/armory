@@ -435,6 +435,41 @@
         "p6x2": 60,
         "b6030": 60
       }
+    },
+    {
+      "id": "2026-12-28-t101-last-rest-incline-check-v1",
+      "expiresAfter": "2027-01-03",
+      "label": "Added hot 1%→0%→1% incline check inside last rest of next Galloway 3:1 (30m) run",
+      "customPrograms": [
+        {
+          "id": "tread-galloway-3-1-30",
+          "name": "Galloway 3:1 (30m)",
+          "intervalsName": "Run Galloway 3:1 (30m)",
+          "group": "z2",
+          "zone": "Z2",
+          "equipment": "treadmill",
+          "hidden": true,
+          "blurb": "3:1 consolidation · 6 × (3:00 jog @ 5.5 mph / 1:00 walk @ 3.1 mph) · 1.0% grade (last rest 0%→1% deck check).",
+          "segments": [
+            { "kind": "warmup", "label": "WARM-UP", "seconds": 180, "rpm": null, "mph": 3.0, "incline": 1.0 },
+            { "kind": "work", "label": "JOG", "seconds": 180, "rpm": null, "mph": 5.5, "incline": 1.0, "tag": "REP 1/6" },
+            { "kind": "rest", "label": "WALK", "seconds": 60, "rpm": null, "mph": 3.1, "incline": 1.0, "tag": "REP 1/6" },
+            { "kind": "work", "label": "JOG", "seconds": 180, "rpm": null, "mph": 5.5, "incline": 1.0, "tag": "REP 2/6" },
+            { "kind": "rest", "label": "WALK", "seconds": 60, "rpm": null, "mph": 3.1, "incline": 1.0, "tag": "REP 2/6" },
+            { "kind": "work", "label": "JOG", "seconds": 180, "rpm": null, "mph": 5.5, "incline": 1.0, "tag": "REP 3/6" },
+            { "kind": "rest", "label": "WALK", "seconds": 60, "rpm": null, "mph": 3.1, "incline": 1.0, "tag": "REP 3/6" },
+            { "kind": "work", "label": "JOG", "seconds": 180, "rpm": null, "mph": 5.5, "incline": 1.0, "tag": "REP 4/6" },
+            { "kind": "rest", "label": "WALK", "seconds": 60, "rpm": null, "mph": 3.1, "incline": 1.0, "tag": "REP 4/6" },
+            { "kind": "work", "label": "JOG", "seconds": 180, "rpm": null, "mph": 5.5, "incline": 1.0, "tag": "REP 5/6" },
+            { "kind": "rest", "label": "WALK", "seconds": 60, "rpm": null, "mph": 3.1, "incline": 1.0, "tag": "REP 5/6" },
+            { "kind": "work", "label": "JOG", "seconds": 180, "rpm": null, "mph": 5.5, "incline": 1.0, "tag": "REP 6/6" },
+            { "kind": "rest", "label": "WALK", "seconds": 15, "rpm": null, "mph": 3.1, "incline": 1.0, "tag": "REP 6/6" },
+            { "kind": "rest", "label": "WALK · 0% CHECK", "seconds": 23, "rpm": null, "mph": 3.1, "incline": 0.0, "tag": "REP 6/6" },
+            { "kind": "rest", "label": "WALK · 1% CHECK", "seconds": 22, "rpm": null, "mph": 3.1, "incline": 1.0, "tag": "REP 6/6" },
+            { "kind": "cooldown", "label": "COOL-DOWN", "seconds": 180, "rpm": null, "mph": 2.5, "incline": 0.0 }
+          ]
+        }
+      ]
     }
   ]
 }
