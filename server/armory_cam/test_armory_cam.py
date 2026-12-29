@@ -7156,6 +7156,76 @@ class ArmoryCamTests(unittest.TestCase):
         excl = [[(0.2, 0.1), (0.6, 0.1), (0.6, 0.9), (0.2, 0.9)]]
         self.assertEqual(ac.compute_motion_energy_from_frames([s0, s1, s2], exclusions=excl), 0.0)
 
+    def test_motion_engine_v3_led_banding_seam_and_corrupt_frame_rejection(self) -> None:
+        try:
+            from server.armory_cam import nightly_motion_compactor as nmc
+        except ImportError:
+            import nightly_motion_compactor as nmc
+
+        # Build a richly textured synthetic gym scene (walls, rack uprights, floor tiles)
+        h, w = 270, 480
+        yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+        reflectance = (
+            0.45
+            + 0.18 * np.sin(xx * 0.07) * np.cos(yy * 0.05)
+            + 0.12 * ((xx % 40) < 6).astype(np.float32)
+            + 0.10 * ((yy % 32) < 4).astype(np.float32)
+        )
+        reflectance = np.clip(reflectance, 0.12, 0.92)
+
+        # 1. Spatially uneven purple/blue RGB LED glow + Wyze AWB hunting (R swings 55->115, B swings 145->100, G~10)
+        illum_a = 0.65 + 0.55 * np.exp(-((yy / h) * 1.4)) * (0.8 + 0.4 * (xx / w))
+        illum_b = 0.70 + 0.60 * np.exp(-((yy / h) * 1.1)) * (1.1 - 0.35 * (xx / w))
+        rgb_a = np.zeros((h, w, 3), dtype=np.uint8)
+        rgb_b = np.zeros((h, w, 3), dtype=np.uint8)
+        # BGR channel order
+        rgb_a[:, :, 0] = np.clip(reflectance * illum_a * 195.0, 0, 255).astype(np.uint8)
+        rgb_a[:, :, 1] = np.clip(reflectance * illum_a * 16.0, 0, 255).astype(np.uint8)
+        rgb_a[:, :, 2] = np.clip(reflectance * illum_a * 110.0, 0, 255).astype(np.uint8)
+        rgb_b[:, :, 0] = np.clip(reflectance * illum_b * 150.0, 0, 255).astype(np.uint8)
+        rgb_b[:, :, 1] = np.clip(reflectance * illum_b * 18.0, 0, 255).astype(np.uint8)
+        rgb_b[:, :, 2] = np.clip(reflectance * illum_b * 185.0, 0, 255).astype(np.uint8)
+        self.assertLess(ac.compute_motion_energy_from_frames([rgb_a, rgb_b]), 1.0)
+
+        # 2. Real moving physical object UNDER active shifting purple RGB LEDs MUST trigger strongly
+        rgb_person = rgb_b.copy()
+        cv2.rectangle(rgb_person, (150, 95), (225, 225), (35, 6, 40), -1)
+        cv2.circle(rgb_person, (188, 78), 22, (165, 26, 190), -1)
+        self.assertGreater(ac.compute_motion_energy_from_frames([rgb_a, rgb_person]), 5.0)
+        self.assertGreater(ac.compute_motion_energy_from_frames([rgb_b, rgb_person]), 10.0)
+
+        # 3. 60/120 Hz overhead white-LED horizontal rolling-shutter banding (5 shifting horizontal stripes)
+        band_a = 1.0 + 0.18 * np.sin(2.0 * np.pi * 5.0 * yy / h)
+        band_b = 1.0 + 0.18 * np.sin(2.0 * np.pi * 5.0 * yy / h + 1.8)
+        wh_a = np.repeat(np.clip(reflectance * band_a * 165.0, 0, 255).astype(np.uint8)[:, :, None], 3, axis=2)
+        wh_b = np.repeat(np.clip(reflectance * band_b * 165.0, 0, 255).astype(np.uint8)[:, :, None], 3, axis=2)
+        self.assertLess(ac.compute_motion_energy_from_frames([wh_a, wh_b]), 1.0)
+
+        # 4. Empty-room light switch (dark IR/dim -> bright overhead lights) suppressed cleanly
+        dim_room = np.repeat(np.clip(reflectance * 55.0, 0, 255).astype(np.uint8)[:, :, None], 3, axis=2)
+        lit_room = np.repeat(np.clip(reflectance * 190.0, 0, 255).astype(np.uint8)[:, :, None], 3, axis=2)
+        self.assertLess(ac.compute_motion_energy_from_frames([dim_room, lit_room]), 1.0)
+
+        # 5. Corrupt H.264 vertical-stretch bottom-slice smear is detected and yields 0.0 energy
+        rng_tex = np.random.default_rng(7)
+        tex_room = np.clip(wh_a.astype(np.int16) + rng_tex.integers(-22, 23, size=wh_a.shape), 0, 255).astype(np.uint8)
+        corrupt = tex_room.copy()
+        corrupt[int(h * 0.88) :, :] = corrupt[int(h * 0.88) - 1 : int(h * 0.88), :]
+        self.assertFalse(ac.is_corrupt_h264_frame(tex_room))
+        self.assertTrue(ac.is_corrupt_h264_frame(corrupt))
+        self.assertEqual(ac.compute_motion_energy_from_frames([tex_room, corrupt]), 0.0)
+
+        # 6. Isolated 5-min chunk-boundary edge spike gets clamped when interior neighbors are quiet
+        base_ms = 1_798_400_000_000
+        # 12 quiet bins + 1 dramatic spike on bin 0 (simulating corrupt keyframe on 5-min seam)
+        frames = [wh_a.copy() for _ in range(12)]
+        frames[0] = rgb_person.copy()
+        cam = ac.CameraConfig(name="Rack Cam", slug="rack_cam", enabled=True, motion_threshold=2.2)
+        chunk = {"startMs": base_ms, "endMs": base_ms + 24_000}
+        samples = nmc._score_chunk_frames(chunk, frames, [cam], full_frame_only=True)
+        self.assertGreaterEqual(len(samples), 10)
+        self.assertLess(samples[0]["energy"], 0.75)
+
     def test_always_on_ring_and_247_motion_archiving_lifecycle(self) -> None:
         tmp = Path(tempfile.mkdtemp(prefix="armory_m247_test_"))
         try:

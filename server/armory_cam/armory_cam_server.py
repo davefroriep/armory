@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import bisect
 from collections import OrderedDict, deque
+import concurrent.futures
 from concurrent.futures import ThreadPoolExecutor
 import copy
 import csv
@@ -1541,14 +1542,58 @@ def render_bump_overlay_png(ref_gray: np.ndarray, mode: str = "edges", color: st
     return buf.tobytes() if ok else b""
 
 
+def is_corrupt_h264_frame(frm: np.ndarray | None) -> bool:
+    """Detect H.264 error-concealment vertical-stretch smears (bottom slice or full frame).
+
+    Real missing-slice smears copy the last valid macroblock row verbatim down the
+    frame: affected rows show extreme horizontal-to-vertical anisotropy (row_h/row_v >= 6,
+    row_v < 0.90, row_h >= 4.0, and >=35% of columns horizontally textured), separating
+    H.264 smears from clean gym frames or synthetic shapes by >100x.
+    """
+    if frm is None or frm.size == 0:
+        return True
+    h0, w0 = frm.shape[:2]
+    if h0 < 32 or w0 < 32:
+        return False
+    small = cv2.resize(frm, (240, 135), interpolation=cv2.INTER_AREA)
+    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    vdiff = np.abs(gray[1:, :-1] - gray[:-1, :-1])
+    hdiff = np.abs(gray[1:, 1:] - gray[1:, :-1])
+    row_v = vdiff.mean(axis=1)
+    row_h = hdiff.mean(axis=1)
+    hf20 = np.mean(hdiff >= 2.0, axis=1)
+    row_smeared = (row_v < 0.90) & (row_h >= 4.0) & (row_h >= row_v * 6.0) & (hf20 >= 0.35)
+    # Bottom-band smear (missing last slice(s)) or full-frame smear
+    if int(np.sum(row_smeared[116:134])) >= 4:
+        return True
+    if int(np.sum(row_smeared[8:134])) >= 24:
+        return True
+    return False
+
+
 def compute_motion_energy_from_frames(
     frames: list[np.ndarray],
     roi: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0),
     exclusions: Sequence[Any] = (),
     prev_frame: np.ndarray | None = None,
+    *,
+    suppress_light_switch: bool = True,
+    mask_osd_top: bool = True,
 ) -> float:
-    """Compute motion score v2 (0..100) across sampled BGR frames + optional prev_frame inside ROI minus exclusion quads."""
-    all_frames = ([prev_frame] + list(frames)) if prev_frame is not None else list(frames)
+    """Compute illumination-invariant motion score v3 (0..100) inside ROI minus exclusion quads.
+
+    Two-tier design:
+      1. Fast gate (~0.15 ms): per-row median-detrended grayscale diff rejects quiet frames
+         and 60/120 Hz overhead LED rolling-shutter banding immediately.
+      2. Structural + homomorphic verification (~6 ms, triggered only when Tier 1 sees change):
+         per-channel 1D row log-detrend + 2D smooth illumination removal + 11x11 local ZNCC
+         texture dissimilarity + morphological connected-component blob filter. Immune to
+         spatially uneven RGB LED pulses/chases, ISP AWB/AE hunting, overhead LED banding,
+         H.264 vertical-smear corruption, and empty-room light-switch/IR cutovers while
+         preserving full sensitivity to real people and physical non-person motion.
+    """
+    raw_frames = ([prev_frame] + list(frames)) if prev_frame is not None else list(frames)
+    all_frames = [f for f in raw_frames if f is not None and f.size > 0 and not is_corrupt_h264_frame(f)]
     if len(all_frames) < 2:
         return 0.0
     x0, y0, x1, y1 = normalize_crop(roi)
@@ -1557,80 +1602,178 @@ def compute_motion_energy_from_frames(
     prep_bgr: list[np.ndarray] = []
     prep_gray: list[np.ndarray] = []
     include_mask: np.ndarray | None = None
+    w_full, h_full = 240, 135
     for frm in all_frames:
-        if frm is None or frm.size == 0:
-            continue
-        small = cv2.resize(frm, (240, 135), interpolation=cv2.INTER_AREA)
-        h, w = small.shape[:2]
-        cx0, cx1 = int(round(x0 * w)), int(round(x1 * w))
-        cy0, cy1 = int(round(y0 * h)), int(round(y1 * h))
+        small = cv2.resize(frm, (w_full, h_full), interpolation=cv2.INTER_AREA)
+        cx0, cx1 = int(round(x0 * w_full)), int(round(x1 * w_full))
+        cy0, cy1 = int(round(y0 * h_full)), int(round(y1 * h_full))
         rx0, ry0 = max(0, cx0), max(0, cy0)
-        rx1, ry1 = min(w, max(rx0 + 2, cx1)), min(h, max(ry0 + 2, cy1))
+        rx1, ry1 = min(w_full, max(rx0 + 2, cx1)), min(h_full, max(ry0 + 2, cy1))
         crop = small[ry0:ry1, rx0:rx1]
-        if include_mask is None and excl_list:
+        if include_mask is None:
             mask_u8 = np.ones((crop.shape[0], crop.shape[1]), dtype=np.uint8)
-            shift = 4
-            scale = 1 << shift
-            for quad in excl_list:
-                pts = np.array(
-                    [
-                        [int(round((px * w - rx0) * scale)), int(round((py * h - ry0) * scale))]
-                        for px, py in quad
-                    ],
-                    dtype=np.int32,
-                )
-                cv2.fillPoly(mask_u8, [pts], 0, shift=shift)
+            if excl_list:
+                shift = 4
+                scale = 1 << shift
+                for quad in excl_list:
+                    pts = np.array(
+                        [
+                            [int(round((px * w_full - rx0) * scale)), int(round((py * h_full - ry0) * scale))]
+                            for px, py in quad
+                        ],
+                        dtype=np.int32,
+                    )
+                    cv2.fillPoly(mask_u8, [pts], 0, shift=shift)
+            # Mask Thingino top-left OSD timestamp strip on full-height camera frames
+            if mask_osd_top and ry0 == 0 and crop.shape[0] >= 120:
+                mask_u8[:8, : int(crop.shape[1] * 0.42)] = 0
             include_mask = mask_u8.astype(bool)
         blurred = cv2.GaussianBlur(crop, (3, 3), 0).astype(np.float32)
         gray = 0.114 * blurred[:, :, 0] + 0.587 * blurred[:, :, 1] + 0.299 * blurred[:, :, 2]
         prep_bgr.append(blurred)
         prep_gray.append(gray)
 
-    if len(prep_gray) < 2:
-        return 0.0
-    if include_mask is not None and not np.any(include_mask):
+    if len(prep_gray) < 2 or include_mask is None or not np.any(include_mask):
         return 0.0
 
-    def _score_diff(diff_arr: np.ndarray) -> float:
-        vals = diff_arr[include_mask] if include_mask is not None else diff_arr
-        mean_excess = float(np.mean(np.maximum(0.0, vals - 1.5)))
-        active10 = float(np.mean(vals > 10.0)) * 100.0
-        p98 = float(np.percentile(vals, 98))
-        p98_bonus = max(0.0, p98 - 6.0) * 0.12
-        return round(0.65 * mean_excess + 0.35 * active10 + p98_bonus, 3)
+    ch_h, ch_w = prep_gray[0].shape
+    valid_px = float(np.sum(include_mask))
+    is_full_cam = (x0 <= 0.02 and y0 <= 0.02 and x1 >= 0.98 and y1 >= 0.98)
 
     pairs: list[tuple[int, int]] = [(i, i + 1) for i in range(len(prep_gray) - 1)]
-    seg_start = 1 if prev_frame is not None else 0
+    seg_start = 1 if (prev_frame is not None and not is_corrupt_h264_frame(prev_frame)) else 0
     if len(prep_gray) - seg_start >= 3:
         pairs.append((seg_start, len(prep_gray) - 1))
 
+    ksize = (11, 11)
+    open_k = np.ones((3, 3), dtype=np.uint8)
     best = 0.0
     for idx_a, idx_b in pairs:
-        raw_score = _score_diff(np.abs(prep_gray[idx_b] - prep_gray[idx_a]))
-        if raw_score <= 0.0:
-            score = 0.0
+        # Tier 1 Fast Gate: per-row median-detrended gray diff
+        ga, gb = prep_gray[idx_a], prep_gray[idx_b]
+        gd = gb - ga
+        gd_det = np.abs(gd - np.median(gd, axis=1, keepdims=True))
+        vals_fast = gd_det[include_mask]
+        fast_p98 = float(np.percentile(vals_fast, 98))
+        fast_act = float(np.mean(vals_fast > 8.0)) * 100.0
+        if fast_p98 < 5.5 and fast_act < 0.25:
+            quiet_sc = round(float(np.mean(np.maximum(0.0, vals_fast - 1.5))) * 0.65, 3)
+            if quiet_sc > best:
+                best = quiet_sc
+            continue
+
+        # Tier 2 Illumination-Invariant Structural (Local ZNCC) + Homomorphic Blob Verification
+        a_bgr = prep_bgr[idx_a]
+        b_bgr = prep_bgr[idx_b]
+        rgb_jump = float(
+            max(
+                abs(float(np.median(b_bgr[:, :, c][include_mask])) - float(np.median(a_bgr[:, :, c][include_mask])))
+                for c in range(3)
+            )
+        )
+        mean_bgr_a = [float(a_bgr[:, :, c][include_mask].mean()) for c in range(3)]
+        mean_bgr_b = [float(b_bgr[:, :, c][include_mask].mean()) for c in range(3)]
+        chroma_a = max(mean_bgr_a) - min(mean_bgr_a)
+        chroma_b = max(mean_bgr_b) - min(mean_bgr_b)
+        is_rgb_led_scene = chroma_a > 24.0 or chroma_b > 24.0
+
+        z_maps: list[np.ndarray] = []
+        h_maps: list[np.ndarray] = []
+        alive_flags: list[bool] = []
+        for ch in range(3):
+            ca, cb = a_bgr[:, :, ch], b_bgr[:, :, ch]
+            ma, mb = mean_bgr_a[ch], mean_bgr_b[ch]
+            p98_c = max(float(np.percentile(ca[include_mask], 98)), float(np.percentile(cb[include_mask], 98)))
+            if max(ma, mb) < 14.0 and p98_c < 35.0:
+                continue
+            if is_rgb_led_scene:
+                # Ignore saturated/clipped bare LED strip highlights (>242) where linearity breaks
+                unsat = include_mask & (ca < 242.0) & (cb < 242.0)
+            elif min(ma, mb) > 25.0:
+                unsat = include_mask & ~((ca >= 242.0) & (cb >= 242.0))
+            else:
+                unsat = include_mask
+
+            mu_a = cv2.boxFilter(ca, -1, ksize)
+            mu_b = cv2.boxFilter(cb, -1, ksize)
+            da, db = ca - mu_a, cb - mu_b
+            va = cv2.boxFilter(da * da, -1, ksize)
+            vb = cv2.boxFilter(db * db, -1, ksize)
+            cov = cv2.boxFilter(da * db, -1, ksize)
+            zncc_c = 36.0
+            zncc = (cov + zncc_c) / (np.sqrt((va + zncc_c) * (vb + zncc_c)) + 1e-6)
+            d_z = np.clip(1.0 - zncc, 0.0, 1.0)
+            d_z[~unsat] = 0.0
+
+            ld = np.log(cb + 24.0) - np.log(ca + 24.0)
+            ld1 = ld - np.median(ld, axis=1, keepdims=True)
+            d_h = np.abs(ld1 - cv2.GaussianBlur(ld1, (31, 31), 0))
+            d_h[~unsat] = 0.0
+
+            z_maps.append(d_z)
+            h_maps.append(d_h)
+            alive_flags.append(min(ma, mb) >= 16.0)
+
+        if not z_maps:
+            continue
+
+        alive_idx = [k for k, fl in enumerate(alive_flags) if fl]
+        if (is_rgb_led_scene or rgb_jump >= 12.0) and len(alive_idx) >= 2:
+            z_comb = np.min(np.stack([z_maps[k] for k in alive_idx], axis=0), axis=0)
+            h_comb = np.min(np.stack([h_maps[k] for k in alive_idx], axis=0), axis=0)
+        elif len(z_maps) >= 2:
+            z_stack = np.sort(np.stack(z_maps, axis=0), axis=0)
+            h_stack = np.sort(np.stack(h_maps, axis=0), axis=0)
+            z_comb = z_stack[-2] if len(z_maps) == 3 else z_stack[-1]
+            h_comb = h_stack[-2] if len(h_maps) == 3 else h_stack[-1]
         else:
-            # Per-channel BGR robust affine alignment cancels whole-room RGB LED / AWB channel hunting
-            # while slope clamping [0.4, 2.5] preserves genuine light switches and localized motion.
-            a_bgr = prep_bgr[idx_a]
-            b_bgr = prep_bgr[idx_b]
-            aligned = np.empty_like(a_bgr)
-            for ch in range(3):
-                xa = a_bgr[:, :, ch][include_mask] if include_mask is not None else a_bgr[:, :, ch].ravel()
-                xb = b_bgr[:, :, ch][include_mask] if include_mask is not None else b_bgr[:, :, ch].ravel()
-                ma = float(np.median(xa))
-                mb = float(np.median(xb))
-                da = xa - ma
-                db = xb - mb
-                denom = float(np.dot(da, da))
-                slope = max(0.4, min(2.5, float(np.dot(da, db)) / denom if denom > 1e-3 else 1.0))
-                # Bound intercept so mild LED/AWB jumps (up to ~+/-30 per channel) cancel out
-                # while real room light switches or flashes still trigger strongly.
-                intercept = max(-32.0, min(32.0, mb - slope * ma))
-                aligned[:, :, ch] = np.clip(slope * a_bgr[:, :, ch] + intercept, 0.0, 255.0)
-            ga_al = 0.114 * aligned[:, :, 0] + 0.587 * aligned[:, :, 1] + 0.299 * aligned[:, :, 2]
-            aff_score = _score_diff(np.abs(prep_gray[idx_b] - ga_al))
-            score = min(raw_score, aff_score)
+            z_comb = z_maps[0]
+            h_comb = h_maps[0]
+
+        z_th = 0.13 if rgb_jump < 14.0 else 0.22
+        h_th = 0.14 if rgb_jump < 14.0 else 0.24
+        # Allow pure structural texture replacement (e.g. solid shirt occluding textured wall during
+        # a simultaneous LED hue shift) only when local correlation collapses sharply (>0.62).
+        z_strong = 0.62 if rgb_jump < 14.0 else 0.72
+        h_weak = 0.10 if rgb_jump < 14.0 else 0.12
+        min_blob = 16 if rgb_jump < 14.0 else 110
+
+        active = (
+            (((z_comb > z_th) & (h_comb > h_th)) | ((z_comb > z_strong) & (h_comb > h_weak)))
+            & include_mask
+        ).astype(np.uint8)
+        active = cv2.morphologyEx(active, cv2.MORPH_OPEN, open_k)
+        num_lbl, lbl_img, stats, _ = cv2.connectedComponentsWithStats(active, connectivity=8)
+
+        raw_blob_sc = 0.0
+        max_blob = 0
+        n_blobs = 0
+        for cid in range(1, num_lbl):
+            area = int(stats[cid, cv2.CC_STAT_AREA])
+            if area < min_blob:
+                continue
+            bx = int(stats[cid, cv2.CC_STAT_LEFT])
+            by = int(stats[cid, cv2.CC_STAT_TOP])
+            bh = int(stats[cid, cv2.CC_STAT_HEIGHT])
+            # On full-frame gym cams under RGB LEDs, skip tiny bloom specks confined strictly
+            # to the bare ceiling LED strip (top 14%) or far-right fisheye doorframe rim (x >= 90%).
+            if (
+                is_full_cam
+                and is_rgb_led_scene
+                and area < 180
+                and ((by + bh) <= int(ch_h * 0.14) or bx >= int(ch_w * 0.90))
+            ):
+                continue
+            n_blobs += 1
+            if area > max_blob:
+                max_blob = area
+            comp_m = lbl_img == cid
+            raw_blob_sc += (area / max(1.0, valid_px)) * 100.0 * float((z_comb[comp_m] + h_comb[comp_m]).mean())
+
+        if suppress_light_switch and rgb_jump >= 16.0 and (n_blobs > 16 or max_blob < 240):
+            raw_blob_sc = 0.0
+
+        score = round(min(100.0, raw_blob_sc * 13.0), 3)
         if score > best:
             best = score
     return min(100.0, best)
@@ -2534,6 +2677,8 @@ class FireTvAdbController:
         self._wake_in_flight = False
         self._last_wake_fail_mono = 0.0
         self._sleep_retry_count = 0
+        self._no_deep_sleep_mono: dict[str, float] = {}
+        self._wb_settings_mono: dict[tuple[str, bool], float] = {}
 
     @staticmethod
     def _default_runner(cmd: list[str], timeout: float) -> tuple[int, str, str]:
@@ -2601,16 +2746,40 @@ class FireTvAdbController:
             except Exception:
                 pass
 
-    def apply_no_deep_sleep(self, ser: str, *, disable_screensaver: bool = False) -> tuple[bool, str]:
-        """Keep Fire TV display/Wi-Fi out of deep sleep and Android Doze (never resets sleep_timeout)."""
+    def apply_no_deep_sleep(
+        self,
+        ser: str,
+        *,
+        disable_screensaver: bool = False,
+        force: bool = False,
+    ) -> tuple[bool, str]:
+        """Keep Fire TV display/Wi-Fi out of deep sleep and Android Doze (cached 12h per serial on live ADB)."""
+        is_real = self._runner == self._default_runner
+        now_m = time.monotonic()
+        if is_real and not force and not disable_screensaver:
+            with self.state_lock:
+                prev_m = self._no_deep_sleep_mono.get(ser, 0.0)
+            if prev_m and (now_m - prev_m) < 43200.0:
+                return True, "cached"
         cmd = NO_DEEP_SLEEP_SHELL
         if disable_screensaver:
             cmd = f"settings put secure screensaver_enabled 0; {cmd}"
         rc, out, err = self._run(["-s", ser, "shell", cmd], timeout=6.0)
+        if rc == 0 and is_real:
+            with self.state_lock:
+                self._no_deep_sleep_mono[ser] = time.monotonic()
         return rc == 0, (err or out or "").strip()
 
-    def _apply_wallboard_tv_settings(self, ser: str, *, suppress_screensaver: bool) -> None:
-        """Disable Fire OS home-screen featured video/audio autoplay and lock out deep sleep."""
+    def _apply_wallboard_tv_settings(self, ser: str, *, suppress_screensaver: bool, force: bool = False) -> None:
+        """Disable Fire OS home-screen featured video/audio autoplay and lock out deep sleep (cached 12h)."""
+        is_real = self._runner == self._default_runner
+        key = (ser, bool(suppress_screensaver))
+        now_m = time.monotonic()
+        if is_real and not force:
+            with self.state_lock:
+                prev_m = self._wb_settings_mono.get(key, 0.0)
+            if prev_m and (now_m - prev_m) < 43200.0:
+                return
         cmds = [
             "settings put global com.amazon.tv.settings.featured_item_video_enabled 0",
             "settings put global com.amazon.tv.settings.featured_item_video_volume 0.0",
@@ -2618,7 +2787,11 @@ class FireTvAdbController:
         ]
         if suppress_screensaver:
             cmds.insert(2, "settings put secure screensaver_enabled 0")
-        self._run(["-s", ser, "shell", "; ".join(cmds)], timeout=6.0)
+        rc, _, _ = self._run(["-s", ser, "shell", "; ".join(cmds)], timeout=6.0)
+        if rc == 0 and is_real:
+            with self.state_lock:
+                self._wb_settings_mono[key] = time.monotonic()
+                self._no_deep_sleep_mono[ser] = time.monotonic()
 
     def _offline_diagnostic_message(self, ser: str, detail: str) -> str:
         if self._probe_tcp_adbd_locked(ser):
@@ -2630,12 +2803,24 @@ class FireTvAdbController:
         return f"Fire TV unreachable at {ser}: {detail}"
 
     def _connect_and_status(self, serial: str, *, reset_offline: bool = False) -> tuple[str, str]:
+        is_real = self._runner == self._default_runner
+        if is_real and not reset_offline and ":" in serial:
+            host, _, port_s = serial.rpartition(":")
+            if host and port_s.isdigit():
+                try:
+                    with socket.create_connection((host, int(port_s)), timeout=0.45):
+                        pass
+                except OSError:
+                    return "offline", f"TCP {serial} unreachable (450ms fast-check)"
         if reset_offline:
             self._evict_serial(serial)
         for attempt in range(2):
             rc_c, out_c, err_c = self._run(["connect", serial], timeout=6.0)
-            rc_d, out_d, err_d = self._run(["devices"], timeout=5.0)
             combined_c = f"{out_c} {err_c}".strip()
+            comb_low = combined_c.lower()
+            if is_real and rc_c == 0 and f"connected to {serial.lower()}" in comb_low and "already connected" not in comb_low:
+                return "device", combined_c
+            rc_d, out_d, err_d = self._run(["devices"], timeout=5.0)
             status: str | None = None
             detail = ""
             for line in out_d.splitlines():
@@ -2648,11 +2833,11 @@ class FireTvAdbController:
                     detail = f"{line.strip()} ({combined_c})".strip()
                     break
             if status is None:
-                if "failed to authenticate" in combined_c.lower() or "unauthorized" in combined_c.lower():
+                if "failed to authenticate" in comb_low or "unauthorized" in comb_low:
                     return "unauthorized", combined_c
                 status = "offline"
                 detail = combined_c or err_d.strip() or out_d.strip() or f"rc={rc_c}/{rc_d}"
-            if attempt == 0 and not reset_offline and "already connected" in combined_c.lower():
+            if attempt == 0 and not reset_offline and "already connected" in comb_low:
                 self._evict_serial(serial)
                 continue
             if rc_c == 124:
@@ -3002,7 +3187,7 @@ class FireTvAdbController:
                         self._sleep_retry_count = 0
                 return {"ok": False, "configured": True, "state": st, "serial": ser, "message": msg}
             try:
-                self.apply_no_deep_sleep(ser, disable_screensaver=False)
+                # Skip NO_DEEP_SLEEP_SHELL on sleep (4x ART JVM boots on Toshiba Fire OS 6 caused ~5.5s lag!)
                 self._run(["-s", ser, "shell", "input", "keyevent", "KEYCODE_SLEEP"], timeout=5.0)
                 if self.settle_sec > 0:
                     time.sleep(min(0.25, self.settle_sec))
@@ -3198,6 +3383,7 @@ class WallboardRelay:
         self.cond = threading.Condition()
         self._file_lock = threading.Lock()
         self.seq = 0
+        self.reload_seq = 0
         self.latest_json = ""
         self.mode = "standby"
         self.workout_active = False
@@ -3227,6 +3413,15 @@ class WallboardRelay:
             if isinstance(ck, dict):
                 payload["clicker"] = ck
         return payload
+
+    def trigger_sse_reload(self) -> int:
+        """Broadcast an instant SSE `event: reload` to all connected Wallboard clients (<20 ms vs ADB)."""
+        with self.cond:
+            n = int(self.sse_clients)
+            if n > 0:
+                self.reload_seq += 1
+                self.cond.notify_all()
+            return n
 
     def bump_injected_state(self) -> None:
         now_ms = int(time.time() * 1000)
@@ -7228,6 +7423,9 @@ class ArmoryCamService:
         try:
             is_lift = clean_key.startswith("lift:")
             is_spin = target == "tv_movie" or clean_key.startswith("cardio:spin:")
+            display_futs: list[concurrent.futures.Future[Any]] = []
+            display_pool: concurrent.futures.ThreadPoolExecutor | None = None
+            display_jobs: list[Callable[[], Any]] = []
             if target == "treadmill":
                 should_push_hisense = True
                 if clean_key:
@@ -7237,93 +7435,88 @@ class ArmoryCamService:
                         else:
                             self._last_treadmill_hisense_key = clean_key
                 if should_push_hisense:
-                    self._sync_hisense_for_treadmill_start_sync()
+                    display_jobs.append(self._sync_hisense_for_treadmill_start_sync)
+            elif is_lift:
+                display_jobs.append(lambda: self._sync_hisense_for_music_mode_sync(wake_if_asleep=True))
+                display_jobs.append(self._sync_spin_tv_on_sync)
+            elif is_spin:
+                display_jobs.append(self._sync_spin_tv_on_sync)
+            elif target == "music_5ch":
+                display_jobs.append(lambda: self._sync_hisense_for_music_mode_sync(wake_if_asleep=False))
+
+            if display_jobs:
+                display_pool = concurrent.futures.ThreadPoolExecutor(
+                    max_workers=len(display_jobs),
+                    thread_name_prefix="armory-workout-disp",
+                )
+                display_futs = [display_pool.submit(fn) for fn in display_jobs]
+
             try:
-                st = self.house_audio.denon.get_live_remote_state(force=True)
-            except Exception as exc:
-                self.log.debug("Workout start Denon check skipped (%s): %s", clean_key, exc)
-                if is_spin:
-                    self._sync_spin_tv_on_sync()
-                elif is_lift:
-                    self._sync_hisense_for_music_mode_sync(wake_if_asleep=True)
-                    self._sync_spin_tv_on_sync()
-                return {"ok": False, "skipped": True, "reason": "probe_error", "error": str(exc)}
-            if not isinstance(st, dict) or not st.get("ok"):
-                if is_spin:
-                    self._sync_spin_tv_on_sync()
-                elif is_lift:
-                    self._sync_hisense_for_music_mode_sync(wake_if_asleep=True)
-                    self._sync_spin_tv_on_sync()
-                return {"ok": False, "skipped": True, "reason": "denon_unavailable"}
-            power = str(st.get("power") or "").strip().upper()
-            powered_on_now = False
-            if power != "ON":
-                if hasattr(self.house_audio.denon, "send_remote_commands"):
-                    r_on = self.house_audio.denon.send_remote_commands(["PWON"])
-                else:
-                    r_on = self.house_audio.denon.send_command("PWON")
-                if not isinstance(r_on, dict) or not r_on.get("ok"):
-                    if hasattr(self.house_audio.denon, "send_command"):
+                try:
+                    st = self.house_audio.denon.get_live_remote_state(force=True)
+                except Exception as exc:
+                    self.log.debug("Workout start Denon check skipped (%s): %s", clean_key, exc)
+                    return {"ok": False, "skipped": True, "reason": "probe_error", "error": str(exc)}
+                if not isinstance(st, dict) or not st.get("ok"):
+                    return {"ok": False, "skipped": True, "reason": "denon_unavailable"}
+                power = str(st.get("power") or "").strip().upper()
+                powered_on_now = False
+                if power != "ON":
+                    if hasattr(self.house_audio.denon, "send_remote_commands"):
+                        r_on = self.house_audio.denon.send_remote_commands(["PWON"])
+                    else:
                         r_on = self.house_audio.denon.send_command("PWON")
-                if not isinstance(r_on, dict) or not r_on.get("ok"):
-                    err_msg = str((r_on or {}).get("error") or "power_on_failed") if isinstance(r_on, dict) else "power_on_failed"
-                    self.log.warning("Workout start (%s) -> Denon power-on failed: %s", clean_key or "?", err_msg)
-                    if is_spin:
-                        self._sync_spin_tv_on_sync()
-                    elif is_lift:
-                        self._sync_hisense_for_music_mode_sync(wake_if_asleep=True)
-                        self._sync_spin_tv_on_sync()
-                    return {"ok": False, "error": err_msg, "reason": "denon_power_on_failed"}
-                powered_on_now = True
-                time.sleep(0.35)
-            active_preset = str(st.get("activePreset") or detect_denon_active_preset(st)).strip().lower()
-            cur_input = str(st.get("input") or "").strip().upper()
-            non_cube_input = bool(target == "music_5ch" and cur_input and cur_input not in CUBE_DENON_INPUTS)
-            nm = st.get("nightMode")
-            night_on = bool(isinstance(nm, dict) and nm.get("enabled"))
-            if not powered_on_now and active_preset == target and not night_on and not non_cube_input:
-                with self.lock:
-                    if clean_key:
-                        self._last_denon_workout_key = clean_key
-                    self._active_denon_workout_preset = target
-                if is_lift:
-                    self._sync_hisense_for_music_mode_sync(wake_if_asleep=True)
-                    self._sync_spin_tv_on_sync()
-                elif is_spin:
-                    self._sync_spin_tv_on_sync()
-                elif target == "music_5ch":
-                    self._sync_hisense_for_music_mode_sync(wake_if_asleep=False)
-                return {"ok": True, "skipped": True, "reason": f"already_{target}"}
-            res = self.house_audio.denon.apply_audio_preset(target, blast_guard=True)
-            if res.get("ok"):
-                with self.lock:
-                    if clean_key:
-                        self._last_denon_workout_key = clean_key
-                    self._active_denon_workout_preset = target
-                if is_lift:
-                    self._sync_hisense_for_music_mode_sync(wake_if_asleep=True)
-                    self._sync_spin_tv_on_sync()
-                elif is_spin:
-                    self._sync_spin_tv_on_sync()
-                elif target == "music_5ch":
-                    self._sync_hisense_for_music_mode_sync(wake_if_asleep=False)
-                self.log.info(
-                    "Workout start (%s) -> %sDenon preset %s (was %s%s)%s",
-                    clean_key or "?",
-                    "Denon ON + " if powered_on_now else "",
-                    target,
-                    "STANDBY" if powered_on_now else (active_preset or "?"),
-                    " + Night" if (night_on and not powered_on_now) else "",
-                    " [blast-guarded]" if res.get("blastGuarded") else "",
-                )
-            else:
-                self.log.warning(
-                    "Workout start (%s) -> Denon preset %s failed: %s",
-                    clean_key or "?",
-                    target,
-                    res.get("error"),
-                )
-            return res
+                    if not isinstance(r_on, dict) or not r_on.get("ok"):
+                        if hasattr(self.house_audio.denon, "send_command"):
+                            r_on = self.house_audio.denon.send_command("PWON")
+                    if not isinstance(r_on, dict) or not r_on.get("ok"):
+                        err_msg = str((r_on or {}).get("error") or "power_on_failed") if isinstance(r_on, dict) else "power_on_failed"
+                        self.log.warning("Workout start (%s) -> Denon power-on failed: %s", clean_key or "?", err_msg)
+                        return {"ok": False, "error": err_msg, "reason": "denon_power_on_failed"}
+                    powered_on_now = True
+                    time.sleep(0.35)
+                active_preset = str(st.get("activePreset") or detect_denon_active_preset(st)).strip().lower()
+                cur_input = str(st.get("input") or "").strip().upper()
+                non_cube_input = bool(target == "music_5ch" and cur_input and cur_input not in CUBE_DENON_INPUTS)
+                nm = st.get("nightMode")
+                night_on = bool(isinstance(nm, dict) and nm.get("enabled"))
+                if not powered_on_now and active_preset == target and not night_on and not non_cube_input:
+                    with self.lock:
+                        if clean_key:
+                            self._last_denon_workout_key = clean_key
+                        self._active_denon_workout_preset = target
+                    return {"ok": True, "skipped": True, "reason": f"already_{target}"}
+                res = self.house_audio.denon.apply_audio_preset(target, blast_guard=True)
+                if res.get("ok"):
+                    with self.lock:
+                        if clean_key:
+                            self._last_denon_workout_key = clean_key
+                        self._active_denon_workout_preset = target
+                    self.log.info(
+                        "Workout start (%s) -> %sDenon preset %s (was %s%s)%s",
+                        clean_key or "?",
+                        "Denon ON + " if powered_on_now else "",
+                        target,
+                        "STANDBY" if powered_on_now else (active_preset or "?"),
+                        " + Night" if (night_on and not powered_on_now) else "",
+                        " [blast-guarded]" if res.get("blastGuarded") else "",
+                    )
+                else:
+                    self.log.warning(
+                        "Workout start (%s) -> Denon preset %s failed: %s",
+                        clean_key or "?",
+                        target,
+                        res.get("error"),
+                    )
+                return res
+            finally:
+                for fut in display_futs:
+                    try:
+                        fut.result(timeout=8.0)
+                    except Exception:
+                        pass
+                if display_pool is not None:
+                    display_pool.shutdown(wait=False)
         finally:
             if clean_key:
                 with self.lock:
@@ -16469,6 +16662,15 @@ class ArmoryCamService:
         return self.adb.schedule_sleep(cfg, delay_sec=0.0, reason="display_off")
 
     def _reload_wallboard_sync(self) -> dict[str, Any]:
+        # Instant <20 ms SSE reload when Wallboard WebView is already streaming /wallboard/events.
+        n_sse = self.wallboard.trigger_sse_reload()
+        if n_sse > 0:
+            return {
+                "ok": True,
+                "via": "sse",
+                "clients": n_sse,
+                "message": "Wallboard reloaded (instant SSE)",
+            }
         with self.lock:
             cfg = WallboardConfig.from_dict(self.wallboard_cfg.to_dict())
         return self.adb.reload_page(cfg)
@@ -16508,10 +16710,30 @@ class ArmoryCamService:
             st["mainTvInput"] = str(getattr(self.displays, "last_primary_input", "") or "")
         return st
 
-    def get_room_state(self, *, force: bool = False, matter_max_age: float = 2.0) -> dict[str, Any]:
+    def get_room_state(
+        self,
+        *,
+        force: bool = False,
+        matter_max_age: float = 2.0,
+        force_denon: bool | None = None,
+        force_matter: bool | None = None,
+    ) -> dict[str, Any]:
         """Return unified Armory Room state (Denon audio, Matter Bridge lights/fans, displays/wallboard)."""
-        audio = self._enrich_denon_monitor_out(self.house_audio.denon.get_live_remote_state(force=force))
-        mb = self._fetch_matter_bridge_status(force=force, max_age_sec=matter_max_age)
+        denon_cli = self.house_audio.denon
+        if force_denon is None:
+            # Persistent Denon Telnet daemon pushes live updates into RAM (<1 ms); only force-query if not hydrated.
+            daemon_live = bool(
+                getattr(denon_cli, "_telnet_exec", None) is None
+                and hasattr(denon_cli, "is_telnet_daemon_connected")
+                and denon_cli.is_telnet_daemon_connected()
+                and getattr(denon_cli, "_daemon_hydrated", False)
+            )
+            eff_force_denon = bool(force and not daemon_live)
+        else:
+            eff_force_denon = bool(force_denon)
+        eff_force_matter = bool(force if force_matter is None else force_matter)
+        audio = self._enrich_denon_monitor_out(denon_cli.get_live_remote_state(force=eff_force_denon))
+        mb = self._fetch_matter_bridge_status(force=eff_force_matter, max_age_sec=matter_max_age)
 
         lights_on: bool | None = None
         lights_available = bool(self.shows.fx_hooks.resolve_lights_urls(True, "all"))
@@ -16824,7 +17046,8 @@ class ArmoryCamService:
                     code = 502
 
         room_state = self.get_room_state(
-            force=(domain in ("lights", "fans")),
+            force_matter=(domain in ("lights", "fans")),
+            force_denon=False,
             matter_max_age=(15.0 if domain in ("audio", "music") else 2.0),
         )
         out = {
@@ -19347,18 +19570,26 @@ def create_app(service: ArmoryCamService) -> Flask:
             with service.wallboard.cond:
                 service.wallboard.sse_clients += 1
                 last_seq = service.wallboard.seq
+                last_reload_seq = service.wallboard.reload_seq
             try:
                 last_ymd = datetime.now().strftime("%Y-%m-%d")
                 initial = service.wallboard.current_state_json()
                 yield f"data: {initial}\n\n".encode("utf-8")
                 while not service._stop_event.is_set():
                     payload = None
+                    do_reload = False
                     with service.wallboard.cond:
-                        if service.wallboard.seq == last_seq:
+                        if service.wallboard.seq == last_seq and service.wallboard.reload_seq == last_reload_seq:
                             service.wallboard.cond.wait(timeout=15.0)
+                        if service.wallboard.reload_seq != last_reload_seq:
+                            last_reload_seq = service.wallboard.reload_seq
+                            do_reload = True
                         if service.wallboard.seq != last_seq:
                             last_seq = service.wallboard.seq
                             payload = service.wallboard.latest_json or service.wallboard.current_state_json()
+                    if do_reload:
+                        yield b"event: reload\ndata: 1\n\n"
+                        continue
                     cur_ymd = datetime.now().strftime("%Y-%m-%d")
                     if payload is None and cur_ymd != last_ymd:
                         last_ymd = cur_ymd

@@ -576,6 +576,7 @@ def _decode_chunk_keyframes(
 
             assert proc.stdout is not None
             buf = bytearray()
+            ac = _server_helpers()
             while True:
                 chunk = proc.stdout.read(frame_bytes * 8)
                 if not chunk:
@@ -586,7 +587,8 @@ def _decode_chunk_keyframes(
                         (SCAN_FRAME_H, SCAN_FRAME_W, 3)
                     ).copy()
                     del buf[:frame_bytes]
-                    frames.append(arr)
+                    if not ac.is_corrupt_h264_frame(arr):
+                        frames.append(arr)
             proc.wait(timeout=15)
             if timed_out[0]:
                 if try_cuda:
@@ -719,17 +721,28 @@ def _score_chunk_frames(
         first_bin, last_bin = sorted_bins[0], sorted_bins[-1]
         interior_first = sorted_bins[1]
         interior_last = sorted_bins[-2]
+        interior_first2 = sorted_bins[2] if len(sorted_bins) >= 5 else interior_first
+        interior_last2 = sorted_bins[-3] if len(sorted_bins) >= 5 else interior_last
         by_slug: dict[str, dict[int, dict[str, Any]]] = {}
         for row in samples:
             by_slug.setdefault(str(row["slug"]), {})[int(row["_bin_idx"])] = row
         for bmap in by_slug.values():
-            for edge_b, nb_b in ((first_bin, interior_first), (last_bin, interior_last)):
+            for edge_b, nb1_b, nb2_b in (
+                (first_bin, interior_first, interior_first2),
+                (last_bin, interior_last, interior_last2),
+            ):
                 erow = bmap.get(edge_b)
-                nrow = bmap.get(nb_b)
+                nrow = bmap.get(nb1_b)
+                n2row = bmap.get(nb2_b)
                 if erow is not None and nrow is not None:
                     ee = float(erow["energy"])
                     ne = float(nrow["energy"])
-                    if 1.35 <= ee <= 2.4 and ne < 0.75:
+                    ne2 = float(n2row["energy"]) if n2row is not None else ne
+                    # On real multi-minute raw chunks (>=10 bins), any isolated 1-bin spike strictly
+                    # on the 5-min .ts boundary with quiet interior neighbors is a seam decode glitch.
+                    if len(sorted_bins) >= 10 and ee >= 1.35 and ne < 0.65 and ne2 < 0.65:
+                        erow["energy"] = round(ne, 3)
+                    elif 1.35 <= ee <= 2.4 and ne < 0.75:
                         erow["energy"] = round(ne, 3)
     for row in samples:
         row.pop("_bin_idx", None)
@@ -962,13 +975,13 @@ def detect_persons_in_windows(
                         frm = _extract_frame_at_ms(chunks_by_slug.get(slug, ()), t_ms, ffmpeg_bin)
                         if frm is not None and frm.size > 0:
                             break
-                if frm is not None and frm.size > 0:
+                if frm is not None and frm.size > 0 and not _server_helpers().is_corrupt_h264_frame(frm):
                     batch_imgs.append(frm)
                     batch_ts.append(t_ms)
 
             if not batch_imgs:
                 continue
-            preds = mdl.predict(batch_imgs, device=dev, imgsz=640, conf=0.35, batch=16, verbose=False)
+            preds = mdl.predict(batch_imgs, device=dev, imgsz=640, conf=0.42, batch=16, verbose=False)
             max_people = 0
             max_conf = 0.0
             max_score = 0.0
@@ -991,8 +1004,8 @@ def detect_persons_in_windows(
                     x0, y0, x1, y1 = xyxy[b_idx]
                     area_frac = max(0.0, float((x1 - x0) * (y1 - y0))) / img_area
                     b_conf = float(confs[b_idx])
-                    good_kps = int(np.sum(kp_conf[b_idx] >= 0.30)) if (kp_conf is not None and b_idx < len(kp_conf)) else 0
-                    if area_frac >= 0.004 and (b_conf >= 0.55 or good_kps >= 3):
+                    good_kps = int(np.sum(kp_conf[b_idx] >= 0.38)) if (kp_conf is not None and b_idx < len(kp_conf)) else 0
+                    if area_frac >= 0.005 and (b_conf >= 0.62 or (b_conf >= 0.48 and good_kps >= 5)):
                         valid_count += 1
                         f_score = b_conf * (0.45 + 0.55 * min(1.0, area_frac / 0.08))
                         if f_score > frame_best_score:
@@ -1008,7 +1021,8 @@ def detect_persons_in_windows(
                         best_ts = t_ms
                     elif frame_best_conf > max_conf:
                         max_conf = frame_best_conf
-            if max_people > 0:
+            # Require either >=0.62 peak confidence or >=2 positive frames so single-frame purple-LED rack ghosts never tag Person
+            if max_people > 0 and (max_conf >= 0.62 or len(pos_ts) >= 2):
                 win["personDetected"] = True
                 win["personCount"] = int(max_people)
                 win["personMaxConf"] = round(float(max_conf), 3)
