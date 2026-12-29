@@ -10040,41 +10040,58 @@ class ShowDirector:
             self._armed_state = self._empty_armed_state()
         if was_armed:
             self._broadcast_stage_event("stage_stop", runId=rid, showId="")
+            tasks: list[Callable[[], None]] = []
             if restore_wallboard:
-                try:
-                    self._restore_wallboard_tv(force_stop_youtube=False)
-                except Exception:
-                    pass
+                def _do_wb() -> None:
+                    try:
+                        self._restore_wallboard_tv(force_stop_youtube=False)
+                    except Exception:
+                        pass
+                tasks.append(_do_wb)
                 if (
                     (hisense_native or self.has_stage_client("hisense"))
                     and self.displays is not None
                     and self.adb is not None
                 ):
+                    def _do_hisense() -> None:
+                        try:
+                            h_host = str(self.displays.get_config().primary.host or "").strip()
+                            h_port = int(self.displays.get_config().primary.adb_port or 5555)
+                            h_ser = f"{h_host}:{h_port}" if (h_host and ":" not in h_host) else h_host
+                            if h_ser:
+                                st_h, _ = self.adb._connect_and_status(h_ser)
+                                if st_h == "device":
+                                    self.adb._run(["-s", h_ser, "shell", "am force-stop com.froriep.armorywallboard"], timeout=4.0)
+                            self.displays._control_primary("hdmi2")
+                        except Exception:
+                            pass
+                    tasks.append(_do_hisense)
+            if cube_launched and cube_ser and self.adb is not None:
+                def _do_cube() -> None:
                     try:
-                        h_host = str(self.displays.get_config().primary.host or "").strip()
-                        h_port = int(self.displays.get_config().primary.adb_port or 5555)
-                        h_ser = f"{h_host}:{h_port}" if (h_host and ":" not in h_host) else h_host
-                        if h_ser:
-                            st_h, _ = self.adb._connect_and_status(h_ser)
-                            if st_h == "device":
-                                self.adb._run(["-s", h_ser, "shell", "am force-stop com.froriep.armorywallboard"], timeout=4.0)
-                                if hasattr(self.adb, "disconnect_serial"):
-                                    self.adb.disconnect_serial(h_ser)
-                        self.displays._control_primary("hdmi2")
+                        st, _ = self.adb._connect_and_status(cube_ser)
+                        if st == "device":
+                            self.adb._run(
+                                ["-s", cube_ser, "shell", "input keyevent 4; am force-stop com.froriep.armorywallboard"],
+                                timeout=4.0,
+                            )
                     except Exception:
                         pass
-            if cube_launched and cube_ser and self.adb is not None:
-                try:
-                    st, _ = self.adb._connect_and_status(cube_ser)
-                    if st == "device":
-                        self.adb._run(["-s", cube_ser, "shell", "input", "keyevent", "4"], timeout=4.0)
-                        self.adb._run(["-s", cube_ser, "shell", "am", "force-stop", "com.froriep.armorywallboard"], timeout=4.0)
-                except Exception:
-                    pass
-                finally:
-                    if hasattr(self.adb, "disconnect_serial"):
+                    finally:
+                        if hasattr(self.adb, "disconnect_serial"):
+                            try:
+                                self.adb.disconnect_serial(cube_ser)
+                            except Exception:
+                                pass
+                tasks.append(_do_cube)
+            if len(tasks) == 1:
+                tasks[0]()
+            elif len(tasks) > 1:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=len(tasks)) as pool:
+                    futs = [pool.submit(fn) for fn in tasks]
+                    for fut in futs:
                         try:
-                            self.adb.disconnect_serial(cube_ser)
+                            fut.result(timeout=8.0)
                         except Exception:
                             pass
         return {"ok": True, "disarmed": was_armed, "armed": self.armed_status_dict()}

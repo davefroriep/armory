@@ -736,6 +736,7 @@ class YtMusicManager:
         self.recent_path = (self.root_dir / "music_recent_openers.json") if self.root_dir is not None else None
         self.taste_path = (self.root_dir / "music_taste.json") if self.root_dir is not None else None
         self.settings_path = (self.root_dir / "music_settings.json") if self.root_dir is not None else None
+        self.prebaked_path = (self.root_dir / "music_prebaked_mix.json") if self.root_dir is not None else None
         self.app_exe = Path(app_exe) if app_exe is not None else DEFAULT_YT_MUSIC_EXE
         self._secrets_path = secrets_path or DEFAULT_SECRETS_PATH
         self._http_req = http_req or _default_http_req
@@ -754,6 +755,8 @@ class YtMusicManager:
         self._mix_inflight: bool = False
         self._last_mix_ts: float = 0.0
         self._last_mix_res: dict[str, Any] | None = None
+        self._prebaked_mix: dict[str, Any] | None = None
+        self._prebake_inflight: bool = False
         self._autofill_inflight: bool = False
         self._last_autofill_ts: float = 0.0
         self._cleared_queue_ts: float = 0.0
@@ -783,6 +786,9 @@ class YtMusicManager:
         self._load_target()
         self._load_recent_openers()
         self._load_playlists()
+        self._load_prebaked_mix()
+        if allow_network and self._cube is not None:
+            self._schedule_prebake_gym_mix(delay_sec=18.0)
         self._load_taste()
         self._load_settings()
         self._seed_cube_meta_from_playlists()
@@ -3361,11 +3367,39 @@ class YtMusicManager:
                     return out
                 return {**res, "provider": "youtube_cube"}
 
-            # 3) Empty / Open Gym Option B / Generic workout vibe -> fresh varied Gemini mix in ONE atomic setPlaylist
+            # 3) Empty / Open Gym / Generic workout vibe -> consume instant pre-baked mix when available!
+            is_generic_mix = (
+                not clean_q
+                or clean_q.lower() in ("music", "workout", "workout music", "workout music mix", "gym", "gym music", "gym mix")
+            )
+            if is_generic_mix and not force_ai_mix:
+                pre = self._pop_fresh_prebaked_mix()
+                if pre is not None:
+                    pre_vids = list(pre.get("vids") or [])
+                    pre_title = str(pre.get("title") or "Gym Mix")
+                    start_res = self._cube.play_playlist(pre_vids)
+                    if start_res.get("ok"):
+                        self._record_opener(pre_vids[0])
+                        self._schedule_prebake_gym_mix(delay_sec=4.0)
+                        out = {
+                            "ok": True,
+                            "provider": "youtube_cube",
+                            "mode": "prebaked_mix",
+                            "videoId": pre_vids[0],
+                            "title": pre_title,
+                            "total": len(pre_vids),
+                            "message": f"Playing {pre_title} mix on Cube YouTube",
+                        }
+                        with self._lock:
+                            self._last_mix_ts = time.monotonic()
+                            self._last_mix_res = dict(out)
+                        return out
+                    return {**start_res, "provider": "youtube_cube"}
+
             with self._lock:
                 vibe_idx = self._vibe_idx
                 self._vibe_idx = (self._vibe_idx + 1) % len(DEFAULT_GYM_MIX_VIBES)
-            if clean_q and clean_q.lower() not in ("music", "workout", "workout music", "workout music mix", "gym", "gym music", "gym mix"):
+            if not is_generic_mix:
                 vibe_prompt = f"{clean_q} — high-energy gym workout songs with great official or iconic live music videos"
             else:
                 vibe_prompt = DEFAULT_GYM_MIX_VIBES[vibe_idx]
@@ -3394,19 +3428,43 @@ class YtMusicManager:
             if not all_vids:
                 return {"ok": False, "provider": "youtube_cube", "error": "Could not resolve any YouTube tracks"}
 
-            # Pad 12-track AI mix up to 50 scrollable tracks using YouTube Music Watch Radio (~1s, zero extra Gemini calls)
-            if len(all_vids) < 50 and self._can_radio_autofill():
+            # Fast start: launch initial 12 AI tracks immediately and append Watch Radio tracks in background
+            # when async_fill=True and Cube supports atomic append_videos (saves 1-2 s before track 1 plays!).
+            can_async_radio = bool(
+                async_fill
+                and len(all_vids) < 50
+                and self._can_radio_autofill()
+                and hasattr(self._cube, "append_videos")
+            )
+            if not can_async_radio and len(all_vids) < 50 and self._can_radio_autofill():
                 radio_extra = self._fetch_radio_tracks(all_vids[0], limit=60, exclude=set(all_vids))
                 for rt in radio_extra:
                     if len(all_vids) >= 50:
                         break
                     all_vids.append(rt["videoId"])
 
-            # ONE single setPlaylist call loads the whole queue atomically -> zero "Video added" corner toasts!
+            # ONE single setPlaylist call loads the initial queue atomically -> zero "Video added" corner toasts!
             start_res = self._cube.play_playlist(all_vids)
             if not start_res.get("ok"):
                 return {**start_res, "provider": "youtube_cube"}
             self._record_opener(all_vids[0])
+            if can_async_radio:
+                seed_vid = all_vids[0]
+                excl_vids = set(all_vids)
+                need_n = max(0, 50 - len(all_vids))
+
+                def _bg_radio_pad() -> None:
+                    try:
+                        extra = self._fetch_radio_tracks(seed_vid, limit=60, exclude=excl_vids)
+                        add_ids = [rt["videoId"] for rt in extra[:need_n] if rt.get("videoId")]
+                        if add_ids:
+                            self._cube.append_videos(add_ids)
+                    except Exception:
+                        pass
+
+                threading.Thread(target=_bg_radio_pad, name="armory-music-radio-pad", daemon=True).start()
+            if is_generic_mix:
+                self._schedule_prebake_gym_mix(delay_sec=8.0)
             out = {
                 "ok": True,
                 "provider": "youtube_cube",
@@ -3423,3 +3481,114 @@ class YtMusicManager:
         finally:
             with self._lock:
                 self._mix_inflight = False
+
+    def _load_prebaked_mix(self) -> None:
+        if self.prebaked_path is None or not self.prebaked_path.is_file():
+            return
+        try:
+            raw = json.loads(self.prebaked_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and isinstance(raw.get("vids"), list) and len(raw["vids"]) >= 4:
+                if (time.time() - float(raw.get("builtAt") or 0)) < 86400.0:
+                    with self._lock:
+                        self._prebaked_mix = raw
+        except Exception:
+            pass
+
+    def _save_prebaked_mix(self, rec: dict[str, Any] | None) -> None:
+        if self.prebaked_path is None:
+            return
+        try:
+            if rec is None:
+                self.prebaked_path.unlink(missing_ok=True)
+            else:
+                self.prebaked_path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = self.prebaked_path.with_suffix(".tmp")
+                tmp.write_text(json.dumps(rec, indent=2), encoding="utf-8")
+                tmp.replace(self.prebaked_path)
+        except Exception:
+            pass
+
+    def _pop_fresh_prebaked_mix(self) -> dict[str, Any] | None:
+        with self._lock:
+            rec = self._prebaked_mix
+            if not isinstance(rec, dict):
+                return None
+            if (time.time() - float(rec.get("builtAt") or 0)) >= 86400.0:
+                self._prebaked_mix = None
+                return None
+            vids = [str(v) for v in (rec.get("vids") or []) if str(v).strip()]
+            if len(vids) < 4:
+                self._prebaked_mix = None
+                return None
+            self._prebaked_mix = None
+        self._save_prebaked_mix(None)
+        return {**rec, "vids": vids}
+
+    def _prebake_gym_mix_sync(self) -> dict[str, Any] | None:
+        if self._cube is None or not self._allow_radio_autofill:
+            return None
+        with self._lock:
+            if self._prebake_inflight:
+                return None
+            if (
+                isinstance(self._prebaked_mix, dict)
+                and (time.time() - float(self._prebaked_mix.get("builtAt") or 0)) < 43200.0
+                and len(self._prebaked_mix.get("vids") or []) >= 6
+            ):
+                return self._prebaked_mix
+            self._prebake_inflight = True
+            vibe_idx = self._vibe_idx
+            self._vibe_idx = (self._vibe_idx + 1) % len(DEFAULT_GYM_MIX_VIBES)
+            recent = set(self._recent_openers)
+        try:
+            vibe_prompt = DEFAULT_GYM_MIX_VIBES[vibe_idx]
+            specs: list[tuple[str, str]] = []
+            try:
+                ai_res = self._run_ai_generate(vibe_prompt, 12)
+                raw_tracks = (ai_res.get("tracks") if isinstance(ai_res, dict) else None) or []
+                for rt in raw_tracks[:12]:
+                    if isinstance(rt, dict) and str(rt.get("title") or "").strip():
+                        specs.append((str(rt.get("title") or "").strip(), str(rt.get("artist") or "").strip()))
+                random.shuffle(specs)
+            except Exception:
+                specs = []
+            all_vids, initial_title, _ = self._resolve_specs_parallel(specs, recent=recent, max_tracks=12, prefer_cube=True)
+            if not all_vids:
+                fb_list = list(FALLBACK_GYM_SEARCHES)
+                random.shuffle(fb_list)
+                all_vids, initial_title, _ = self._resolve_specs_parallel(
+                    [(q_s, "") for q_s in fb_list], recent=recent, max_tracks=6, prefer_cube=True
+                )
+            if not all_vids:
+                return None
+            if len(all_vids) < 50 and self._can_radio_autofill():
+                radio_extra = self._fetch_radio_tracks(all_vids[0], limit=60, exclude=set(all_vids))
+                for rt in radio_extra:
+                    if len(all_vids) >= 50:
+                        break
+                    all_vids.append(rt["videoId"])
+            rec = {
+                "vids": all_vids,
+                "title": initial_title or "Gym Mix",
+                "builtAt": time.time(),
+            }
+            with self._lock:
+                self._prebaked_mix = rec
+            self._save_prebaked_mix(rec)
+            return rec
+        except Exception:
+            return None
+        finally:
+            with self._lock:
+                self._prebake_inflight = False
+
+    def _schedule_prebake_gym_mix(self, delay_sec: float = 10.0) -> None:
+        if self._cube is None or not self._allow_radio_autofill:
+            return
+
+        def _run() -> None:
+            if delay_sec > 0:
+                time.sleep(delay_sec)
+            self._prebake_gym_mix_sync()
+
+        threading.Thread(target=_run, name="armory-music-prebake", daemon=True).start()

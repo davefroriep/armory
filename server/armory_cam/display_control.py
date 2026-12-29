@@ -1379,7 +1379,10 @@ class GymDisplayController:
         self._spin_last_sync_mono: float = 0.0
         self._close_gym_until_mono: float = 0.0
         self.last_denon_monitor_out: str = ""
+        self._denon_monitor_confirmed_mono: float = 0.0
         self.last_primary_input: str = ""
+        self._primary_adb_lock = threading.Lock()
+        self._primary_disconnect_timer: threading.Timer | None = None
         self._last_music_station_id: str = ""
         self._state_dir = Path(state_dir) if state_dir is not None else None
         self._ip_ctrl_state_path = (self._state_dir / "denon_ip_control_state.json") if self._state_dir else None
@@ -1768,6 +1771,7 @@ class GymDisplayController:
                 if "radioMonitorOut" in fields:
                     if str(fields.get("radioMonitorOut") or "").strip().upper() == m:
                         self.last_denon_monitor_out = m
+                        self._denon_monitor_confirmed_mono = time.monotonic()
                         return {"ok": True, "monitorOut": m, "via": "noop_already_set"}
                     fields["radioMonitorOut"] = m
                     encoded = urllib.parse.urlencode(fields).encode("ascii")
@@ -1779,6 +1783,7 @@ class GymDisplayController:
                     )
                     if pcode < 400:
                         self.last_denon_monitor_out = m
+                        self._denon_monitor_confirmed_mono = time.monotonic()
                         return {"ok": True, "monitorOut": m, "via": "s_video.asp"}
         except Exception:
             pass
@@ -1793,6 +1798,7 @@ class GymDisplayController:
         res = self.denon.send_command(cmd)
         if res.get("ok"):
             self.last_denon_monitor_out = m
+            self._denon_monitor_confirmed_mono = time.monotonic()
         return {**res, "monitorOut": m, "via": "direct"}
 
     def sync_denon_monitor_for_spin(
@@ -1813,6 +1819,12 @@ class GymDisplayController:
         else:
             spin_on = False
         target = "AUTO" if spin_on else (cfg.primary_denon_monitor if cfg.primary_denon_monitor in ("1", "2") else "1")
+        if (
+            self._allow_network
+            and self.last_denon_monitor_out == target
+            and (time.monotonic() - self._denon_monitor_confirmed_mono) < 15.0
+        ):
+            return {"ok": True, "monitorOut": target, "via": "cached_noop"}
         return self.set_denon_monitor_out(target, allow_blind_fallback=allow_blind_fallback)
 
     def poll_spin_power_sync(self, *, force_recheck_sec: float = 300.0) -> dict[str, Any]:
@@ -1991,6 +2003,76 @@ class GymDisplayController:
                         pass
         return {"ok": any(bool(v.get("ok")) for v in results.values()), "results": results}
 
+    def _is_real_adb_net(self) -> bool:
+        return bool(
+            self._allow_network
+            and self.adb is not None
+            and getattr(self.adb, "_runner", None) == getattr(self.adb, "_default_runner", None)
+        )
+
+    def _cancel_primary_idle_disconnect(self) -> None:
+        with self._lock:
+            t = self._primary_disconnect_timer
+            self._primary_disconnect_timer = None
+        if t is not None:
+            try:
+                t.cancel()
+            except Exception:
+                pass
+
+    def _schedule_primary_idle_disconnect(self, ser: str, delay_sec: float = 25.0) -> None:
+        if not ser or not self._is_real_adb_net() or self.adb is None or not hasattr(self.adb, "disconnect_serial"):
+            return
+        self._cancel_primary_idle_disconnect()
+
+        def _disc() -> None:
+            if not self._primary_adb_lock.acquire(blocking=False):
+                return
+            try:
+                with self._lock:
+                    self._primary_disconnect_timer = None
+                self.adb.disconnect_serial(ser)
+            except Exception:
+                pass
+            finally:
+                self._primary_adb_lock.release()
+
+        t = threading.Timer(delay_sec, _disc)
+        t.daemon = True
+        with self._lock:
+            self._primary_disconnect_timer = t
+        t.start()
+
+    def _sync_denon_monitor_for_spin_async(self, *, spin_expected_on: bool | None = None) -> dict[str, Any]:
+        if not self._allow_network:
+            return self.sync_denon_monitor_for_spin(spin_expected_on=spin_expected_on)
+        threading.Thread(
+            target=self.sync_denon_monitor_for_spin,
+            kwargs={"spin_expected_on": spin_expected_on},
+            name="armory-denon-mon-sync",
+            daemon=True,
+        ).start()
+        return {"ok": True, "queued": True}
+
+    def _connect_primary_fast(self, cfg: Any, ser: str) -> tuple[str, str, bool]:
+        """Connect to Hisense ADB with fast 450 ms TCP pre-check so cold standby fires WoL immediately."""
+        real_net = self._is_real_adb_net()
+        wol_sent = False
+        if real_net and cfg.mac and self._wol_sender is not None and not _tcp_port_reachable(cfg.host, cfg.adb_port, 0.45):
+            self._wol_sender(cfg.mac)
+            wol_sent = True
+            for _ in range(3):
+                self._sleep(1.0)
+                if _tcp_port_reachable(cfg.host, cfg.adb_port, 0.45):
+                    break
+        st, detail = self._connect_adb_status(ser, reset_offline=wol_sent)
+        if st != "device" and cfg.mac and self._wol_sender is not None:
+            self._wol_sender(cfg.mac)
+            wol_sent = True
+            self._sleep(0.8)
+            st, detail = self._connect_adb_status(ser, reset_offline=True)
+        return st, detail, wol_sent
+
     def _control_primary(self, action: str) -> dict[str, Any]:
         cfg = self.get_config().primary
         if not cfg.enabled:
@@ -1999,119 +2081,158 @@ class GymDisplayController:
         if not ser or self.adb is None:
             return {"ok": False, "target": "tv", "action": action, "error": "Main TV IP or ADB missing"}
 
-        if action == "on":
-            st, detail = self.adb._connect_and_status(ser)
-            if st != "device" and cfg.mac and self._wol_sender is not None:
-                self._wol_sender(cfg.mac)
-                self._sleep(0.8)
-                st, detail = self.adb._connect_and_status(ser)
-            if st != "device":
-                return {"ok": False, "target": "tv", "action": action, "state": st, "error": f"ADB {st}: {detail}"}
-            self._ensure_no_deep_sleep(ser)
-            rc, out, err = self.adb._run(["-s", ser, "shell", "input", "keyevent", "224"], timeout=4.0)
-            if rc == 0:
-                with self._lock:
-                    self._primary_last_cmd_ms = int(time.time() * 1000)
-                    self._primary_idle_since_ms = None
-                    self._primary_idle_polls = 0
-            return {
-                "ok": rc == 0,
-                "target": "tv",
-                "action": "on",
-                "serial": ser,
-                "message": "TV woken (discrete KEYCODE_WAKEUP)" if rc == 0 else (err or out).strip(),
-            }
+        real_net = self._is_real_adb_net()
+        self._cancel_primary_idle_disconnect()
+        with self._primary_adb_lock:
+            if action == "on":
+                st, detail, _ = self._connect_primary_fast(cfg, ser)
+                if st != "device":
+                    return {"ok": False, "target": "tv", "action": action, "state": st, "error": f"ADB {st}: {detail}"}
+                self._ensure_no_deep_sleep(ser)
+                rc, out, err = self.adb._run(["-s", ser, "shell", "input", "keyevent", "224"], timeout=4.0)
+                if rc == 0:
+                    with self._lock:
+                        self._primary_last_cmd_ms = int(time.time() * 1000)
+                        self._primary_idle_since_ms = None
+                        self._primary_idle_polls = 0
+                self._schedule_primary_idle_disconnect(ser)
+                return {
+                    "ok": rc == 0,
+                    "target": "tv",
+                    "action": "on",
+                    "serial": ser,
+                    "message": "TV woken (discrete KEYCODE_WAKEUP)" if rc == 0 else (err or out).strip(),
+                }
 
-        if action == "off":
-            st, detail = self.adb._connect_and_status(ser)
-            if st != "device":
-                return {"ok": False, "target": "tv", "action": action, "state": st, "error": f"ADB {st}: {detail}"}
-            self._ensure_no_deep_sleep(ser)
-            rc, out, err = self.adb._run(["-s", ser, "shell", "input", "keyevent", "223"], timeout=4.0)
-            if rc == 0:
-                with self._lock:
-                    self._primary_idle_since_ms = None
-                    self._primary_idle_polls = 0
-                self._sleep(0.25)
-                if hasattr(self.adb, "disconnect_serial"):
-                    self.adb.disconnect_serial(ser)
-            return {
-                "ok": rc == 0,
-                "target": "tv",
-                "action": "off",
-                "serial": ser,
-                "message": "TV put to sleep (discrete KEYCODE_SLEEP)" if rc == 0 else (err or out).strip(),
-            }
-
-        if action in ("home", "hisense"):
-            st, detail = self.adb._connect_and_status(ser)
-            if st != "device" and cfg.mac and self._wol_sender is not None:
-                self._wol_sender(cfg.mac)
-                self._sleep(0.8)
+            if action == "off":
+                if real_net and not _tcp_port_reachable(cfg.host, cfg.adb_port, 0.45):
+                    with self._lock:
+                        self._primary_idle_since_ms = None
+                        self._primary_idle_polls = 0
+                    return {
+                        "ok": True,
+                        "target": "tv",
+                        "action": "off",
+                        "serial": ser,
+                        "alreadyAsleep": True,
+                        "message": "TV already asleep",
+                    }
                 st, detail = self.adb._connect_and_status(ser)
-            if st != "device":
-                return {"ok": False, "target": "tv", "action": "home", "state": st, "error": f"ADB {st}: {detail}"}
-            self._ensure_no_deep_sleep(ser)
-            self.adb._run(["-s", ser, "shell", "input", "keyevent", "224"], timeout=4.0)
-            self._sleep(0.25)
-            rc, out, err = self.adb._run(
-                ["-s", ser, "shell", "input", "keyevent", "3"],
-                timeout=4.0,
-            )
-            if rc == 0:
-                with self._lock:
-                    self._primary_last_cmd_ms = int(time.time() * 1000)
-                    self._primary_idle_since_ms = None
-                    self._primary_idle_polls = 0
-                    self.last_primary_input = "home"
-            return {
-                "ok": rc == 0,
-                "target": "tv",
-                "action": "home",
-                "keycode": "3",
-                "message": "Switched TV to Hisense Home (KEYCODE_HOME)" if rc == 0 else (err or out).strip(),
-            }
+                if st != "device":
+                    return {"ok": False, "target": "tv", "action": action, "state": st, "error": f"ADB {st}: {detail}"}
+                try:
+                    if real_net:
+                        rc, out, err = self.adb._run(
+                            ["-s", ser, "shell", "nohup input keyevent 223 >/dev/null 2>&1 &"],
+                            timeout=2.5,
+                        )
+                    else:
+                        rc, out, err = self.adb._run(["-s", ser, "shell", "input", "keyevent", "223"], timeout=4.0)
+                    if rc == 0:
+                        with self._lock:
+                            self._primary_idle_since_ms = None
+                            self._primary_idle_polls = 0
+                        self._sleep(0.15)
+                finally:
+                    if hasattr(self.adb, "disconnect_serial"):
+                        try:
+                            self.adb.disconnect_serial(ser)
+                        except Exception:
+                            pass
+                return {
+                    "ok": rc == 0,
+                    "target": "tv",
+                    "action": "off",
+                    "serial": ser,
+                    "message": "TV put to sleep (discrete KEYCODE_SLEEP)" if rc == 0 else (err or out).strip(),
+                }
 
-        if action in ("hdmi1", "pc", "hdmi2", "firetv"):
-            is_hdmi1 = action in ("hdmi1", "pc")
-            input_id = cfg.hdmi_optiplex_input if is_hdmi1 else cfg.hdmi_denon_input
-            if not input_id:
-                return {"ok": False, "target": "tv", "action": action, "error": "HDMI input ID not configured"}
-            keycode = resolve_hdmi_keyevent(input_id, "243" if is_hdmi1 else "244")
-            st, detail = self.adb._connect_and_status(ser)
-            if st != "device" and cfg.mac and self._wol_sender is not None:
-                self._wol_sender(cfg.mac)
-                self._sleep(0.8)
-                st, detail = self.adb._connect_and_status(ser)
-            if st != "device":
-                return {"ok": False, "target": "tv", "action": action, "state": st, "error": f"ADB {st}: {detail}"}
-            self._ensure_no_deep_sleep(ser)
-            self.adb._run(["-s", ser, "shell", "input", "keyevent", "224"], timeout=4.0)
-            self._sleep(0.25)
-            rc, out, err = self.adb._run(
-                ["-s", ser, "shell", "input", "keyevent", keycode],
-                timeout=4.0,
-            )
-            if rc == 0:
+            if action in ("home", "hisense"):
+                st, detail, wol_sent = self._connect_primary_fast(cfg, ser)
+                if st != "device":
+                    return {"ok": False, "target": "tv", "action": "home", "state": st, "error": f"ADB {st}: {detail}"}
+                now_ms = int(time.time() * 1000)
                 with self._lock:
-                    self._primary_last_cmd_ms = int(time.time() * 1000)
-                    self._primary_idle_since_ms = None
-                    self._primary_idle_polls = 0
-                    self.last_primary_input = "hdmi1" if is_hdmi1 else "hdmi2"
-            denon_res = self.sync_denon_monitor_for_spin() if (rc == 0 and not is_hdmi1) else None
-            return {
-                "ok": rc == 0,
-                "target": "tv",
-                "action": action,
-                "keycode": keycode,
-                "inputId": input_id,
-                **({"denonMonitor": denon_res} if denon_res is not None else {}),
-                "message": (
-                    f"Switched TV to {'HDMI 1 (PC)' if is_hdmi1 else 'HDMI 2 (Fire TV)'} (keyevent {keycode})"
-                    if rc == 0
-                    else (err or out).strip()
-                ),
-            }
+                    recently_active = (now_ms - self._primary_last_cmd_ms) < 1_200_000 and self._primary_last_cmd_ms > 0
+                if wol_sent or not recently_active:
+                    self.adb._run(["-s", ser, "shell", "input", "keyevent", "224"], timeout=4.0)
+                    self._sleep(0.2)
+                if real_net:
+                    rc, out, err = self.adb._run(
+                        ["-s", ser, "shell", "am start -a android.intent.action.MAIN -c android.intent.category.HOME"],
+                        timeout=3.0,
+                    )
+                    if rc != 0:
+                        rc, out, err = self.adb._run(
+                            ["-s", ser, "shell", "nohup input keyevent 3 >/dev/null 2>&1 &"],
+                            timeout=3.0,
+                        )
+                else:
+                    rc, out, err = self.adb._run(
+                        ["-s", ser, "shell", "input", "keyevent", "3"],
+                        timeout=4.0,
+                    )
+                if rc == 0:
+                    with self._lock:
+                        self._primary_last_cmd_ms = int(time.time() * 1000)
+                        self._primary_idle_since_ms = None
+                        self._primary_idle_polls = 0
+                        self.last_primary_input = "home"
+                self._schedule_primary_idle_disconnect(ser)
+                return {
+                    "ok": rc == 0,
+                    "target": "tv",
+                    "action": "home",
+                    "keycode": "3",
+                    "message": "Switched TV to Hisense Home (KEYCODE_HOME)" if rc == 0 else (err or out).strip(),
+                }
+
+            if action in ("hdmi1", "pc", "hdmi2", "firetv"):
+                is_hdmi1 = action in ("hdmi1", "pc")
+                input_id = cfg.hdmi_optiplex_input if is_hdmi1 else cfg.hdmi_denon_input
+                if not input_id:
+                    return {"ok": False, "target": "tv", "action": action, "error": "HDMI input ID not configured"}
+                keycode = resolve_hdmi_keyevent(input_id, "243" if is_hdmi1 else "244")
+                st, detail, wol_sent = self._connect_primary_fast(cfg, ser)
+                if st != "device":
+                    return {"ok": False, "target": "tv", "action": action, "state": st, "error": f"ADB {st}: {detail}"}
+                now_ms = int(time.time() * 1000)
+                with self._lock:
+                    recently_active = (now_ms - self._primary_last_cmd_ms) < 1_200_000 and self._primary_last_cmd_ms > 0
+                if wol_sent or not recently_active:
+                    self.adb._run(["-s", ser, "shell", "input", "keyevent", "224"], timeout=4.0)
+                    self._sleep(0.2)
+                if real_net:
+                    rc, out, err = self.adb._run(
+                        ["-s", ser, "shell", f"nohup input keyevent {keycode} >/dev/null 2>&1 &"],
+                        timeout=3.0,
+                    )
+                else:
+                    rc, out, err = self.adb._run(
+                        ["-s", ser, "shell", "input", "keyevent", keycode],
+                        timeout=4.0,
+                    )
+                if rc == 0:
+                    with self._lock:
+                        self._primary_last_cmd_ms = int(time.time() * 1000)
+                        self._primary_idle_since_ms = None
+                        self._primary_idle_polls = 0
+                        self.last_primary_input = "hdmi1" if is_hdmi1 else "hdmi2"
+                self._schedule_primary_idle_disconnect(ser)
+                denon_res = self._sync_denon_monitor_for_spin_async() if (rc == 0 and not is_hdmi1) else None
+                return {
+                    "ok": rc == 0,
+                    "target": "tv",
+                    "action": action,
+                    "keycode": keycode,
+                    "inputId": input_id,
+                    **({"denonMonitor": denon_res} if denon_res is not None else {}),
+                    "message": (
+                        f"Switched TV to {'HDMI 1 (PC)' if is_hdmi1 else 'HDMI 2 (Fire TV)'} (keyevent {keycode})"
+                        if rc == 0
+                        else (err or out).strip()
+                    ),
+                }
 
         return {"ok": False, "target": "tv", "action": action, "error": f"Unsupported action: {action}"}
 
@@ -2569,13 +2690,23 @@ class GymDisplayController:
             }
 
         if action == "off":
-            self._ensure_no_deep_sleep(ser)
-            self.adb._run(["-s", ser, "shell", "input", "keyevent", "127"], timeout=4.0)
-            self._sleep(0.15)
             yt_cleanup = self._clear_stale_adb_youtube_task(ser, only_if_not_playing=False)
-            # Stop YouTube cleanly (preserves login) so HDMI-CEC wakes can never auto-resume music.
-            self.adb._run(["-s", ser, "shell", "am", "force-stop", YOUTUBE_TV_PACKAGE], timeout=4.0)
-            rc, out, err = self.adb._run(["-s", ser, "shell", "input", "keyevent", "223"], timeout=4.0)
+            # Combine pause + YouTube force-stop + sleep into one ADB shell call (preserves login, prevents CEC auto-resume).
+            if self._is_real_adb_net():
+                rc, out, err = self.adb._run(
+                    [
+                        "-s",
+                        ser,
+                        "shell",
+                        f"input keyevent 127; am force-stop {YOUTUBE_TV_PACKAGE}; input keyevent 223",
+                    ],
+                    timeout=5.0,
+                )
+            else:
+                self.adb._run(["-s", ser, "shell", "input", "keyevent", "127"], timeout=4.0)
+                self._sleep(0.15)
+                self.adb._run(["-s", ser, "shell", "am", "force-stop", YOUTUBE_TV_PACKAGE], timeout=4.0)
+                rc, out, err = self.adb._run(["-s", ser, "shell", "input", "keyevent", "223"], timeout=4.0)
             return {
                 "ok": rc == 0,
                 "target": "cube",
@@ -2610,7 +2741,6 @@ class GymDisplayController:
         }
         if action in nav_keys:
             kc, kc_name = nav_keys[action]
-            self._ensure_no_deep_sleep(ser)
             rc, out, err = self.adb._run(["-s", ser, "shell", "input", "keyevent", kc], timeout=4.0)
             return {
                 "ok": rc == 0,
@@ -2800,10 +2930,24 @@ class GymDisplayController:
         if low == "play" or low.startswith("play:"):
             q_over = raw_act.split(":", 1)[1].strip() if ":" in raw_act else ""
             if self.denon is not None:
-                self._control_avr("on")
-                self._apply_music_5ch(blast_guard=True)
-                self.sync_denon_monitor_for_spin()
-            res = self._launch_cube_music(query_override=q_over or None)
+                def _prep_denon_music() -> None:
+                    try:
+                        self._control_avr("on")
+                        self._apply_music_5ch(blast_guard=True)
+                        self._sync_denon_monitor_for_spin_async()
+                    except Exception:
+                        pass
+
+                if self._allow_network:
+                    t_avr = threading.Thread(target=_prep_denon_music, name="armory-play-denon", daemon=True)
+                    t_avr.start()
+                    res = self._launch_cube_music(query_override=q_over or None)
+                    t_avr.join(timeout=3.0)
+                else:
+                    _prep_denon_music()
+                    res = self._launch_cube_music(query_override=q_over or None)
+            else:
+                res = self._launch_cube_music(query_override=q_over or None)
             if res.get("ok"):
                 now_ms = int(time.time() * 1000)
                 with self._lock:
@@ -2971,7 +3115,7 @@ class GymDisplayController:
                     if sync_denon:
                         self._spin_last_sync_mono = time.monotonic()
                 denon_res = (
-                    self.sync_denon_monitor_for_spin(spin_expected_on=True)
+                    self._sync_denon_monitor_for_spin_async(spin_expected_on=True)
                     if sync_denon
                     else {"ok": True, "skipped": True, "reason": "Skipped Denon monitor sync"}
                 )
@@ -2996,7 +3140,7 @@ class GymDisplayController:
                     self._spin_last_power_on = False
                     self._spin_last_sync_mono = time.monotonic()
                 denon_res = (
-                    self.sync_denon_monitor_for_spin(spin_expected_on=False)
+                    self._sync_denon_monitor_for_spin_async(spin_expected_on=False)
                     if sync_denon
                     else {"ok": True, "skipped": True, "reason": "Skipped during gym shutdown"}
                 )
@@ -3223,14 +3367,29 @@ class GymDisplayController:
 
         results: dict[str, Any] = {}
         ok_any = False
+        run_targets: list[str] = []
         for t in ordered:
             if t == "spin" and skip_unconfigured_spin and not self.get_config().spin.host:
                 results["spin"] = {"ok": True, "skipped": True, "reason": "SmartSpin TV IP not set"}
                 continue
-            r = self.execute(t, act)
-            results[t] = r
+            run_targets.append(t)
+        if len(run_targets) == 1:
+            t0 = run_targets[0]
+            r = self.execute(t0, act)
+            results[t0] = r
             if r.get("ok"):
                 ok_any = True
+        elif len(run_targets) > 1:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=len(run_targets)) as pool:
+                futs = {t: pool.submit(self.execute, t, act) for t in run_targets}
+                for t in run_targets:
+                    try:
+                        r = futs[t].result(timeout=15.0)
+                    except Exception as exc:
+                        r = {"ok": False, "target": t, "action": act, "error": str(exc) or type(exc).__name__}
+                    results[t] = r
+                    if r.get("ok"):
+                        ok_any = True
 
         label = _format_multi_speech(ordered, act) if act in ("on", "off") else f"{', '.join(ordered)} {act}"
         return {"ok": ok_any, "target": "multi", "targets": ordered, "action": act, "results": results, "message": label}
@@ -3340,28 +3499,53 @@ class GymDisplayController:
                         out["music"] = {"ok": True, "alreadyPlaying": True, "provider": "youtube_cube", "message": "Cube media already playing"}
                     elif open_mix_low.startswith("playlist:"):
                         pid = open_mix.split(":", 1)[1].strip()
-                        if pid and hasattr(self.yt_music, "play_playlist"):
-                            out["music"] = self.yt_music.play_playlist(pid, shuffle=True)
-                        elif hasattr(self.yt_music, "play_gym_mix"):
-                            out["music"] = self.yt_music.play_gym_mix()
+                        def _start_open_music() -> dict[str, Any]:
+                            if pid and hasattr(self.yt_music, "play_playlist"):
+                                return self.yt_music.play_playlist(pid, shuffle=True)
+                            if hasattr(self.yt_music, "play_gym_mix"):
+                                return self.yt_music.play_gym_mix()
+                            return {"ok": True, "skipped": True}
+                        if self._allow_network:
+                            threading.Thread(target=_start_open_music, name="armory-open-music", daemon=True).start()
+                            out["music"] = {"ok": True, "queued": True, "provider": "youtube_cube", "message": "Music starting"}
+                        else:
+                            out["music"] = _start_open_music()
                     elif open_mix_low == "surprise":
                         q_mixes = settings_obj.get("quickMixes") if isinstance(settings_obj.get("quickMixes"), list) else []
                         s_preset = next((m for m in q_mixes if isinstance(m, dict) and str(m.get("id") or "").lower() == "surprise"), None)
                         has_custom_surprise = bool(
                             s_preset and (str(s_preset.get("playlistId") or "").strip() or str(s_preset.get("query") or "").strip())
                         )
-                        if has_custom_surprise and hasattr(self.yt_music, "play_quick_mix"):
-                            out["music"] = self.yt_music.play_quick_mix("surprise")
-                        elif hasattr(self.yt_music, "play_gym_mix"):
-                            out["music"] = self.yt_music.play_gym_mix()
+                        def _start_surprise() -> dict[str, Any]:
+                            if has_custom_surprise and hasattr(self.yt_music, "play_quick_mix"):
+                                return self.yt_music.play_quick_mix("surprise")
+                            if hasattr(self.yt_music, "play_gym_mix"):
+                                return self.yt_music.play_gym_mix()
+                            return {"ok": True, "skipped": True}
+                        if self._allow_network:
+                            threading.Thread(target=_start_surprise, name="armory-open-music", daemon=True).start()
+                            out["music"] = {"ok": True, "queued": True, "provider": "youtube_cube", "message": "Music starting"}
+                        else:
+                            out["music"] = _start_surprise()
                     elif hasattr(self.yt_music, "play_quick_mix"):
-                        qm_res = self.yt_music.play_quick_mix(open_mix)
-                        if qm_res.get("ok") or "unknown quick mix" not in str(qm_res.get("error") or "").lower():
-                            out["music"] = qm_res
-                        elif hasattr(self.yt_music, "play_gym_mix"):
-                            out["music"] = self.yt_music.play_gym_mix()
+                        def _start_qm() -> dict[str, Any]:
+                            qm_res = self.yt_music.play_quick_mix(open_mix)
+                            if qm_res.get("ok") or "unknown quick mix" not in str(qm_res.get("error") or "").lower():
+                                return qm_res
+                            if hasattr(self.yt_music, "play_gym_mix"):
+                                return self.yt_music.play_gym_mix()
+                            return qm_res
+                        if self._allow_network:
+                            threading.Thread(target=_start_qm, name="armory-open-music", daemon=True).start()
+                            out["music"] = {"ok": True, "queued": True, "provider": "youtube_cube", "message": "Music starting"}
+                        else:
+                            out["music"] = _start_qm()
                     elif hasattr(self.yt_music, "play_gym_mix"):
-                        out["music"] = self.yt_music.play_gym_mix()
+                        if self._allow_network:
+                            threading.Thread(target=self.yt_music.play_gym_mix, name="armory-open-music", daemon=True).start()
+                            out["music"] = {"ok": True, "queued": True, "provider": "youtube_cube", "message": "Music starting"}
+                        else:
+                            out["music"] = self.yt_music.play_gym_mix()
                 return out
 
             open_tasks: dict[str, Callable[[], dict[str, Any]]] = {
@@ -3432,16 +3616,14 @@ class GymDisplayController:
                 self._spin_last_sync_mono = now_m
                 self.last_denon_monitor_out = ""
             results = {}
-            if self.yt_music is not None and hasattr(self.yt_music, "disconnect_cube"):
-                try:
-                    results["music_lounge"] = self.yt_music.disconnect_cube()
-                except Exception:
-                    pass
             close_tasks: dict[str, Callable[[], dict[str, Any]]] = {
                 "cube": lambda: self._control_cube("off"),
                 "tv": lambda: self._control_primary("off"),
                 "avr": lambda: self._control_avr("off"),
             }
+            if self.yt_music is not None and hasattr(self.yt_music, "disconnect_cube"):
+                yt_m = self.yt_music
+                close_tasks["music_lounge"] = lambda: yt_m.disconnect_cube()
             if self._sleep_wallboard_fn is not None:
                 sleep_fn = self._sleep_wallboard_fn
                 close_tasks["wallboard"] = sleep_fn
@@ -3497,33 +3679,41 @@ class GymDisplayController:
         if not cfg.enabled or not cfg.host or self.adb is None:
             return {"ok": False, "state": "unconfigured"}
         ser = self._adb_serial(cfg.host, cfg.adb_port)
-        st, detail = self.adb._connect_and_status(ser)
-        if st != "device":
-            return {"ok": False, "state": st, "detail": detail}
+        if not self._primary_adb_lock.acquire(timeout=0.1):
+            return {"ok": False, "state": "busy"}
         try:
-            cmd = (
-                "echo '---PWR---'; dumpsys power; "
-                "echo '---TVIN---'; dumpsys tv_input; "
-                "echo '---ACT---'; dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity'; "
-                "echo '---MS---'; dumpsys media_session; "
-                "echo '---AUD---'; dumpsys audio"
-            )
-            rc, out, err = self.adb._run(["-s", ser, "shell", cmd], timeout=6.0)
-            if rc != 0:
-                return {"ok": False, "state": "error", "detail": (err or out).strip()}
-            parsed = parse_adb_activity_dump(out)
-            if parsed.get("awake"):
-                inferred = self._infer_primary_input(parsed)
-                if inferred:
-                    with self._lock:
-                        self.last_primary_input = inferred
-            return {"ok": True, "serial": ser, **parsed}
+            self._cancel_primary_idle_disconnect()
+            if self._is_real_adb_net() and not _tcp_port_reachable(cfg.host, cfg.adb_port, 0.45):
+                return {"ok": False, "state": "offline", "detail": "TCP :5555 unreachable"}
+            st, detail = self.adb._connect_and_status(ser)
+            if st != "device":
+                return {"ok": False, "state": st, "detail": detail}
+            try:
+                cmd = (
+                    "echo '---PWR---'; dumpsys power; "
+                    "echo '---TVIN---'; dumpsys tv_input; "
+                    "echo '---ACT---'; dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity'; "
+                    "echo '---MS---'; dumpsys media_session; "
+                    "echo '---AUD---'; dumpsys audio"
+                )
+                rc, out, err = self.adb._run(["-s", ser, "shell", cmd], timeout=6.0)
+                if rc != 0:
+                    return {"ok": False, "state": "error", "detail": (err or out).strip()}
+                parsed = parse_adb_activity_dump(out)
+                if parsed.get("awake"):
+                    inferred = self._infer_primary_input(parsed)
+                    if inferred:
+                        with self._lock:
+                            self.last_primary_input = inferred
+                return {"ok": True, "serial": ser, **parsed}
+            finally:
+                if hasattr(self.adb, "disconnect_serial"):
+                    try:
+                        self.adb.disconnect_serial(ser)
+                    except Exception:
+                        pass
         finally:
-            if hasattr(self.adb, "disconnect_serial"):
-                try:
-                    self.adb.disconnect_serial(ser)
-                except Exception:
-                    pass
+            self._primary_adb_lock.release()
 
     def _probe_cube_activity(self) -> dict[str, Any]:
         cfg = self.get_config()

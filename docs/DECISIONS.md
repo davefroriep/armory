@@ -363,6 +363,11 @@
   - Evidence: 22/22 test_service_split.py multi-process tests PASS, 75/75 domain Python tests + 9/9 monolith compat tests + 415/415 Vitest green; live :8766 ReloadSupervisor (14.32s) + targeted restarts of photo_vault (1.37s) & clips,hub (4.69s) left voice PID (18672), recorder PID (1176), and both 24/7 FFmpeg PIDs (7144, 24076) 100% uninterrupted with live /internal/voice/synthesize-tts 200 OK (24 kHz float32, 462.8ms).
   - Files: server/armory_cam/armory_cam_server.py, server/armory_cam/armory_supervisor.mjs, scripts/restart_dvr.ps1, server/armory_cam/service_photo_vault.py, server/armory_cam/service_legacy.py, server/armory_cam/service_shares.py, server/armory_cam/test_service_split.py
 
+## room
+
+- ✅ **D177** (2026-12-29) **Gym Control Latency Overhaul (ADB, Room Sheet, Denon Presets, Wallboard SSE, Pre-Baked Mix & Voice Queue)** — Implemented Tier 1 + Tier 2 speedups across DisplayController, FireTvAdbController, DenonAvrClient, YtMusicManager, RoomVoice, ShowDirector, Wallboard page.ts, and Matter Bridge: per-serial Hisense lock + 25s idle-disconnect timer + 450ms TCP fast-check + native am HOME + non-blocking nohup keyevent + async Denon monitor sync; removed NO_DEEP_SLEEP_SHELL from sleep/off paths (breaking Close Gym 7.0s Toshiba Fire OS 6 floor) + 12h settings cache; <20ms Wallboard SSE reload; decoupled force_matter from force_denon in get_room_state + cached Matter QR SVG (45ms->1.7ms, Room Sheet open 350ms->5.4ms); Denon preset diffing + 2-query readback; background pre-baked Gym Mix + async radio pad + parallel Denon on voice play; parallelized all_tvs, workout-start, close_gym lounge disconnect, disarm_show; raised RoomVoice _local_cmd_pool to 4 workers + 40ms quiet-room high-conf Parakeet shortcut; set openGymPlayMusic=false in config.json.
+  - Evidence: Live verified: Matter /api/status 48.8ms->1.7ms; /api/room/state?force=1 ~350ms->5.4ms; 28/28 targeted armory_cam + 25/25 yt_music + 35/35 vitest passing; Hub/Voice/Matter restarted cleanly.
+
 ## room-voice
 
 - ✅ **D039** (2026-12-15) **kill-client-wake-reprefix-and-strip-didnt-catch-prefix** — Removed client_wake SSE transcript re-prefixing on OptiPlex (killing Hey Pixel rewrites) and stripped wake-word prefixes from Didn't catch banners in app and wallboard

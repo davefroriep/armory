@@ -3563,7 +3563,7 @@ class RoomVoiceService:
             self._host_api_diag_logged = False
             if self._local_cmd_pool is None:
                 self._local_cmd_pool = concurrent.futures.ThreadPoolExecutor(
-                    max_workers=1,
+                    max_workers=4,
                     thread_name_prefix="armory-voice-cmd",
                 )
             if self._wake_duck_pool is None:
@@ -8505,9 +8505,11 @@ class RoomVoiceService:
                     s_lp: float | None = None
                     w_local = _local_key(w_txt)
                     # Quiet-room Stage-1 shortcut: if base.en cleanly matched a known local room/show/AV command,
-                    # give Parakeet a short 220 ms window instead of blocking for a full CPU pass.
+                    # fast-exit immediately on high confidence (-0.35) or give Parakeet a short 220 ms window.
                     para_timeout = (
-                        0.22
+                        0.04
+                        if (not audio_active and w_local and w_lp is not None and w_lp >= -0.35)
+                        else 0.22
                         if (not audio_active and w_local and w_lp is not None and w_lp >= -0.45)
                         else 3.5
                     )

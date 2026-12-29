@@ -386,8 +386,8 @@ class ArmoryCamTests(unittest.TestCase):
             self.assertTrue(slp_now["adb"]["ok"])
             flat2 = [" ".join(c) for c in cmds]
             self.assertFalse(any("sleep_timeout 1200000" in x for x in flat2))
-            self.assertTrue(any("sleep_timeout 0" in x for x in flat2))
-            self.assertTrue(any("dumpsys deviceidle disable" in x for x in flat2))
+            # Sleep path skips NO_DEEP_SLEEP_SHELL (4x ART JVM boots on Fire OS 6) so Close Gym stays fast!
+            self.assertFalse(any("sleep_timeout 0" in x for x in flat2))
             self.assertTrue(any("KEYCODE_SLEEP" in x for x in flat2))
             self.assertFalse(adb.tv_awake_requested)
 
@@ -3506,7 +3506,8 @@ class ArmoryCamTests(unittest.TestCase):
         self.assertEqual(r3["slept"], ["tv"])
         self.assertFalse(sim["primary_awake"])
         flat_adb = [" ".join(c) for c in adb_cmds]
-        self.assertTrue(any("sleep_timeout 0" in s for s in flat_adb))
+        # Main TV sleep skips NO_DEEP_SLEEP_SHELL spam so sleep finishes fast without stalling ADB
+        self.assertFalse(any("sleep_timeout 0" in s for s in flat_adb))
         self.assertTrue(any("223" in s for s in flat_adb))
         self.assertIn(["adb", "disconnect", "192.168.1.230:5555"], adb_cmds)
 

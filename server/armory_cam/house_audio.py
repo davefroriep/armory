@@ -1814,10 +1814,80 @@ class DenonAvrClient:
                     # Drop Master Volume BEFORE switching input or engaging +6..10 dB louder 5-channel stereo
                     send_cmds = [vol_abs_to_denon_mv(guarded_abs), *send_cmds]
 
+            # Diff unchanged PS*/CV*/MS* commands against hydrated daemon state when staying on the same
+            # surround mode & input (Denon resets per-mode DSP on MS*/SI* changes, so keep full set then).
+            daemon_hydrated = False
+            daemon_snap: dict[str, Any] = {}
+            if self._telnet_exec is None:
+                with self._daemon_lock:
+                    daemon_hydrated = bool(self._daemon_connected and self._daemon_hydrated)
+                    if daemon_hydrated:
+                        daemon_snap = copy.deepcopy(self._daemon_state)
+            if daemon_hydrated and not switched_input and not blast_guarded:
+                cur_ms_raw = str(daemon_snap.get("surround") or "").strip().upper()
+                want_ms = str(spec.get("surround") or "").strip().upper()
+                want_ms_name = want_ms[2:] if want_ms.startswith("MS") else want_ms
+                same_surround = bool(
+                    cur_ms_raw
+                    and want_ms_name
+                    and (
+                        cur_ms_raw == want_ms_name
+                        or (want_ms_name == "DOLBY DIGITAL" and "DOLBY" in cur_ms_raw)
+                        or (want_ms_name == "MCH STEREO" and "MCH" in cur_ms_raw)
+                    )
+                )
+                if same_surround:
+                    cur_dco = str(daemon_snap.get("dco") or "").strip().upper()
+                    cur_drc = str(daemon_snap.get("drc") or "").strip().upper()
+                    cur_tone = daemon_snap.get("toneCtrl")
+                    cur_bas = daemon_snap.get("bassDb")
+                    cur_tre = daemon_snap.get("trebleDb")
+                    cur_cv_db = daemon_snap.get("cvDb") if isinstance(daemon_snap.get("cvDb"), dict) else {}
+                    filtered: list[str] = []
+                    for c in send_cmds:
+                        cu = c.strip().upper()
+                        if cu.startswith("MS") or cu.startswith("PSMODE:"):
+                            continue
+                        if cu.startswith("PSDCO ") and cur_dco and cu.split(" ", 1)[1] == cur_dco:
+                            continue
+                        if cu.startswith("PSDRC ") and cur_drc and cu.split(" ", 1)[1] == cur_drc:
+                            continue
+                        if cu == "PSTONE CTRL ON" and cur_tone is True:
+                            continue
+                        if cu == "PSTONE CTRL OFF" and cur_tone is False:
+                            continue
+                        if cu.startswith("PSBAS ") and cur_bas is not None:
+                            try:
+                                if abs(_denon_code_to_offset(cu.split(" ", 1)[1], 50.0) - float(cur_bas)) < 0.05:
+                                    continue
+                            except Exception:
+                                pass
+                        if cu.startswith("PSTRE ") and cur_tre is not None:
+                            try:
+                                if abs(_denon_code_to_offset(cu.split(" ", 1)[1], 50.0) - float(cur_tre)) < 0.05:
+                                    continue
+                            except Exception:
+                                pass
+                        if cu.startswith("CV") and " " in cu:
+                            ch_k, ch_v = cu.split(" ", 1)
+                            if ch_k in cur_cv_db and cur_cv_db[ch_k] is not None:
+                                try:
+                                    if abs(_denon_code_to_offset(ch_v, 50.0) - float(cur_cv_db[ch_k])) < 0.05:
+                                        continue
+                                except Exception:
+                                    pass
+                        filtered.append(c)
+                    if filtered:
+                        send_cmds = filtered
+
             self._live_state_mono = 0.0
             self._last_status_mono = 0.0
             self._last_audio_info_mono = 0.0
-            q_cmds = ["PW?", "SI?", "MV?", "MU?", "MS?", "PSMODE: ?", "PSCINEMA EQ. ?", "CV?"]
+            q_cmds = (
+                ["MS?", "CV?"]
+                if daemon_hydrated
+                else ["PW?", "SI?", "MV?", "MU?", "MS?", "PSMODE: ?", "PSCINEMA EQ. ?", "CV?"]
+            )
             cv_targets = {
                 ch: str(val)
                 for ch, val in (spec.get("cv") or {}).items()
@@ -1840,7 +1910,8 @@ class DenonAvrClient:
                 self._night_mode_state["lastApplied"] = list(send_cmds)
                 self._night_mode_state["lastError"] = ""
                 self._save_night_mode_state()
-                state = self._enrich_live_remote_state(cfg, host, s_res.get("responses") or {})
+                snap = self._daemon_snapshot_dict(cfg) if daemon_hydrated else None
+                state = snap if snap is not None else self._enrich_live_remote_state(cfg, host, s_res.get("responses") or {})
                 self._live_state_cache = copy.deepcopy(state)
                 self._live_state_mono = time.monotonic()
             else:

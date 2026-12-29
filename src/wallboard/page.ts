@@ -2448,6 +2448,7 @@ const connectSse = () => {
   if (es && es.readyState !== EventSource.CLOSED) return;
   try {
     es = new EventSource(wbUrl('/events'));
+    es.addEventListener('reload', () => { try { location.reload(); } catch {} });
     es.onmessage = (e) => {
       markFresh();
       if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
