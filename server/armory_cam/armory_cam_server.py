@@ -7110,16 +7110,26 @@ class ArmoryCamService:
         if revert_cardio and self._voice_autostart and prev_preset in ("treadmill", "tv_movie"):
             self._revert_denon_post_workout_async(prev_preset)
 
-    def _sync_hisense_for_music_mode_sync(self) -> dict[str, Any]:
+    def _sync_hisense_for_music_mode_sync(self, *, wake_if_asleep: bool = False) -> dict[str, Any]:
         """Pull Hisense off native Fire TV Home back to HDMI 2 (Cube) on Music 5ch, preserving OptiPlex HDMI 1."""
         if self.shows.is_armed() or self.shows.is_active():
             return {"ok": True, "skipped": True, "reason": "show_active"}
         if not self.displays._has_usable_adb():
             return {"ok": True, "skipped": True, "reason": "no_usable_adb"}
         try:
-            return self.displays.switch_primary_to_cube_if_not_pc()
+            return self.displays.switch_primary_to_cube_if_not_pc(wake_if_asleep=wake_if_asleep)
         except Exception as exc:
             self.log.debug("Hisense music-mode HDMI 2 sync skipped: %s", exc)
+            return {"ok": False, "error": str(exc)}
+
+    def _sync_spin_tv_on_sync(self) -> dict[str, Any]:
+        """Power ON Spin TV and sync Denon HDMI Monitor Out AUTO (Strength & Spin workout start)."""
+        if self.shows.is_armed() or self.shows.is_active():
+            return {"ok": True, "skipped": True, "reason": "show_active"}
+        try:
+            return self.displays.execute("spin", "on")
+        except Exception as exc:
+            self.log.debug("Workout-start Spin TV power-on skipped: %s", exc)
             return {"ok": False, "error": str(exc)}
 
     def _sync_hisense_for_music_mode_async(self) -> None:
@@ -7216,6 +7226,8 @@ class ArmoryCamService:
                     return {"ok": True, "skipped": True, "reason": "in_flight_for_session"}
                 self._inflight_denon_workout_key = clean_key
         try:
+            is_lift = clean_key.startswith("lift:")
+            is_spin = target == "tv_movie" or clean_key.startswith("cardio:spin:")
             if target == "treadmill":
                 should_push_hisense = True
                 if clean_key:
@@ -7230,27 +7242,57 @@ class ArmoryCamService:
                 st = self.house_audio.denon.get_live_remote_state(force=True)
             except Exception as exc:
                 self.log.debug("Workout start Denon check skipped (%s): %s", clean_key, exc)
+                if is_spin:
+                    self._sync_spin_tv_on_sync()
+                elif is_lift:
+                    self._sync_hisense_for_music_mode_sync(wake_if_asleep=True)
+                    self._sync_spin_tv_on_sync()
                 return {"ok": False, "skipped": True, "reason": "probe_error", "error": str(exc)}
             if not isinstance(st, dict) or not st.get("ok"):
+                if is_spin:
+                    self._sync_spin_tv_on_sync()
+                elif is_lift:
+                    self._sync_hisense_for_music_mode_sync(wake_if_asleep=True)
+                    self._sync_spin_tv_on_sync()
                 return {"ok": False, "skipped": True, "reason": "denon_unavailable"}
             power = str(st.get("power") or "").strip().upper()
+            powered_on_now = False
             if power != "ON":
-                with self.lock:
-                    if clean_key:
-                        self._last_denon_workout_key = clean_key
-                return {"ok": True, "skipped": True, "reason": "denon_standby"}
+                if hasattr(self.house_audio.denon, "send_remote_commands"):
+                    r_on = self.house_audio.denon.send_remote_commands(["PWON"])
+                else:
+                    r_on = self.house_audio.denon.send_command("PWON")
+                if not isinstance(r_on, dict) or not r_on.get("ok"):
+                    if hasattr(self.house_audio.denon, "send_command"):
+                        r_on = self.house_audio.denon.send_command("PWON")
+                if not isinstance(r_on, dict) or not r_on.get("ok"):
+                    err_msg = str((r_on or {}).get("error") or "power_on_failed") if isinstance(r_on, dict) else "power_on_failed"
+                    self.log.warning("Workout start (%s) -> Denon power-on failed: %s", clean_key or "?", err_msg)
+                    if is_spin:
+                        self._sync_spin_tv_on_sync()
+                    elif is_lift:
+                        self._sync_hisense_for_music_mode_sync(wake_if_asleep=True)
+                        self._sync_spin_tv_on_sync()
+                    return {"ok": False, "error": err_msg, "reason": "denon_power_on_failed"}
+                powered_on_now = True
+                time.sleep(0.35)
             active_preset = str(st.get("activePreset") or detect_denon_active_preset(st)).strip().lower()
             cur_input = str(st.get("input") or "").strip().upper()
             non_cube_input = bool(target == "music_5ch" and cur_input and cur_input not in CUBE_DENON_INPUTS)
             nm = st.get("nightMode")
             night_on = bool(isinstance(nm, dict) and nm.get("enabled"))
-            if active_preset == target and not night_on and not non_cube_input:
+            if not powered_on_now and active_preset == target and not night_on and not non_cube_input:
                 with self.lock:
                     if clean_key:
                         self._last_denon_workout_key = clean_key
                     self._active_denon_workout_preset = target
-                if target == "music_5ch":
-                    self._sync_hisense_for_music_mode_sync()
+                if is_lift:
+                    self._sync_hisense_for_music_mode_sync(wake_if_asleep=True)
+                    self._sync_spin_tv_on_sync()
+                elif is_spin:
+                    self._sync_spin_tv_on_sync()
+                elif target == "music_5ch":
+                    self._sync_hisense_for_music_mode_sync(wake_if_asleep=False)
                 return {"ok": True, "skipped": True, "reason": f"already_{target}"}
             res = self.house_audio.denon.apply_audio_preset(target, blast_guard=True)
             if res.get("ok"):
@@ -7258,14 +7300,20 @@ class ArmoryCamService:
                     if clean_key:
                         self._last_denon_workout_key = clean_key
                     self._active_denon_workout_preset = target
-                if target == "music_5ch":
-                    self._sync_hisense_for_music_mode_sync()
+                if is_lift:
+                    self._sync_hisense_for_music_mode_sync(wake_if_asleep=True)
+                    self._sync_spin_tv_on_sync()
+                elif is_spin:
+                    self._sync_spin_tv_on_sync()
+                elif target == "music_5ch":
+                    self._sync_hisense_for_music_mode_sync(wake_if_asleep=False)
                 self.log.info(
-                    "Workout start (%s) -> Denon preset %s (was %s%s)%s",
+                    "Workout start (%s) -> %sDenon preset %s (was %s%s)%s",
                     clean_key or "?",
+                    "Denon ON + " if powered_on_now else "",
                     target,
-                    active_preset or "?",
-                    " + Night" if night_on else "",
+                    "STANDBY" if powered_on_now else (active_preset or "?"),
+                    " + Night" if (night_on and not powered_on_now) else "",
                     " [blast-guarded]" if res.get("blastGuarded") else "",
                 )
             else:
@@ -19398,7 +19446,8 @@ def create_app(service: ArmoryCamService) -> Flask:
                 service.adb.pending_sleep_at_ms = None
                 service.adb.pending_sleep_reason = ""
                 should_wake = (
-                    cfg.enabled
+                    lift_wb
+                    and cfg.enabled
                     and cfg.wake_on_start
                     and bool(service.adb.serial(cfg))
                     and not service.adb.tv_awake_requested
@@ -19453,8 +19502,20 @@ def create_app(service: ArmoryCamService) -> Flask:
                 service.voice.set_wallboard_active(is_lift_mode)
         with service.adb.lock:
             blocked_by_manual_sleep = bool(not force and service.adb.manual_sleep_active)
+        is_non_lift_auto = bool(
+            not force
+            and isinstance(state_obj, dict)
+            and str(state_obj.get("mode") or "").strip().lower() not in ("", "lift")
+        )
         if not (cfg.enabled and cfg.wake_on_start) and not force:
             adb_res: dict[str, Any] = {"ok": False, "skipped": True, "message": "Wake on workout start disabled"}
+        elif is_non_lift_auto:
+            adb_res = {
+                "ok": True,
+                "skipped": True,
+                "state": service.adb.adb_state,
+                "message": "Wallboard auto-wake is Strength only",
+            }
         elif blocked_by_manual_sleep:
             adb_res = {
                 "ok": True,

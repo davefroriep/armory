@@ -2684,15 +2684,19 @@ class GymDisplayController:
             return "hdmi2"
         return ""
 
-    def switch_primary_to_cube_if_not_pc(self) -> dict[str, Any]:
+    def switch_primary_to_cube_if_not_pc(self, *, wake_if_asleep: bool = False) -> dict[str, Any]:
         """Switch Hisense Main TV from native Home/apps to HDMI 2 (Fire TV Cube), preserving OptiPlex HDMI 1."""
         cfg = self.get_config().primary
         if not cfg.enabled or not cfg.host or not self._has_usable_adb():
             return {"ok": True, "skipped": True, "reason": "unconfigured"}
         p_act = self._probe_primary_activity()
         if not p_act.get("ok"):
+            if wake_if_asleep:
+                return self._control_primary("hdmi2")
             return {"ok": True, "skipped": True, "reason": "tv_unreachable", "state": p_act.get("state", "")}
         if not p_act.get("awake"):
+            if wake_if_asleep:
+                return self._control_primary("hdmi2")
             return {"ok": True, "skipped": True, "reason": "tv_asleep"}
         cur = self._infer_primary_input(p_act)
         if cur == "hdmi1":

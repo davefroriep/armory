@@ -21489,11 +21489,14 @@ console.log('CUBE_OK');
             self.assertTrue(r1_dup.get("skipped"))
             self.assertEqual(len(applied), 1)
 
-            # Denon in STANDBY -> skipped without powering on AVR
+            # Denon in STANDBY -> powers ON AVR and applies music_5ch
             live_state["power"] = "STANDBY"
+            pw_cmds: list[str] = []
+            svc.house_audio.denon.send_remote_commands = lambda cmds: (pw_cmds.extend(cmds), {"ok": True})[1]
             r_stdby = svc._ensure_denon_strength_mode_sync("sess_b")
-            self.assertEqual(r_stdby.get("reason"), "denon_standby")
-            self.assertEqual(len(applied), 1)
+            self.assertTrue(r_stdby.get("ok"))
+            self.assertIn("PWON", pw_cmds)
+            self.assertEqual(len(applied), 2)
 
             # Denon already ON in Multi Ch Stereo (Night off) -> no-op
             live_state["power"] = "ON"
@@ -21501,13 +21504,13 @@ console.log('CUBE_OK');
             live_state["nightMode"] = {"enabled": False}
             r_already = svc._ensure_denon_strength_mode_sync("sess_c")
             self.assertEqual(r_already.get("reason"), "already_music_5ch")
-            self.assertEqual(len(applied), 1)
+            self.assertEqual(len(applied), 2)
 
             # Denon ON in Multi Ch Stereo but Night Mode enabled -> applies music_5ch to restore balanced 5ch
             live_state["nightMode"] = {"enabled": True}
             r_night = svc._ensure_denon_strength_mode_sync("sess_d")
             self.assertTrue(r_night.get("ok"))
-            self.assertEqual(len(applied), 2)
+            self.assertEqual(len(applied), 3)
 
             # 3. 4-Modality Wallboard -> Denon preset router + updated Option A / Option B preset specs
             from server.armory_cam import house_audio as ha
@@ -22327,15 +22330,34 @@ console.log('CUBE_OK');
             self.assertTrue(r_asleep["skipped"])
             self.assertEqual(r_asleep["reason"], "tv_asleep")
 
-            # 6. Treadmill workout start ALWAYS pushes Hisense to Fire TV Home (even if Denon is in STANDBY, never Optical)
+            # 6. Treadmill workout start powers ON Denon (if STANDBY) into Treadmill preset + pushes Hisense to Home
             adb_cmds.clear()
             hisense_state.update({"awake": True, "passthrough": True, "input": "com.mediatek.tis/.HdmiInputService/HW3"})
             avr_state["power"] = "STANDBY"
             svc._clear_denon_workout_audio_key()
             r_tread_start = svc._ensure_denon_workout_preset_sync("cardio:treadmill:Disney 10K", "treadmill")
-            self.assertEqual(r_tread_start["reason"], "denon_standby")
+            self.assertTrue(r_tread_start["ok"])
             self.assertTrue(any(c[-3:] == ["input", "keyevent", "3"] for c in adb_cmds))
             self.assertEqual(svc.displays.last_primary_input, "home")
+
+            # 6b. Strength wake_if_asleep=True wakes asleep Hisense to HDMI 2 Cube (while AirBike keeps asleep Hisense off)
+            adb_cmds.clear()
+            hisense_state["awake"] = False
+            r_wake_cube = svc.displays.switch_primary_to_cube_if_not_pc(wake_if_asleep=True)
+            self.assertTrue(r_wake_cube["ok"])
+            self.assertTrue(any(c[-3:] == ["input", "keyevent", "244"] for c in adb_cmds))
+            self.assertEqual(svc.displays.last_primary_input, "hdmi2")
+            svc.displays.last_primary_input = "home"
+
+            # 6c. Wallboard auto-wake on /api/wallboard/wake is Strength-only (cardio suppressed unless force=True)
+            app_wb = ac.create_app(svc)
+            c_wb = app_wb.test_client()
+            svc.wallboard_cfg.enabled = True
+            svc.wallboard_cfg.wake_on_start = True
+            r_wb_tread = c_wb.post("/api/wallboard/wake", json={"state": {"mode": "cardio", "cardio": {"equipment": "treadmill"}}})
+            self.assertEqual(r_wb_tread.status_code, 200)
+            self.assertTrue(r_wb_tread.get_json()["adb"].get("skipped"))
+            self.assertIn("Strength only", r_wb_tread.get_json()["adb"].get("message", ""))
 
             # 7. Room API exposes displays.mainTv.input and handles tv_hdmi1 / tv_hdmi2 / tv_home
             app = ac.create_app(svc)
