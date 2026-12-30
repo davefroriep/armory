@@ -1,17 +1,18 @@
-"""Scheduled nightly reboot + Wallboard pre-warm + re-sleep for Toshiba Wallboard (.204).
+"""Scheduled nightly reboot + clean re-sleep for Gym Fire TVs (Toshiba Wallboard .204 & Hisense 43" .230).
 
-Designed to run at 04:00 AM daily via Windows Scheduled Task `ArmoryWallboard_NightlyReboot`
-(`StartWhenAvailable=False` so it never runs mid-day after an OptiPlex reboot).
-Clears Fire OS 6 launcher RAM creep and `zram0` swap buildup while guaranteeing:
+Runs at 04:00 AM daily via Windows Scheduled Task `ArmoryWallboard_NightlyReboot`
+(`StartWhenAvailable=False` so it never triggers mid-day after an OptiPlex reboot).
+Clears Fire OS launcher RAM creep and compressed `zram0` swap buildup while guaranteeing:
   - Skips cleanly if an Armory Fit workout is active (`mode != "standby"`).
-  - Skips cleanly if the Wallboard TV screen is already awake (`Awake` + `state=ON`).
-  - Re-launches `com.froriep.armorywallboard/.WallboardActivity` after boot so WebView is warm.
-  - Sends `KEYCODE_SLEEP` (`223`) and verifies the panel is back asleep (`Display Power: state=OFF`).
+  - Skips any TV whose screen is already actively ON (`Awake` + `state=ON`) before WoL.
+  - Pre-launches `com.froriep.armorywallboard/.WallboardActivity` on Toshiba `.204` after boot.
+  - Leaves Hisense `.230` clean on Home and verifies `KEYCODE_SLEEP` (`223`) -> `Display Power: state=OFF` on both.
 """
 
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
 import json
 import logging
 import logging.handlers
@@ -25,12 +26,39 @@ import time
 import urllib.request
 from typing import Any
 
-DEFAULT_HOST = "192.168.1.204"
-DEFAULT_PORT = 5555
-DEFAULT_MACS = ("08:97:98:1f:4c:2b", "08:97:98:22:59:6b")
 DEFAULT_HUB_STATE_URL = "http://127.0.0.1:8766/wallboard/state"
 WALLBOARD_ACTIVITY = "com.froriep.armorywallboard/.WallboardActivity"
 LOG_PATH = Path(r"S:\ArmoryCam\logs\wallboard_nightly_reboot.log")
+
+
+@dataclass(frozen=True)
+class TvTarget:
+    name: str
+    host: str
+    port: int
+    macs: tuple[str, ...]
+    launch_activity: str = ""
+    settle_sec: float = 18.0
+
+
+DEFAULT_TARGETS: tuple[TvTarget, ...] = (
+    TvTarget(
+        name="Toshiba Wallboard",
+        host="192.168.1.204",
+        port=5555,
+        macs=("08:97:98:1f:4c:2b", "08:97:98:22:59:6b"),
+        launch_activity=WALLBOARD_ACTIVITY,
+        settle_sec=18.0,
+    ),
+    TvTarget(
+        name="Hisense 43\" Main TV",
+        host="192.168.1.230",
+        port=5555,
+        macs=("bc:09:b9:e7:35:26",),
+        launch_activity="",
+        settle_sec=22.0,
+    ),
+)
 
 
 def configure_log() -> logging.Logger:
@@ -109,109 +137,147 @@ def is_workout_active(url: str) -> tuple[bool, str]:
 
 def parse_mem_stats(adb: str, serial: str) -> dict[str, Any]:
     _, mem = adb_sh(adb, serial, "grep -E 'MemAvailable|SwapTotal|SwapFree' /proc/meminfo")
-    _, swaps = adb_sh(adb, serial, "cat /proc/swaps")
     _, up = adb_sh(adb, serial, "uptime")
     avail_kb = 0
-    zram_used_kb = 0
+    swap_tot = 0
+    swap_free = 0
     m_av = re.search(r"MemAvailable:\s+(\d+)\s+kB", mem)
     if m_av:
         avail_kb = int(m_av.group(1))
-    m_zr = re.search(r"zram0\s+\S+\s+\d+\s+(\d+)", swaps)
-    if m_zr:
-        zram_used_kb = int(m_zr.group(1))
-    return {"memAvailMb": round(avail_kb / 1024.0, 1), "zramUsedMb": round(zram_used_kb / 1024.0, 1), "uptime": up}
+    m_st = re.search(r"SwapTotal:\s+(\d+)\s+kB", mem)
+    if m_st:
+        swap_tot = int(m_st.group(1))
+    m_sf = re.search(r"SwapFree:\s+(\d+)\s+kB", mem)
+    if m_sf:
+        swap_free = int(m_sf.group(1))
+    swap_used_kb = max(0, swap_tot - swap_free)
+    return {"memAvailMb": round(avail_kb / 1024.0, 1), "swapUsedMb": round(swap_used_kb / 1024.0, 1), "uptime": up}
 
 
-def run_reboot(*, host: str, port: int, dry_run: bool, force: bool, log: logging.Logger) -> int:
-    adb = find_adb()
-    serial = f"{host}:{port}"
+def sleep_tv(adb: str, serial: str, name: str, log: logging.Logger) -> None:
+    for attempt in range(3):
+        adb_sh(adb, serial, "input keyevent 223", timeout=8)
+        time.sleep(2.0)
+        _, pwr = adb_sh(adb, serial, "dumpsys power | grep -E 'mWakefulness=|Display Power'", timeout=8)
+        if "Display Power: state=OFF" in pwr and "mWakefulness=Asleep" in pwr:
+            log.info("[%s] Back asleep cleanly (%s)", name, pwr.replace("\n", " | "))
+            return
+        log.warning("[%s] Sleep attempt %d saw %s; retrying...", name, attempt + 1, pwr.replace("\n", " | "))
+    log.warning("[%s] Display did not confirm OFF after 3 attempts (TV idle timeout will sleep it).", name)
 
-    active, mode = is_workout_active(DEFAULT_HUB_STATE_URL)
-    if active and not force:
-        log.info("Skipping Wallboard reboot: workout active (mode=%s)", mode)
-        return 0
 
-    if not tcp_open(host, port, 1.0):
-        log.info("Wallboard %s not immediately reachable; sending WoL...", serial)
-        for m in DEFAULT_MACS:
+def reboot_one_tv(target: TvTarget, *, adb: str, dry_run: bool, force: bool, log: logging.Logger) -> int:
+    serial = f"{target.host}:{target.port}"
+    was_tcp_open = tcp_open(target.host, target.port, 0.9)
+    wol_woken = False
+
+    if not was_tcp_open:
+        if dry_run:
+            log.info("[%s] Deep standby (TCP 5555 closed) — [DRY-RUN] would WoL, reboot, and re-sleep.", target.name)
+            return 0
+        log.info("[%s] Deep standby (%s closed); sending WoL...", target.name, serial)
+        for m in target.macs:
             send_wol(m)
-        for _ in range(12):
+        wol_woken = True
+        for i in range(15):
             time.sleep(1.0)
-            if tcp_open(host, port, 0.8):
+            if tcp_open(target.host, target.port, 0.6):
                 break
-        if not tcp_open(host, port, 1.0):
-            log.warning("Wallboard %s unreachable after WoL; skipping nightly reboot.", serial)
+            if i in (4, 9):
+                for m in target.macs:
+                    send_wol(m)
+        if not tcp_open(target.host, target.port, 1.0):
+            log.warning("[%s] Unreachable after WoL; skipping nightly reboot.", target.name)
             return 0
 
     subprocess.run([adb, "connect", serial], capture_output=True, text=True, timeout=8)
-    _, pwr = adb_sh(adb, serial, "dumpsys power | grep -E 'mWakefulness=|Display Power'")
-    is_awake = ("mWakefulness=Awake" in pwr) and ("Display Power: state=ON" in pwr)
-    if is_awake and not force:
-        log.info("Skipping Wallboard reboot: TV screen is currently awake (%s)", pwr.replace("\n", " | "))
-        return 0
+    if not wol_woken:
+        _, pwr = adb_sh(adb, serial, "dumpsys power | grep -E 'mWakefulness=|Display Power'")
+        is_awake = ("mWakefulness=Awake" in pwr) and ("Display Power: state=ON" in pwr)
+        if is_awake and not force:
+            log.info("[%s] Skipping reboot: TV screen is actively ON (%s)", target.name, pwr.replace("\n", " | "))
+            return 0
 
     before = parse_mem_stats(adb, serial)
-    log.info("Pre-reboot %s: MemAvailable=%.1f MB, zram0=%.1f MB (%s)", serial, before["memAvailMb"], before["zramUsedMb"], before["uptime"])
+    log.info("[%s] Pre-reboot: MemAvailable=%.1f MB, swapUsed=%.1f MB (%s)", target.name, before["memAvailMb"], before["swapUsedMb"], before["uptime"])
     if dry_run:
-        log.info("[DRY-RUN] Guards passed; would reboot, launch Wallboard, and sleep %s.", serial)
+        log.info("[%s] [DRY-RUN] Guards passed; would reboot%s and sleep.", target.name, f", launch {target.launch_activity}," if target.launch_activity else "")
         return 0
 
-    # Issue reboot (ADB over TCP commonly hangs as Wi-Fi drops, so bound timeout cleanly)
     t0 = time.perf_counter()
     try:
         subprocess.run([adb, "-s", serial, "reboot"], capture_output=True, text=True, timeout=6)
     except subprocess.TimeoutExpired:
         pass
-    time.sleep(12.0)
+    time.sleep(14.0)
 
     booted = False
-    for _ in range(45):
+    for i in range(45):
         try:
             subprocess.run([adb, "disconnect", serial], capture_output=True, text=True, timeout=4)
+            if not tcp_open(target.host, target.port, 0.6):
+                if i in (8, 16, 24):
+                    for m in target.macs:
+                        send_wol(m)
+                time.sleep(3.0)
+                continue
             c = subprocess.run([adb, "connect", serial], capture_output=True, text=True, timeout=5)
             if "connected" in (c.stdout + c.stderr).lower():
                 rc, bc = adb_sh(adb, serial, "getprop sys.boot_completed", timeout=5)
                 if rc == 0 and bc.strip() == "1":
                     booted = True
-                    log.info("Boot completed in %.1fs", time.perf_counter() - t0)
+                    log.info("[%s] Boot completed in %.1fs", target.name, time.perf_counter() - t0)
                     break
         except Exception:
             pass
         time.sleep(3.0)
 
     if not booted:
-        log.error("Wallboard %s did not return on ADB within 150s after reboot", serial)
+        log.error("[%s] Did not return on ADB within 150s after reboot", target.name)
         return 1
 
-    # Let Fire OS settle, pre-warm Armory Wallboard APK, then cleanly sleep display
-    time.sleep(18.0)
-    adb_sh(adb, serial, f"am start -n {WALLBOARD_ACTIVITY}", timeout=10)
-    time.sleep(10.0)
+    time.sleep(target.settle_sec)
+    if target.launch_activity:
+        adb_sh(adb, serial, f"am start -n {target.launch_activity}", timeout=10)
+        time.sleep(10.0)
+
     after = parse_mem_stats(adb, serial)
-    log.info("Post-reboot %s: MemAvailable=%.1f MB, zram0=%.1f MB", serial, after["memAvailMb"], after["zramUsedMb"])
-
-    for attempt in range(2):
-        adb_sh(adb, serial, "input keyevent 223", timeout=8)
-        time.sleep(2.0)
-        _, pwr_after = adb_sh(adb, serial, "dumpsys power | grep -E 'mWakefulness=|Display Power'", timeout=8)
-        if "Display Power: state=OFF" in pwr_after or "mWakefulness=Asleep" in pwr_after:
-            log.info("Wallboard back asleep cleanly (%s)", pwr_after.replace("\n", " | "))
-            return 0
-        log.warning("Sleep attempt %d saw %s; retrying...", attempt + 1, pwr_after.replace("\n", " | "))
-
-    log.warning("Wallboard rebooted cleanly, but display did not confirm OFF (Fire TV idle timeout will sleep it).")
+    log.info("[%s] Post-reboot: MemAvailable=%.1f MB, swapUsed=%.1f MB", target.name, after["memAvailMb"], after["swapUsedMb"])
+    sleep_tv(adb, serial, target.name, log)
     return 0
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Workout-guarded nightly reboot for Toshiba Wallboard (.204).")
-    ap.add_argument("--host", default=DEFAULT_HOST)
-    ap.add_argument("--port", type=int, default=DEFAULT_PORT)
+    ap = argparse.ArgumentParser(description="Workout-guarded 4 AM nightly reboot for Gym Fire TVs (.204 & .230).")
+    ap.add_argument("--only", choices=("all", "wallboard", "hisense"), default="all")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--force", action="store_true")
     args = ap.parse_args()
     log = configure_log()
-    sys.exit(run_reboot(host=args.host, port=args.port, dry_run=args.dry_run, force=args.force, log=log))
+
+    active, mode = is_workout_active(DEFAULT_HUB_STATE_URL)
+    if active and not args.force:
+        log.info("Skipping nightly TV reboots: workout active (mode=%s)", mode)
+        sys.exit(0)
+
+    adb = find_adb()
+    if args.only == "wallboard":
+        targets = (DEFAULT_TARGETS[0],)
+    elif args.only == "hisense":
+        targets = (DEFAULT_TARGETS[1],)
+    else:
+        targets = DEFAULT_TARGETS
+
+    worst_rc = 0
+    for tgt in targets:
+        try:
+            rc = reboot_one_tv(tgt, adb=adb, dry_run=args.dry_run, force=args.force, log=log)
+            if rc != 0:
+                worst_rc = rc
+        except Exception as exc:
+            log.exception("[%s] Unexpected error during nightly reboot: %s", tgt.name, exc)
+            worst_rc = 1
+    sys.exit(worst_rc)
 
 
 if __name__ == "__main__":
