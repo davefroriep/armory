@@ -48,8 +48,17 @@ class TestVoiceLookupParsing(unittest.TestCase):
         for raw in (
             "Hey Jarvis, look up",
             "Hey Jarvis, lookup.",
+            "Hey Jarvis, look something up",
+            "Hey Jarvis, look something up for me",
+            "Hey Jarvis, look something up please",
+            "Hey Jarvis, can you look something up for me please",
+            "Hey Jarvis, look up something real quick",
             "Hey Jarvis, google",
+            "Hey Jarvis, google something",
+            "Hey Jarvis, google something for me",
             "Hey Jarvis, search",
+            "Hey Jarvis, search something",
+            "Hey Jarvis, search for something please",
             "Hey Jarvis, please search for",
         ):
             with self.subTest(raw=raw):
@@ -58,6 +67,23 @@ class TestVoiceLookupParsing(unittest.TestCase):
                 assert res is not None
                 self.assertEqual(res["action"], "await_query")
                 self.assertEqual(res["query"], "")
+
+    def test_resolve_best_live_model_prefers_newest_ga(self) -> None:
+        fake = [
+            ("models/gemini-2.5-flash-native-audio-latest", ["bidiGenerateContent"]),
+            ("models/gemini-3.8-live", ["bidiGenerateContent"]),
+            ("models/gemini-4-live", ["bidiGenerateContent"]),
+            ("models/gemini-4-live-translate", ["bidiGenerateContent"]),
+            ("models/gemini-4.5-live-preview", ["bidiGenerateContent"]),
+            ("models/gemini-3.8-live-extended-thinking", ["bidiGenerateContent"]),
+        ]
+        self.assertEqual(vl.resolve_best_live_model(list_models_fn=lambda: fake), "gemini-4.5-live-preview")
+        fake_ga = [
+            ("models/gemini-3.8-live", ["bidiGenerateContent"]),
+            ("models/gemini-4-live", ["bidiGenerateContent"]),
+            ("models/gemini-4-live-preview", ["bidiGenerateContent"]),
+        ]
+        self.assertEqual(vl.resolve_best_live_model(list_models_fn=lambda: fake_ga), "gemini-4-live")
 
     def test_gym_and_room_commands_do_not_trigger_lookup(self) -> None:
         for raw in (
@@ -183,6 +209,59 @@ class TestVoiceLookupSanitizerAndApi(unittest.TestCase):
         self.assertIn("thinkingConfig", calls[0]["generationConfig"])
         self.assertNotIn("thinkingConfig", calls[1]["generationConfig"])
 
+    def test_run_voice_live_lookup_streams_and_falls_back_cleanly(self) -> None:
+        emitted: list[tuple[int, int]] = []
+
+        def fake_live(**kw):
+            cb = kw.get("on_pcm_segment")
+            if callable(cb):
+                cb(np.zeros(24000 * 2, dtype=np.float32), 24000)
+                cb(np.zeros(24000 * 2, dtype=np.float32), 24000)
+            return {
+                "ok": True,
+                "model": "gemini-4-live",
+                "voice": "Umbriel",
+                "connectMs": 950,
+                "ttfaMs": 890,
+                "latencyMs": 4200,
+                "audioSec": 4.0,
+                "segmentsEmitted": 2,
+                "pcm": np.zeros(0, dtype=np.float32),
+                "sr": 24000,
+                "transcript": "Tomorrow in Toms River looks sunny and 44 degrees.",
+                "grounded": True,
+                "searchQueries": ["Toms River weather tomorrow"],
+            }
+
+        with tempfile.TemporaryDirectory() as td:
+            sec = Path(td) / "tts_secrets.json"
+            sec.write_text(json.dumps({"geminiKey": "test-fake-key"}), encoding="utf-8")
+            res = vl.run_voice_live_lookup(
+                "what's tomorrow's weather in Toms River",
+                secrets_path=sec,
+                on_pcm_segment=lambda arr, sr: emitted.append((arr.size, sr)),
+                live_runner_fn=fake_live,
+            )
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["handledAudio"])
+            self.assertEqual(res["speech"], "")
+            self.assertEqual(len(emitted), 2)
+            self.assertIn("Toms River", res["ackText"])
+
+            # Fallback when Live errors before emitting audio
+            def broken_live(**kw):
+                raise RuntimeError("ws closed")
+
+            fb = vl.run_voice_live_lookup(
+                "why birds fly south",
+                secrets_path=sec,
+                on_pcm_segment=lambda arr, sr: emitted.append((arr.size, sr)),
+                live_runner_fn=broken_live,
+                fallback_lookup_fn=lambda q, **kw: {"ok": True, "speech": "Fallback answer.", "voice": vl.LOOKUP_TTS_VOICE},
+            )
+            self.assertTrue(fb["ok"])
+            self.assertEqual(fb["speech"], "Fallback answer.")
+
     def test_run_voice_web_lookup_error_returns_honest_speech(self) -> None:
         def fake_timeout(url: str, payload: dict, timeout_sec: float) -> tuple[int, str]:
             raise TimeoutError("timed out")
@@ -226,26 +305,29 @@ class TestVoiceLookupRoomIntegration(unittest.TestCase):
 
             seen_calls: list[tuple[str, tuple[str, ...]]] = []
 
-            def fake_lookup(query: str, *, alt_queries=(), secrets_path=None, voice=vl.LOOKUP_TTS_VOICE, **kw):
+            def fake_lookup(query: str, *, alt_queries=(), secrets_path=None, on_pcm_segment=None, voice_name=vl.LIVE_VOICE_NAME, **kw):
                 seen_calls.append((query, tuple(alt_queries)))
                 return {
                     "ok": True,
                     "query": query,
                     "speech": "Tomorrow in Toms River will be 45 degrees and sunny.",
                     "ackText": "🌐 Tomorrow in Toms River will be 45 degrees and sunny.",
-                    "voice": voice,
+                    "voice": vl.LOOKUP_TTS_VOICE,
                     "rawNumbers": True,
                     "noCache": True,
                 }
 
-            orig_lookup = acs.run_voice_web_lookup
-            acs.run_voice_web_lookup = fake_lookup
+            orig_lookup = acs.run_voice_live_lookup
+            acs.run_voice_live_lookup = fake_lookup
             try:
-                # 1) Stage-1 matcher recognizes all three triggers
+                # 1) Stage-1 matcher recognizes all triggers including "look something up for me please"
                 self.assertEqual(svc._match_local_voice_command_key("Hey Jarvis, look up why birds fly south"), "lookup:query")
                 self.assertEqual(svc._match_local_voice_command_key("Hey Jarvis, google Toms River weather"), "lookup:query")
                 self.assertEqual(svc._match_local_voice_command_key("Hey Jarvis, search 365 days in hours"), "lookup:query")
                 self.assertEqual(svc._match_local_voice_command_key("Hey Jarvis, google"), "lookup:await_query")
+                self.assertEqual(svc._match_local_voice_command_key("Hey Jarvis, look something up for me please"), "lookup:await_query")
+                self.assertEqual(svc._match_local_voice_command_key("Hey Jarvis, google something"), "lookup:await_query")
+                self.assertEqual(svc._match_local_voice_command_key("Hey Jarvis, search something"), "lookup:await_query")
 
                 # 2) One-breath lookup with Dual-Brain alt_transcript
                 ent = svc.voice._emit_transcript(
@@ -261,23 +343,26 @@ class TestVoiceLookupRoomIntegration(unittest.TestCase):
                 self.assertEqual(seen_calls[0][1], ("what's tomorrow's weather in Tom's River",))
                 self.assertEqual(len(spoken), 2)
                 self.assertEqual(spoken[0][0], vl.LOOKUP_ACK_SPEECH)
-                self.assertEqual(spoken[0][1], vl.LOOKUP_TTS_VOICE)
                 self.assertEqual(spoken[1][0], "Tomorrow in Toms River will be 45 degrees and sunny.")
-                self.assertEqual(spoken[1][1], vl.LOOKUP_TTS_VOICE)
                 self.assertTrue(spoken[1][2])   # raw_numbers=True
                 self.assertFalse(spoken[1][3])  # cache=False
 
-                # 3) Bare trigger ("Hey Jarvis, google") opens extended 11s / 900ms follow-up window
+                # 3) "Hey Jarvis, look something up for me please" opens extended 12s / 900ms follow-up window
                 spoken.clear()
                 seen_calls.clear()
-                ent_wait = svc.voice._emit_transcript("Hey Jarvis, google", latency_ms=200, from_oww=True, oww_score=0.95)
+                ent_wait = svc.voice._emit_transcript(
+                    "Hey Jarvis, look something up for me please",
+                    latency_ms=200,
+                    from_oww=True,
+                    oww_score=0.95,
+                )
                 self.assertTrue(ent_wait["localHandled"])
                 self.assertIn("ready", chimes)
                 self.assertGreater(svc.voice._awaiting_lookup_query_until_ms, int(time.time() * 1000))
-                self.assertGreater(svc.voice._detector._next_max_frames, 300)  # ~11s
+                self.assertGreater(svc.voice._detector._next_max_frames, 340)  # ~12s
                 self.assertGreater(svc.voice._detector._next_end_silence_frames, 24)  # ~900ms
 
-                # Follow-up long run-on sentence without repeating wake word or "google"
+                # Follow-up long run-on sentence without repeating wake word or "look up"
                 long_q = "why do birds fly south in the winter and how do they know when it is time to come back north"
                 ent_fu = svc.voice._emit_transcript(long_q, latency_ms=420, from_oww=True, oww_followup=True)
                 self.assertTrue(ent_fu["localHandled"])
@@ -304,7 +389,7 @@ class TestVoiceLookupRoomIntegration(unittest.TestCase):
                 )
                 self.assertFalse(ent_chatter["emitted"])
             finally:
-                acs.run_voice_web_lookup = orig_lookup
+                acs.run_voice_live_lookup = orig_lookup
 
     def test_detector_configure_next_window_applies_once(self) -> None:
         class _FakeVad:

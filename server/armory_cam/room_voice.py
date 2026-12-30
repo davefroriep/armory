@@ -681,8 +681,11 @@ def build_whisper_prompt(
         "smith lights",
         "launch remote",
         "look up",
+        "look something up",
         "google",
+        "google something",
         "search",
+        "search something",
     ]
     room_idle_only = [
         "SmartSpin TV",
@@ -2123,7 +2126,7 @@ def get_shared_kokoro(models_dir: Path | None) -> tuple[Any, str]:
                         {
                             "cudnn_conv_algo_search": "HEURISTIC",
                             "arena_extend_strategy": "kSameAsRequested",
-                            "gpu_mem_limit": 768 * 1024 * 1024,
+                            "gpu_mem_limit": 1024 * 1024 * 1024,
                         },
                     ),
                     "CPUExecutionProvider",
@@ -6619,14 +6622,14 @@ class RoomVoiceService:
             follow_up_fn = local_res.get("followUpFn") if callable(local_res.get("followUpFn")) else None
             with self.lock:
                 if await_lookup:
-                    self.armed_until_ms = now_ms + 13_000
+                    self.armed_until_ms = now_ms + 14_000
                     self._oww_awaiting_cmd = True
                     self._oww_in_flight_until_ms = 0
                     self._armed_by_manual_wake = False
                     self._oww_followup_after_lone_wake = True
-                    self._awaiting_lookup_query_until_ms = now_ms + 13_000
+                    self._awaiting_lookup_query_until_ms = now_ms + 14_000
                     self._awaiting_lookup_prefix = str(local_res.get("prefix") or "look up").strip() or "look up"
-                    self._detector.configure_next_window(max_sec=11.0, end_silence_ms=900)
+                    self._detector.configure_next_window(max_sec=12.0, end_silence_ms=900)
                 else:
                     self.armed_until_ms = 0
                     self._oww_awaiting_cmd = False
@@ -6690,18 +6693,23 @@ class RoomVoiceService:
                 self._extend_wake_duck(5.0, hold_listen_level=False)
                 if not self.play_record_chime():
                     self._release_wake_duck_async()
-            elif do_readback and speech_txt and follow_up_fn is not None:
+            elif do_readback and (speech_txt or local_res.get("beat1WavPath")) and follow_up_fn is not None:
                 with self.lock:
                     self._release_wake_duck_on_play_done = False
-                self._extend_wake_duck(20.0, hold_listen_level=False)
-                beat1_ok = self.speak_confirmation(
-                    speech_txt,
-                    no_coalesce=True,
-                    allow_repeat=True,
-                    voice=voice_override,
-                    raw_numbers=raw_nums_beat1,
-                    cache=not no_cache_beat1,
-                )
+                self._extend_wake_duck(22.0, hold_listen_level=False)
+                beat1_wav = local_res.get("beat1WavPath")
+                beat1_ok = False
+                if beat1_wav and self._started:
+                    beat1_ok = self.enqueue_tts_wav_file(Path(str(beat1_wav)))
+                if not beat1_ok and speech_txt:
+                    beat1_ok = self.speak_confirmation(
+                        speech_txt,
+                        no_coalesce=True,
+                        allow_repeat=True,
+                        voice=voice_override,
+                        raw_numbers=raw_nums_beat1,
+                        cache=not no_cache_beat1,
+                    )
 
                 def _run_follow_up() -> None:
                     report_txt = ""
@@ -6709,9 +6717,12 @@ class RoomVoiceService:
                     fu_raw_nums = raw_nums_beat1
                     fu_no_cache = no_cache_beat1
                     fu_ack = ""
+                    handled_audio = False
+                    res_fu: Any = None
                     try:
                         res_fu = follow_up_fn()
                         if isinstance(res_fu, dict):
+                            handled_audio = bool(res_fu.get("handledAudio"))
                             report_txt = str(res_fu.get("speech") or "").strip()
                             if str(res_fu.get("voice") or "").strip():
                                 fu_voice = str(res_fu.get("voice") or "").strip()
@@ -6728,6 +6739,13 @@ class RoomVoiceService:
                         with self.lock:
                             entry["ackText"] = fu_ack
                             self._bump_status_locked()
+                    if handled_audio:
+                        with self.lock:
+                            if self._wake_duck_held:
+                                self._release_wake_duck_on_play_done = True
+                        if self._speaker_queue.empty():
+                            self._schedule_wake_duck_release(delay_sec=1.2)
+                        return
                     if report_txt:
                         duck_sec = max(8.0, min(32.0, 3.0 + 0.068 * len(report_txt)))
                         self._extend_wake_duck(duck_sec, hold_listen_level=False)
@@ -7529,6 +7547,11 @@ class RoomVoiceService:
                     self._play_pcm_blocking(
                         pcm, sr, lead_ms=lead_ms, tail_ms=tail_ms, target_peak=target_peak, kind="chime"
                     )
+                elif kind == "tts_pcm":
+                    pcm, sr, lead_ms, tail_ms, target_peak = data
+                    self._play_pcm_blocking(
+                        pcm, sr, lead_ms=lead_ms, tail_ms=tail_ms, target_peak=target_peak, kind="tts"
+                    )
                 elif kind == "rec_chime":
                     pcm, sr, lead_ms, tail_ms, target_peak = data
                     self._play_pcm_blocking(
@@ -7608,24 +7631,59 @@ class RoomVoiceService:
             except Exception as exc:
                 self.log.debug("Speaker worker error: %s", exc)
             finally:
-                if kind in ("pcm", "rec_chime", "err_chime", "tts", "tts_chain") and self._speaker_queue.empty():
+                if kind in ("pcm", "tts_pcm", "rec_chime", "err_chime", "tts", "tts_chain") and self._speaker_queue.empty():
                     with self.lock:
                         should_rel = self._release_wake_duck_on_play_done
                     if should_rel:
                         self._release_wake_duck_sync()
 
+    def enqueue_tts_pcm(self, mono_pcm: np.ndarray, sr: int = 24_000) -> bool:
+        """Queue pre-synthesized or live-streamed speech PCM (`kind='tts'`) to House Audio / S330."""
+        arr = np.asarray(mono_pcm, dtype=np.float32).reshape(-1)
+        if arr.size == 0 or sr <= 0:
+            return False
+        if not self._allow_hardware_audio and self._house_audio_router is None:
+            return False
+        if self._resolve_speaker() is None and self._house_audio_router is None:
+            return False
+        dur_sec = float(arr.size) / float(sr)
+        self._extend_wake_duck(max(8.0, min(32.0, dur_sec + 5.0)), hold_listen_level=False)
+        self._mute_until_mono = max(self._mute_until_mono, time.monotonic() + dur_sec + 1.0)
+        if self._started:
+            try:
+                self._speaker_queue.put_nowait(("tts_pcm", (arr, int(sr), 120, 80, 0.84)))
+                return True
+            except queue.Full:
+                return False
+        return self._play_pcm_blocking(arr, int(sr), lead_ms=120, tail_ms=80, target_peak=0.84, kind="tts")
+
+    def enqueue_tts_wav_file(self, wav_path: Path) -> bool:
+        """Load a pre-cached mono 16-bit WAV clip and queue it as speech (`kind='tts'`)."""
+        try:
+            p = Path(wav_path)
+            if not p.is_file():
+                return False
+            with wave.open(str(p), "rb") as wf:
+                sr = int(wf.getframerate())
+                ch = int(wf.getnchannels())
+                raw = wf.readframes(wf.getnframes())
+            pcm = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+            if ch > 1 and pcm.size >= ch:
+                pcm = pcm.reshape(-1, ch).mean(axis=1)
+            return self.enqueue_tts_pcm(pcm, sr=sr)
+        except Exception as exc:
+            self.log.debug("enqueue_tts_wav_file(%s) failed: %s", wav_path, exc)
+            return False
+
     def _prewarm_tts_worker(self) -> None:
         voice = self.cfg.tts_voice
-        # Always warm Kokoro GPU in the background so local lookup readbacks (`kokoro:onyx_george_hbo`)
-        # and cloud-TTS fallbacks synthesize in ~80 ms with zero cold-load penalty.
-        try:
-            self._tts._ensure_kokoro()
-            with self.lock:
-                self._bump_status_locked()
-            if self._tts.get_cached("Looking that up", "kokoro:onyx_george_hbo") is None:
-                self._tts.synthesize("Looking that up", voice="kokoro:onyx_george_hbo")
-        except Exception as exc:
-            self.log.warning("Kokoro GPU warmup failed (falling back if needed): %s", exc)
+        if getattr(self._tts, "is_kokoro_voice", lambda _v: False)(voice):
+            try:
+                self._tts._ensure_kokoro()
+                with self.lock:
+                    self._bump_status_locked()
+            except Exception as exc:
+                self.log.warning("Kokoro GPU warmup failed (falling back if needed): %s", exc)
         for phrase in PREWARM_TTS_PHRASES:
             if self._stop_event.is_set():
                 return

@@ -64,18 +64,22 @@ except ImportError:
 
 try:
     from .voice_lookup import (
+        LIVE_VOICE_NAME,
         LOOKUP_ACK_SPEECH,
         LOOKUP_TTS_VOICE,
         extract_lookup_query,
         parse_lookup_voice_command,
+        run_voice_live_lookup,
         run_voice_web_lookup,
     )
 except ImportError:
     from voice_lookup import (
+        LIVE_VOICE_NAME,
         LOOKUP_ACK_SPEECH,
         LOOKUP_TTS_VOICE,
         extract_lookup_query,
         parse_lookup_voice_command,
+        run_voice_live_lookup,
         run_voice_web_lookup,
     )
 
@@ -5723,12 +5727,16 @@ class ArmoryCamService:
         arr = np.asarray(mono_pcm, dtype=np.float32).reshape(-1)
         if arr.size == 0 or sr <= 0:
             return {"routed": False, "reason": "empty"}
+        dur_sec = float(arr.size) / float(max(1, int(sr)))
+        # Fire TV Cube plays sync=True over HTTP; scale IPC timeout above full clip length so
+        # multi-sentence replies never time out at 8s and double-play on the PowerConf S330.
+        eff_timeout = max(10.0, min(60.0, dur_sec + 8.0))
         res = MESH.post_bytes_json(
             "hub",
             "/internal/hub/route-voice-pcm",
             arr.tobytes(),
             params={"sr": int(sr), "kind": str(kind)},
-            timeout=8.0,
+            timeout=eff_timeout,
             default=None,
         )
         if isinstance(res, dict):
@@ -18015,8 +18023,10 @@ class ArmoryCamService:
             if alt_q and alt_q.lower() != query.lower():
                 alt_queries.append(alt_q)
         secrets_path = self.root / "tts_secrets.json"
+        beat1_wav = self.root / "tts_cache" / "umbriel_looking_that_up.wav"
         short_q = query if len(query) <= 68 else (query[:65].rstrip() + "…")
-        return {
+        on_pcm = self.voice.enqueue_tts_pcm if getattr(self.voice, "_started", False) else None
+        out: dict[str, Any] = {
             "handled": True,
             "ok": True,
             "alwaysReadback": True,
@@ -18024,16 +18034,19 @@ class ArmoryCamService:
             "target": "lookup",
             "action": "query",
             "query": query,
-            "voice": LOOKUP_TTS_VOICE,
             "speech": LOOKUP_ACK_SPEECH,
             "ackText": f"🌐 Looking up: {short_q}",
-            "followUpFn": lambda q=query, alts=tuple(alt_queries), sp=secrets_path: run_voice_web_lookup(
+            "followUpFn": lambda q=query, alts=tuple(alt_queries), sp=secrets_path, cb=on_pcm: run_voice_live_lookup(
                 q,
                 alt_queries=alts,
                 secrets_path=sp,
-                voice=LOOKUP_TTS_VOICE,
+                on_pcm_segment=cb,
+                voice_name=LIVE_VOICE_NAME,
             ),
         }
+        if beat1_wav.is_file():
+            out["beat1WavPath"] = str(beat1_wav)
+        return out
 
     def _handle_local_voice_command(self, transcript: str) -> dict[str, Any] | None:
         self._mark_room_audio_activity(hold_sec=60.0)
