@@ -1,0 +1,350 @@
+"""Unit & integration tests for Jarvis live web lookup (`voice_lookup.py`, `room_voice.py`, `armory_cam_server.py`)."""
+
+from __future__ import annotations
+
+from datetime import datetime
+import json
+from pathlib import Path
+import sys
+import tempfile
+import time
+import unittest
+
+import numpy as np
+
+THIS_DIR = Path(__file__).resolve().parent
+if str(THIS_DIR) not in sys.path:
+    sys.path.insert(0, str(THIS_DIR))
+
+import armory_cam_server as acs  # noqa: E402
+import room_voice as rv  # noqa: E402
+import voice_lookup as vl  # noqa: E402
+
+
+class TestVoiceLookupParsing(unittest.TestCase):
+    def test_explicit_prefixes_parse_queries(self) -> None:
+        cases = [
+            ("Hey Jarvis, lookup what's tomorrow's weather in Toms River?", "lookup", "what's tomorrow's weather in Toms River?"),
+            ("Hey Jarvis, look up why birds fly south", "look up", "why birds fly south"),
+            ("Hey Jarvis, google when is the next Rangers game", "google", "when is the next Rangers game"),
+            ("Hey Jarvis, search what is the boiling point of ethanol", "search", "what is the boiling point of ethanol"),
+            ("Hey Jarvis, search for best steak temperature medium rare", "search for", "best steak temperature medium rare"),
+            ("Hey Jarvis, please can you google how many ounces in a liter thanks", "google", "how many ounces in a liter"),
+            ("Hey Jarvis, web search Toms River recycling schedule", "web search", "Toms River recycling schedule"),
+            ("Hey Jarvis, ask gemini who won the Super Bowl", "ask gemini", "who won the Super Bowl"),
+            ("Hey Jarvis, ask google about creatine loading", "ask google about", "creatine loading"),
+            ("Hey Jarvis, hey Jarvis, google Toms River tide chart", "google", "Toms River tide chart"),
+        ]
+        for raw, exp_pref, exp_q in cases:
+            with self.subTest(raw=raw):
+                res = vl.parse_lookup_voice_command(raw, wake_word="hey jarvis")
+                self.assertIsNotNone(res)
+                assert res is not None
+                self.assertEqual(res["action"], "query")
+                self.assertEqual(res["prefix"], exp_pref)
+                self.assertEqual(res["query"], exp_q)
+
+    def test_bare_prefixes_enter_await_query(self) -> None:
+        for raw in (
+            "Hey Jarvis, look up",
+            "Hey Jarvis, lookup.",
+            "Hey Jarvis, google",
+            "Hey Jarvis, search",
+            "Hey Jarvis, please search for",
+        ):
+            with self.subTest(raw=raw):
+                res = vl.parse_lookup_voice_command(raw, wake_word="hey jarvis")
+                self.assertIsNotNone(res)
+                assert res is not None
+                self.assertEqual(res["action"], "await_query")
+                self.assertEqual(res["query"], "")
+
+    def test_gym_and_room_commands_do_not_trigger_lookup(self) -> None:
+        for raw in (
+            "Hey Jarvis, 225 for 8",
+            "Hey Jarvis, done",
+            "Hey Jarvis, open the gym",
+            "Hey Jarvis, close the gym",
+            "Hey Jarvis, music mode",
+            "Hey Jarvis, next song",
+            "Hey Jarvis, what song is this",
+            "Hey Jarvis, play Metallica",
+            "Hey Jarvis, run diagnostics",
+            "Hey Jarvis, record this",
+            "Hey Jarvis, set volume to 50",
+            "Hey Jarvis, cancel",
+        ):
+            with self.subTest(raw=raw):
+                self.assertIsNone(vl.parse_lookup_voice_command(raw, wake_word="hey jarvis"))
+
+
+class TestVoiceLookupSanitizerAndApi(unittest.TestCase):
+    def test_sanitize_lookup_speech(self) -> None:
+        raw = (
+            "### Forecast\n"
+            "- Tomorrow in **Toms River**: high of 45°F with a 20% chance of rain [1, 2].\n"
+            "- Winds & gusts around 10 mph. See [NOAA](https://weather.gov/phi) or https://example.com/foo"
+        )
+        clean = vl.sanitize_lookup_speech(raw)
+        self.assertNotIn("**", clean)
+        self.assertNotIn("###", clean)
+        self.assertNotIn("[1", clean)
+        self.assertNotIn("https://", clean)
+        self.assertIn("45 degrees", clean)
+        self.assertIn("20 percent", clean)
+        self.assertIn("Winds and gusts", clean)
+        self.assertTrue(clean.endswith("."))
+
+    def test_sanitize_truncates_cleanly_at_sentence_boundary(self) -> None:
+        long_txt = (
+            "Birds migrate south mainly because food sources like insects and nectar disappear in winter. "
+            "Shorter daylight hours trigger hormonal changes that signal when to leave. "
+            "They navigate using Earth's magnetic field, the sun, stars, and familiar landmarks. "
+            "Some species even travel thousands of miles nonstop over open ocean without landing once."
+        )
+        clean = vl.sanitize_lookup_speech(long_txt, max_chars=210)
+        self.assertLessEqual(len(clean), 210)
+        self.assertTrue(clean.endswith("."))
+        self.assertIn("signal when to leave.", clean)
+
+    def test_run_voice_web_lookup_grounded_with_alt_queries(self) -> None:
+        captured: dict[str, object] = {}
+
+        def fake_post(url: str, payload: dict, timeout_sec: float) -> tuple[int, str]:
+            captured["url"] = url
+            captured["payload"] = payload
+            captured["timeout"] = timeout_sec
+            body = {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "text": "Tomorrow in **Toms River** looks partly cloudy with a high near 44°F and a low of 29°F [1]."
+                                }
+                            ]
+                        },
+                        "groundingMetadata": {
+                            "webSearchQueries": ["Toms River NJ weather tomorrow"]
+                        },
+                    }
+                ]
+            }
+            return 200, json.dumps(body)
+
+        with tempfile.TemporaryDirectory() as td:
+            sec = Path(td) / "tts_secrets.json"
+            sec.write_text(json.dumps({"geminiKey": "test-fake-key"}), encoding="utf-8")
+            res = vl.run_voice_web_lookup(
+                "what's tomorrow's weather in Toms River",
+                alt_queries=("what's tomorrow's weather in Tom's River",),
+                secrets_path=sec,
+                http_post_fn=fake_post,
+                now_local=datetime(2026, 12, 29, 22, 30),
+            )
+
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["grounded"])
+        self.assertEqual(res["voice"], vl.LOOKUP_TTS_VOICE)
+        self.assertTrue(res["rawNumbers"])
+        self.assertTrue(res["noCache"])
+        self.assertIn("44 degrees", res["speech"])
+        self.assertNotIn("**", res["speech"])
+        self.assertIn("gemini-flash-latest:generateContent", str(captured["url"]))
+        payload = captured["payload"]
+        assert isinstance(payload, dict)
+        self.assertEqual(payload["tools"], [{"google_search": {}}])
+        self.assertEqual(payload["generationConfig"]["thinkingConfig"], {"thinkingBudget": 0})
+        sys_txt = payload["systemInstruction"]["parts"][0]["text"]
+        self.assertIn("December 29, 2026", sys_txt)
+        self.assertIn("Toms River, New Jersey", sys_txt)
+        usr_txt = payload["contents"][0]["parts"][0]["text"]
+        self.assertIn("Tom's River", usr_txt)
+        self.assertIn("Toms River", usr_txt)
+
+    def test_run_voice_web_lookup_retries_without_thinking_config_on_400(self) -> None:
+        calls: list[dict] = []
+
+        def fake_post(url: str, payload: dict, timeout_sec: float) -> tuple[int, str]:
+            calls.append(payload)
+            if len(calls) == 1:
+                return 400, json.dumps({"error": {"message": "thinkingConfig not supported"}})
+            return 200, json.dumps({
+                "candidates": [{"content": {"parts": [{"text": "Birds migrate south to find food and warmer breeding grounds."}]}}]
+            })
+
+        with tempfile.TemporaryDirectory() as td:
+            sec = Path(td) / "tts_secrets.json"
+            sec.write_text(json.dumps({"geminiKey": "test-fake-key"}), encoding="utf-8")
+            res = vl.run_voice_web_lookup("why birds fly south", secrets_path=sec, http_post_fn=fake_post)
+
+        self.assertTrue(res["ok"])
+        self.assertEqual(len(calls), 2)
+        self.assertIn("thinkingConfig", calls[0]["generationConfig"])
+        self.assertNotIn("thinkingConfig", calls[1]["generationConfig"])
+
+    def test_run_voice_web_lookup_error_returns_honest_speech(self) -> None:
+        def fake_timeout(url: str, payload: dict, timeout_sec: float) -> tuple[int, str]:
+            raise TimeoutError("timed out")
+
+        with tempfile.TemporaryDirectory() as td:
+            sec = Path(td) / "tts_secrets.json"
+            sec.write_text(json.dumps({"geminiKey": "test-fake-key"}), encoding="utf-8")
+            res = vl.run_voice_web_lookup("test query", secrets_path=sec, http_post_fn=fake_timeout)
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["error"], "timeout")
+        self.assertIn("timed out", res["speech"].lower())
+
+
+class TestVoiceLookupRoomIntegration(unittest.TestCase):
+    def test_one_breath_and_bare_await_lookup_flow(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            svc = acs.ArmoryCamService(root_dir=Path(td), voice_autostart=False, role="voice")
+            svc.voice.cfg.wake_engine = "openwakeword"
+            svc.voice.cfg.wake_word = "hey jarvis"
+            svc.voice.cfg.speaker_readback = True
+            svc.voice.cfg.room_command_readback = False  # Lookup MUST still speak via alwaysReadback=True
+
+            spoken: list[tuple[str, str | None, bool, bool]] = []
+            chimes: list[str] = []
+
+            def fake_speak(
+                text: str,
+                *,
+                speed: float = 1.0,
+                no_coalesce: bool = False,
+                allow_repeat: bool = False,
+                voice: str | None = None,
+                raw_numbers: bool = False,
+                cache: bool = True,
+            ) -> bool:
+                spoken.append((text, voice, raw_numbers, cache))
+                return True
+
+            svc.voice.speak_confirmation = fake_speak  # type: ignore[method-assign]
+            svc.voice.play_ready_chime = lambda: (chimes.append("ready") or True)  # type: ignore[method-assign]
+
+            seen_calls: list[tuple[str, tuple[str, ...]]] = []
+
+            def fake_lookup(query: str, *, alt_queries=(), secrets_path=None, voice=vl.LOOKUP_TTS_VOICE, **kw):
+                seen_calls.append((query, tuple(alt_queries)))
+                return {
+                    "ok": True,
+                    "query": query,
+                    "speech": "Tomorrow in Toms River will be 45 degrees and sunny.",
+                    "ackText": "🌐 Tomorrow in Toms River will be 45 degrees and sunny.",
+                    "voice": voice,
+                    "rawNumbers": True,
+                    "noCache": True,
+                }
+
+            orig_lookup = acs.run_voice_web_lookup
+            acs.run_voice_web_lookup = fake_lookup
+            try:
+                # 1) Stage-1 matcher recognizes all three triggers
+                self.assertEqual(svc._match_local_voice_command_key("Hey Jarvis, look up why birds fly south"), "lookup:query")
+                self.assertEqual(svc._match_local_voice_command_key("Hey Jarvis, google Toms River weather"), "lookup:query")
+                self.assertEqual(svc._match_local_voice_command_key("Hey Jarvis, search 365 days in hours"), "lookup:query")
+                self.assertEqual(svc._match_local_voice_command_key("Hey Jarvis, google"), "lookup:await_query")
+
+                # 2) One-breath lookup with Dual-Brain alt_transcript
+                ent = svc.voice._emit_transcript(
+                    "Hey Jarvis, lookup what's tomorrow's weather in Toms River",
+                    latency_ms=320,
+                    from_oww=True,
+                    oww_score=0.92,
+                    alt_transcript="Hey Jarvis, lookup what's tomorrow's weather in Tom's River",
+                )
+                self.assertTrue(ent["localHandled"])
+                self.assertEqual(len(seen_calls), 1)
+                self.assertEqual(seen_calls[0][0], "what's tomorrow's weather in Toms River")
+                self.assertEqual(seen_calls[0][1], ("what's tomorrow's weather in Tom's River",))
+                self.assertEqual(len(spoken), 2)
+                self.assertEqual(spoken[0][0], vl.LOOKUP_ACK_SPEECH)
+                self.assertEqual(spoken[0][1], vl.LOOKUP_TTS_VOICE)
+                self.assertEqual(spoken[1][0], "Tomorrow in Toms River will be 45 degrees and sunny.")
+                self.assertEqual(spoken[1][1], vl.LOOKUP_TTS_VOICE)
+                self.assertTrue(spoken[1][2])   # raw_numbers=True
+                self.assertFalse(spoken[1][3])  # cache=False
+
+                # 3) Bare trigger ("Hey Jarvis, google") opens extended 11s / 900ms follow-up window
+                spoken.clear()
+                seen_calls.clear()
+                ent_wait = svc.voice._emit_transcript("Hey Jarvis, google", latency_ms=200, from_oww=True, oww_score=0.95)
+                self.assertTrue(ent_wait["localHandled"])
+                self.assertIn("ready", chimes)
+                self.assertGreater(svc.voice._awaiting_lookup_query_until_ms, int(time.time() * 1000))
+                self.assertGreater(svc.voice._detector._next_max_frames, 300)  # ~11s
+                self.assertGreater(svc.voice._detector._next_end_silence_frames, 24)  # ~900ms
+
+                # Follow-up long run-on sentence without repeating wake word or "google"
+                long_q = "why do birds fly south in the winter and how do they know when it is time to come back north"
+                ent_fu = svc.voice._emit_transcript(long_q, latency_ms=420, from_oww=True, oww_followup=True)
+                self.assertTrue(ent_fu["localHandled"])
+                self.assertEqual(len(seen_calls), 1)
+                self.assertEqual(seen_calls[0][0], long_q)
+                self.assertEqual(svc.voice._awaiting_lookup_query_until_ms, 0)
+
+                # 4) tier2_rescue allows long lookup sentences (>9 words) while still blocking long chatter
+                seen_calls.clear()
+                ent_r = svc.voice._emit_transcript(
+                    "Hey Jarvis, search why do birds fly south in the winter and how do they find their way home",
+                    latency_ms=300,
+                    from_rescue=True,
+                    rescue_score=0.98,
+                )
+                self.assertTrue(ent_r["localHandled"])
+                self.assertEqual(len(seen_calls), 1)
+
+                ent_chatter = svc.voice._emit_transcript(
+                    "Hey Jarvis, this is a really long random television sentence with way too many words inside it",
+                    latency_ms=300,
+                    from_rescue=True,
+                    rescue_score=0.98,
+                )
+                self.assertFalse(ent_chatter["emitted"])
+            finally:
+                acs.run_voice_web_lookup = orig_lookup
+
+    def test_detector_configure_next_window_applies_once(self) -> None:
+        class _FakeVad:
+            def __init__(self) -> None:
+                self.prob = 0.0
+
+            def reset(self) -> None:
+                pass
+
+            def score_frame(self, frame: np.ndarray, rms_gate: float = 0.0) -> float:
+                return self.prob
+
+        det = rv.UtteranceDetector(end_silence_ms=380, max_utterance_sec=4.8, min_speech_ms=64, rms_gate=0.001)
+        fake_vad = _FakeVad()
+        det.vad = fake_vad  # type: ignore[assignment]
+        det.configure_next_window(max_sec=11.0, end_silence_ms=900)
+        self.assertGreater(det._next_max_frames, 300)
+
+        speech_frame = np.full(rv.VAD_FRAME_SAMPLES, 0.1, dtype=np.float32)
+        sil_frame = np.zeros(rv.VAD_FRAME_SAMPLES, dtype=np.float32)
+
+        # Trigger speech onset (2 frames)
+        fake_vad.prob = 0.95
+        det.push_samples(np.concatenate([speech_frame, speech_frame, speech_frame]))
+        self.assertTrue(det._in_speech)
+        self.assertEqual(det._active_max_frames, det._next_max_frames)
+        self.assertEqual(det._active_end_silence_frames, det._next_end_silence_frames)
+
+        # 500 ms silence (~16 frames) must NOT end utterance because next_end_silence is 900 ms (~28 frames)
+        fake_vad.prob = 0.0
+        out_mid = det.push_samples(np.tile(sil_frame, 16))
+        self.assertEqual(out_mid, [])
+        self.assertTrue(det._in_speech)
+
+        # Remaining silence finishes utterance and clears the one-shot next window
+        out_done = det.push_samples(np.tile(sil_frame, 15))
+        self.assertEqual(len(out_done), 1)
+        self.assertEqual(det._next_max_frames, 0)
+        self.assertEqual(det._next_end_silence_frames, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

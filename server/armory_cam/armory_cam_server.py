@@ -63,6 +63,23 @@ except ImportError:
     from room_voice import ATLAS_VOICE_CATALOG, RoomVoiceConfig, RoomVoiceService, format_wake_display, strip_wake_word, wake_phrase_slug
 
 try:
+    from .voice_lookup import (
+        LOOKUP_ACK_SPEECH,
+        LOOKUP_TTS_VOICE,
+        extract_lookup_query,
+        parse_lookup_voice_command,
+        run_voice_web_lookup,
+    )
+except ImportError:
+    from voice_lookup import (
+        LOOKUP_ACK_SPEECH,
+        LOOKUP_TTS_VOICE,
+        extract_lookup_query,
+        parse_lookup_voice_command,
+        run_voice_web_lookup,
+    )
+
+try:
     from .espnow_bridge import EspNowBridge
 except ImportError:
     from espnow_bridge import EspNowBridge
@@ -5790,6 +5807,9 @@ class ArmoryCamService:
                 "ackText": str(rep.get("ackText") or "🩺 Voice test OK"),
                 "result": rep,
             }
+        lookup_res = self._build_lookup_voice_response(transcript, wake_word=wake)
+        if lookup_res is not None:
+            return lookup_res
         cam_cmd = parse_camera_voice_command(transcript, wake_word=wake)
         if cam_cmd:
             with self.voice.lock:
@@ -17951,6 +17971,9 @@ class ArmoryCamService:
         diag_cmd = parse_diagnostic_voice_command(txt, wake_word=wake)
         if diag_cmd:
             return f"diag:{diag_cmd.get('mode', 'quick')}"
+        lookup_cmd = parse_lookup_voice_command(txt, wake_word=wake)
+        if lookup_cmd:
+            return f"lookup:{lookup_cmd.get('action', 'query')}"
         parsed = parse_display_voice_command(txt, wake_word=wake, workout_active=workout_active)
         if parsed:
             return f"display:{parsed.get('target', '')}:{parsed.get('action', '')}"
@@ -17961,6 +17984,56 @@ class ArmoryCamService:
                 return None
             return f"cam:{act}:{cam_cmd.get('camera') or ''}"
         return None
+
+    def _build_lookup_voice_response(self, transcript: str, *, wake_word: str) -> dict[str, Any] | None:
+        lookup_cmd = parse_lookup_voice_command(transcript, wake_word=wake_word)
+        if not lookup_cmd:
+            return None
+        action = str(lookup_cmd.get("action") or "query")
+        prefix = str(lookup_cmd.get("prefix") or "look up")
+        if action == "await_query":
+            return {
+                "handled": True,
+                "ok": True,
+                "target": "lookup",
+                "action": "await_query",
+                "awaitLookupQuery": True,
+                "prefix": prefix,
+                "speech": "",
+                "ackText": "🌐 Listening for lookup…",
+            }
+        query = str(lookup_cmd.get("query") or "").strip()
+        if not query:
+            return None
+        last_meta = self.voice.last_local_meta() if hasattr(self.voice, "last_local_meta") else {}
+        alt_raw = str(last_meta.get("altTranscript") or "").strip()
+        alt_queries: list[str] = []
+        if alt_raw:
+            alt_parsed = extract_lookup_query(alt_raw, wake_word=wake_word)
+            alt_q = alt_parsed[1] if alt_parsed and alt_parsed[1] else strip_wake_word(alt_raw, wake_word)
+            alt_q = re.sub(r"\s+", " ", str(alt_q or "").strip())
+            if alt_q and alt_q.lower() != query.lower():
+                alt_queries.append(alt_q)
+        secrets_path = self.root / "tts_secrets.json"
+        short_q = query if len(query) <= 68 else (query[:65].rstrip() + "…")
+        return {
+            "handled": True,
+            "ok": True,
+            "alwaysReadback": True,
+            "allowRepeat": True,
+            "target": "lookup",
+            "action": "query",
+            "query": query,
+            "voice": LOOKUP_TTS_VOICE,
+            "speech": LOOKUP_ACK_SPEECH,
+            "ackText": f"🌐 Looking up: {short_q}",
+            "followUpFn": lambda q=query, alts=tuple(alt_queries), sp=secrets_path: run_voice_web_lookup(
+                q,
+                alt_queries=alts,
+                secrets_path=sp,
+                voice=LOOKUP_TTS_VOICE,
+            ),
+        }
 
     def _handle_local_voice_command(self, transcript: str) -> dict[str, Any] | None:
         self._mark_room_audio_activity(hold_sec=60.0)
@@ -18107,6 +18180,10 @@ class ArmoryCamService:
                 "ackText": str(rep.get("ackText") or "🩺 Voice test OK"),
                 "result": rep,
             }
+
+        lookup_res = self._build_lookup_voice_response(transcript, wake_word=self.voice.cfg.wake_word)
+        if lookup_res is not None:
+            return lookup_res
 
         parsed = parse_display_voice_command(
             transcript,

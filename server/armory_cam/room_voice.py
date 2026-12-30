@@ -680,6 +680,9 @@ def build_whisper_prompt(
         "rack lights",
         "smith lights",
         "launch remote",
+        "look up",
+        "google",
+        "search",
     ]
     room_idle_only = [
         "SmartSpin TV",
@@ -697,6 +700,9 @@ def build_whisper_prompt(
         "this is a test",
         "testing",
         "run diagnostics",
+        "look up tomorrow's weather",
+        "google",
+        "search for",
     ]
     replay_hotwords = ["cancel playback", "stop playback", "close video"] if replay_active else []
     if not workout_active:
@@ -704,6 +710,7 @@ def build_whisper_prompt(
             f"{wake_cap}, open the gym. "
             f"{wake_cap}, close the gym. "
             f"{wake_cap}, music mode. "
+            f"{wake_cap}, look up tomorrow's weather. "
         )
         all_terms = [*room_shared, *room_idle_only, *replay_hotwords]
         prompt = lead_sentences + ", ".join(all_terms) + "."
@@ -715,6 +722,7 @@ def build_whisper_prompt(
             "volume up", "volume down", "set volume", "mute", "unmute", "Denon",
             "Hisense", "Hisense home", "back to Cube", "AirPlay",
             "launch remote", "lights", "PR", "stop show",
+            "look up", "lookup", "google", "search",
             *replay_hotwords,
         ])
         return prompt, hotwords
@@ -1813,6 +1821,8 @@ class UtteranceDetector:
         self._active_max_frames = 0
         self._active_end_silence_frames = 0
         self._active_initial_silence_frames = 0
+        self._next_max_frames = 0
+        self._next_end_silence_frames = 0
         self._armed_wait_speech = False
         self._armed_post_speech_frames = 0
         self._armed_saw_gap = False
@@ -1851,6 +1861,19 @@ class UtteranceDetector:
         self._collected.clear()
         self.vad.reset()
 
+    def configure_next_window(self, *, max_sec: float = 0.0, end_silence_ms: int = 0) -> None:
+        """Override max duration / end-silence for the very next utterance (e.g., long lookup follow-up)."""
+        self._next_max_frames = (
+            max(25, int(round((float(max_sec) * 1000.0) / 32.0))) if float(max_sec) > 0.0 else 0
+        )
+        self._next_end_silence_frames = (
+            max(4, int(round(float(end_silence_ms) / 32.0))) if int(end_silence_ms) > 0 else 0
+        )
+
+    def clear_next_window(self) -> None:
+        self._next_max_frames = 0
+        self._next_end_silence_frames = 0
+
     def begin_armed_utterance(
         self,
         preroll_16k: np.ndarray,
@@ -1861,6 +1884,7 @@ class UtteranceDetector:
         initial_silence_ms: int = 1350,
     ) -> None:
         """Start an active utterance seeded with unbroken pre-wake audio so short 1-word commands never clip."""
+        self.clear_next_window()
         self.reset()
         arr = np.asarray(preroll_16k, dtype=np.float32).reshape(-1)
         max_pre_samples = int(round(max(0.2, float(preroll_sec)) * SAMPLE_RATE_16K))
@@ -1944,6 +1968,10 @@ class UtteranceDetector:
                         self._speech_frames = self._onset_streak
                         self._silence_streak = 0
                         self._onset_streak = 0
+                        if self._next_max_frames > 0:
+                            self._active_max_frames = self._next_max_frames
+                        if self._next_end_silence_frames > 0:
+                            self._active_end_silence_frames = self._next_end_silence_frames
                 else:
                     self._onset_streak = 0
                     if self.idle_reset_frames > 0:
@@ -2003,6 +2031,8 @@ class UtteranceDetector:
                     self._active_max_frames = 0
                     self._active_end_silence_frames = 0
                     self._active_initial_silence_frames = 0
+                    self._next_max_frames = 0
+                    self._next_end_silence_frames = 0
                     self._armed_wait_speech = False
                     self._armed_post_speech_frames = 0
                     self._armed_saw_gap = False
@@ -2088,7 +2118,14 @@ def get_shared_kokoro(models_dir: Path | None) -> tuple[Any, str]:
                 str(model_p),
                 sess_options=so,
                 providers=[
-                    ("CUDAExecutionProvider", {"cudnn_conv_algo_search": "HEURISTIC"}),
+                    (
+                        "CUDAExecutionProvider",
+                        {
+                            "cudnn_conv_algo_search": "HEURISTIC",
+                            "arena_extend_strategy": "kSameAsRequested",
+                            "gpu_mem_limit": 768 * 1024 * 1024,
+                        },
+                    ),
                     "CPUExecutionProvider",
                 ],
             )
@@ -2384,7 +2421,14 @@ class _NeuralTtsSynthesizer:
                 self._kokoro_fail_until = time.monotonic() + _KOKORO_NEGATIVE_TTL_SEC
                 raise
 
-    def _synth_kokoro_pcm(self, text: str, voice: str, speed: float = 1.0) -> tuple[np.ndarray, int]:
+    def _synth_kokoro_pcm(
+        self,
+        text: str,
+        voice: str,
+        speed: float = 1.0,
+        *,
+        raw_numbers: bool = False,
+    ) -> tuple[np.ndarray, int]:
         kokoro = self._ensure_kokoro()
         speaker = self.kokoro_speaker_name(voice)
         eff_speed = max(0.7, min(1.5, float(speed or 1.0)))
@@ -2396,7 +2440,8 @@ class _NeuralTtsSynthesizer:
                 style_vec = vec if style_vec is None else (style_vec + vec)
             if style_vec is not None:
                 voice_arg = style_vec
-        pcm, sr = kokoro.create(format_tts_gym_numbers(text), voice=voice_arg, speed=eff_speed, lang="en-us")
+        spoken_text = text if raw_numbers else format_tts_gym_numbers(text)
+        pcm, sr = kokoro.create(spoken_text, voice=voice_arg, speed=eff_speed, lang="en-us")
         arr = np.asarray(pcm, dtype=np.float32).reshape(-1)
         if arr.size == 0:
             raise RuntimeError("Empty kokoro-onnx audio")
@@ -2549,6 +2594,9 @@ class _NeuralTtsSynthesizer:
         text: str,
         voice: str = DEFAULT_TTS_VOICE,
         speed: float = 1.0,
+        *,
+        raw_numbers: bool = False,
+        cache: bool = True,
     ) -> tuple[np.ndarray, int] | None:
         clean = re.sub(r"[\r\n]+", " ", str(text or "")).strip()
         if not clean:
@@ -2560,41 +2608,48 @@ class _NeuralTtsSynthesizer:
             and not self.is_elevenlabs_voice(eff_voice)
         ):
             eff_voice = DEFAULT_TTS_VOICE
-        cached = self.get_cached(clean, eff_voice, speed=speed)
-        if cached is not None:
-            return cached
+        if cache:
+            cached = self.get_cached(clean, eff_voice, speed=speed)
+            if cached is not None:
+                return cached
         if self.is_elevenlabs_voice(eff_voice):
             try:
                 pcm, sr = self._synth_elevenlabs_pcm(clean, eff_voice, speed=speed)
-                self._put_cached(clean, eff_voice, pcm, sr, speed=speed)
+                if cache:
+                    self._put_cached(clean, eff_voice, pcm, sr, speed=speed)
                 return pcm, sr
             except Exception:
                 try:
-                    pcm, sr = self._synth_kokoro_pcm(clean, "kokoro:am_onyx", speed=speed)
-                    self._put_cached(clean, "kokoro:am_onyx", pcm, sr, speed=speed)
+                    pcm, sr = self._synth_kokoro_pcm(clean, "kokoro:am_onyx", speed=speed, raw_numbers=raw_numbers)
+                    if cache:
+                        self._put_cached(clean, "kokoro:am_onyx", pcm, sr, speed=speed)
                     return pcm, sr
                 except Exception:
                     return None
         if self.is_kokoro_voice(eff_voice):
             try:
-                pcm, sr = self._synth_kokoro_pcm(clean, eff_voice, speed=speed)
-                self._put_cached(clean, eff_voice, pcm, sr, speed=speed)
+                pcm, sr = self._synth_kokoro_pcm(clean, eff_voice, speed=speed, raw_numbers=raw_numbers)
+                if cache:
+                    self._put_cached(clean, eff_voice, pcm, sr, speed=speed)
                 return pcm, sr
             except Exception:
                 try:
                     pcm, sr = self._synth_edge_pcm(clean, _EDGE_FALLBACK_VOICE, speed=speed)
-                    self._put_cached(clean, _EDGE_FALLBACK_VOICE, pcm, sr, speed=speed)
+                    if cache:
+                        self._put_cached(clean, _EDGE_FALLBACK_VOICE, pcm, sr, speed=speed)
                     return pcm, sr
                 except Exception:
                     return None
         try:
             pcm, sr = self._synth_edge_pcm(clean, eff_voice, speed=speed)
-            self._put_cached(clean, eff_voice, pcm, sr, speed=speed)
+            if cache:
+                self._put_cached(clean, eff_voice, pcm, sr, speed=speed)
             return pcm, sr
         except Exception:
             try:
-                pcm, sr = self._synth_kokoro_pcm(clean, DEFAULT_TTS_VOICE, speed=speed)
-                self._put_cached(clean, DEFAULT_TTS_VOICE, pcm, sr, speed=speed)
+                pcm, sr = self._synth_kokoro_pcm(clean, DEFAULT_TTS_VOICE, speed=speed, raw_numbers=raw_numbers)
+                if cache:
+                    self._put_cached(clean, DEFAULT_TTS_VOICE, pcm, sr, speed=speed)
                 return pcm, sr
             except Exception:
                 return None
@@ -3461,6 +3516,8 @@ class RoomVoiceService:
         self._pending_oww_aec_active: bool = False
         self._pending_oww_line_in_db: float | None = None
         self._oww_followup_after_lone_wake: bool = False
+        self._awaiting_lookup_query_until_ms: int = 0
+        self._awaiting_lookup_prefix: str = "look up"
         self._idle_local_grace_until_ms: int = 0
         self._wake_duck_held = False
         self._release_wake_duck_on_play_done = False
@@ -6090,12 +6147,16 @@ class RoomVoiceService:
         aec_active_at_wake: bool | None = None,
         oww_followup: bool = False,
         asr_stage: str = "",
+        alt_transcript: str = "",
     ) -> dict[str, Any]:
         clean = re.sub(r"\s+", " ", transcript or "").strip()
+        alt_clean = re.sub(r"\s+", " ", alt_transcript or "").strip()
         now_ms = int(time.time() * 1000)
         src_clean = str(source or "mic").strip().lower() or "mic"
         borderline_dropped = False
         lone_wake_entry: dict[str, Any] | None = None
+        awaiting_lookup_active = False
+        awaiting_lookup_prefix = "look up"
         with self.lock:
             wake = self._effective_wake_word_locked()
             all_wakes = (wake, *self.cfg.extra_wake_words)
@@ -6104,18 +6165,31 @@ class RoomVoiceService:
             was_manual_wake = bool(self._armed_by_manual_wake and (was_armed or self._oww_awaiting_cmd))
             log_source = src_clean if src_clean != "mic" else ("manual_wake" if was_manual_wake else "mic")
             has_wake = matches_any_wake_word(clean, all_wakes)
+            if now_ms < self._awaiting_lookup_query_until_ms:
+                awaiting_lookup_active = True
+                awaiting_lookup_prefix = self._awaiting_lookup_prefix or "look up"
             promoted_followup = False
             promoted_idle_local = False
             if from_rescue:
                 # Two-Tier Silent Rescue Gate: STRICT confirmation required — must match wake word
                 # AND contain a concise, non-hallucinated gym command tail (or be an armed lone-wake follow-up,
                 # or a local room command inside the 3s silent continuation window after high-confidence idle OWW).
-                # Otherwise drop 100% silently!
+                # Explicit web lookups ("Hey Jarvis, look up/google/search ...") are allowed longer query tails.
                 cmd_tail = strip_any_wake_word(clean, all_wakes) if has_wake else ""
                 tail_words = re.findall(r"[a-z0-9]+", cmd_tail.lower())
-                if not has_wake and self._oww_followup_after_lone_wake and was_armed:
+                is_lookup_rescue = False
+                if self._local_command_matcher is not None:
+                    try:
+                        lk = str(self._local_command_matcher(clean) or "")
+                        is_lookup_rescue = lk.startswith("lookup:")
+                    except Exception:
+                        is_lookup_rescue = False
+                max_rescue_words = 28 if (is_lookup_rescue or awaiting_lookup_active) else 9
+                if not has_wake and (self._oww_followup_after_lone_wake or awaiting_lookup_active) and (
+                    was_armed or awaiting_lookup_active
+                ):
                     cand_words = re.findall(r"[a-z0-9]+", clean.lower())
-                    if cand_words and len(cand_words) <= 9 and not is_hallucination(clean):
+                    if cand_words and len(cand_words) <= max_rescue_words and not is_hallucination(clean):
                         cmd_tail = clean
                         tail_words = cand_words
                         promoted_followup = True
@@ -6126,7 +6200,7 @@ class RoomVoiceService:
                     and self._local_command_handler is not None
                 ):
                     cand_words = re.findall(r"[a-z0-9]+", clean.lower())
-                    if cand_words and len(cand_words) <= 9 and not is_hallucination(clean):
+                    if cand_words and len(cand_words) <= max_rescue_words and not is_hallucination(clean):
                         cmd_tail = clean
                         tail_words = cand_words
                         promoted_idle_local = True
@@ -6134,7 +6208,7 @@ class RoomVoiceService:
                     (not has_wake and not promoted_followup and not promoted_idle_local)
                     or not cmd_tail
                     or not tail_words
-                    or len(tail_words) > 9
+                    or len(tail_words) > max_rescue_words
                     or is_hallucination(cmd_tail)
                 ):
                     self._log_voice_event(
@@ -6164,7 +6238,19 @@ class RoomVoiceService:
                     self.armed_until_ms = 0
                     self._oww_awaiting_cmd = False
                     self._oww_followup_after_lone_wake = False
+                    self._awaiting_lookup_query_until_ms = 0
                     self._armed_by_manual_wake = False
+                    self._detector.clear_next_window()
+                if (
+                    awaiting_lookup_active
+                    and not is_cancel_command(cmd_tail, wake)
+                    and not re.match(
+                        r"^(?:please\s+)?(?:look\s*up|search|web\s+search|google|ask\s+(?:google|gemini))\b",
+                        cmd_tail,
+                        re.IGNORECASE,
+                    )
+                ):
+                    cmd_tail = f"{awaiting_lookup_prefix} {cmd_tail}".strip()
                 display_clean = f"{format_wake_display(wake)}, {cmd_tail}"
                 sse_clean = display_clean
                 sse_wake = wake
@@ -6200,9 +6286,11 @@ class RoomVoiceService:
                     cmd_tail = strip_any_wake_word(clean, all_wakes)
                     if not cmd_tail:
                         self._oww_followup_after_lone_wake = True
-                        self.armed_until_ms = now_ms + ARM_WINDOW_MS
+                        self._awaiting_lookup_query_until_ms = 0
+                        self.armed_until_ms = now_ms + max(ARM_WINDOW_MS, 10_500)
                         self._oww_awaiting_cmd = True
                         self._oww_in_flight_until_ms = 0
+                        self._detector.configure_next_window(max_sec=10.0, end_silence_ms=700)
                         self._bump_status_locked()
                         emitted = False
                         display_clean = clean
@@ -6224,6 +6312,26 @@ class RoomVoiceService:
                         self._oww_awaiting_cmd = False
                         self._armed_by_manual_wake = False
                         self._oww_followup_after_lone_wake = False
+                        self._awaiting_lookup_query_until_ms = 0
+                        self._detector.clear_next_window()
+                        if (
+                            awaiting_lookup_active
+                            and not is_cancel_command(cmd_tail, wake)
+                            and not re.match(
+                                r"^(?:please\s+)?(?:look\s*up|search|web\s+search|google|ask\s+(?:google|gemini))\b",
+                                cmd_tail,
+                                re.IGNORECASE,
+                            )
+                        ):
+                            cmd_tail = f"{awaiting_lookup_prefix} {cmd_tail}".strip()
+                            if alt_clean:
+                                alt_tail = strip_any_wake_word(alt_clean, all_wakes) or alt_clean
+                                if not re.match(
+                                    r"^(?:please\s+)?(?:look\s*up|search|web\s+search|google|ask\s+(?:google|gemini))\b",
+                                    alt_tail,
+                                    re.IGNORECASE,
+                                ):
+                                    alt_clean = f"{format_wake_display(wake)}, {awaiting_lookup_prefix} {alt_tail}".strip()
                         display_clean = f"{format_wake_display(wake)}, {cmd_tail}"
                         sse_clean = display_clean
                         sse_wake = wake
@@ -6281,7 +6389,7 @@ class RoomVoiceService:
         if lone_wake_entry is not None:
             with self._ref_veto_lock:
                 self._pending_wake_ref_snap = None
-            self._extend_wake_duck(ARM_WINDOW_MS / 1000.0 + 1.0, hold_listen_level=True)
+            self._extend_wake_duck(11.5, hold_listen_level=True)
             return lone_wake_entry
 
         if borderline_dropped:
@@ -6326,8 +6434,10 @@ class RoomVoiceService:
                 self._oww_in_flight_until_ms = 0
                 self._armed_by_manual_wake = False
                 self._oww_followup_after_lone_wake = False
+                self._awaiting_lookup_query_until_ms = 0
                 self._idle_local_grace_until_ms = 0
                 self._didnt_catch_streak = 0
+                self._detector.clear_next_window()
                 self._detector.reset()
                 self._aec_vad_detector.reset()
                 if self._oww_spotter is not None:
@@ -6427,6 +6537,7 @@ class RoomVoiceService:
                     "source": log_source,
                     "latencyMs": int(latency_ms),
                     "tsMs": now_ms,
+                    **({"altTranscript": alt_clean} if alt_clean else {}),
                 }
             try:
                 if show_running:
@@ -6501,13 +6612,29 @@ class RoomVoiceService:
             also_sse = bool(local_res.get("alsoEmitSse"))
             always_rb = bool(local_res.get("alwaysReadback"))
             allow_repeat = bool(local_res.get("allowRepeat"))
+            await_lookup = bool(local_res.get("awaitLookupQuery"))
+            voice_override = str(local_res.get("voice") or "").strip() or None
+            raw_nums_beat1 = bool(local_res.get("rawNumbers"))
+            no_cache_beat1 = bool(local_res.get("noCache"))
             follow_up_fn = local_res.get("followUpFn") if callable(local_res.get("followUpFn")) else None
             with self.lock:
-                self.armed_until_ms = 0
-                self._oww_awaiting_cmd = False
-                self._oww_in_flight_until_ms = 0
-                self._armed_by_manual_wake = False
-                self._oww_followup_after_lone_wake = False
+                if await_lookup:
+                    self.armed_until_ms = now_ms + 13_000
+                    self._oww_awaiting_cmd = True
+                    self._oww_in_flight_until_ms = 0
+                    self._armed_by_manual_wake = False
+                    self._oww_followup_after_lone_wake = True
+                    self._awaiting_lookup_query_until_ms = now_ms + 13_000
+                    self._awaiting_lookup_prefix = str(local_res.get("prefix") or "look up").strip() or "look up"
+                    self._detector.configure_next_window(max_sec=11.0, end_silence_ms=900)
+                else:
+                    self.armed_until_ms = 0
+                    self._oww_awaiting_cmd = False
+                    self._oww_in_flight_until_ms = 0
+                    self._armed_by_manual_wake = False
+                    self._oww_followup_after_lone_wake = False
+                    self._awaiting_lookup_query_until_ms = 0
+                    self._detector.clear_next_window()
                 self._idle_local_grace_until_ms = 0
                 self._didnt_catch_streak = 0
                 self.event_seq += 1
@@ -6541,11 +6668,21 @@ class RoomVoiceService:
                     and (always_rb or self.cfg.room_command_readback)
                 )
             is_close_gym_res = _is_close_gym_cmd("", local_res)
-            if is_close_gym_res:
+            if await_lookup:
+                self._extend_wake_duck(14.5, hold_listen_level=True)
+                if self.cfg.speaker_readback and self.context_readback:
+                    self.play_ready_chime()
+            elif is_close_gym_res:
                 # Never restore Denon volume after close_gym has issued PWSTANDBY.
                 _cancel_or_end_wake_duck_for_shutdown(after_standby=True)
                 if do_readback and speech_txt:
-                    self.speak_confirmation(speech_txt, allow_repeat=allow_repeat)
+                    self.speak_confirmation(
+                        speech_txt,
+                        allow_repeat=allow_repeat,
+                        voice=voice_override,
+                        raw_numbers=raw_nums_beat1,
+                        cache=not no_cache_beat1,
+                    )
             elif do_readback and cue_kind == "record_chime":
                 with self.lock:
                     if self._wake_duck_held:
@@ -6556,23 +6693,69 @@ class RoomVoiceService:
             elif do_readback and speech_txt and follow_up_fn is not None:
                 with self.lock:
                     self._release_wake_duck_on_play_done = False
-                self._extend_wake_duck(16.0, hold_listen_level=False)
-                beat1_ok = self.speak_confirmation(speech_txt, no_coalesce=True, allow_repeat=True)
+                self._extend_wake_duck(20.0, hold_listen_level=False)
+                beat1_ok = self.speak_confirmation(
+                    speech_txt,
+                    no_coalesce=True,
+                    allow_repeat=True,
+                    voice=voice_override,
+                    raw_numbers=raw_nums_beat1,
+                    cache=not no_cache_beat1,
+                )
 
                 def _run_follow_up() -> None:
                     report_txt = ""
+                    fu_voice = voice_override
+                    fu_raw_nums = raw_nums_beat1
+                    fu_no_cache = no_cache_beat1
+                    fu_ack = ""
                     try:
                         res_fu = follow_up_fn()
                         if isinstance(res_fu, dict):
                             report_txt = str(res_fu.get("speech") or "").strip()
+                            if str(res_fu.get("voice") or "").strip():
+                                fu_voice = str(res_fu.get("voice") or "").strip()
+                            if "rawNumbers" in res_fu:
+                                fu_raw_nums = bool(res_fu.get("rawNumbers"))
+                            if "noCache" in res_fu:
+                                fu_no_cache = bool(res_fu.get("noCache"))
+                            fu_ack = str(res_fu.get("ackText") or "").strip()
                         else:
                             report_txt = str(res_fu or "").strip()
                     except Exception as exc:
                         self.log.warning("Voice follow-up handler failed: %s", exc)
+                    if fu_ack:
+                        with self.lock:
+                            entry["ackText"] = fu_ack
+                            self._bump_status_locked()
                     if report_txt:
-                        duck_sec = max(8.0, min(18.0, 2.5 + 0.065 * len(report_txt)))
+                        duck_sec = max(8.0, min(32.0, 3.0 + 0.068 * len(report_txt)))
                         self._extend_wake_duck(duck_sec, hold_listen_level=False)
-                        if self.speak_confirmation(report_txt, no_coalesce=True, allow_repeat=True):
+                        split_sents = bool(isinstance(res_fu, dict) and res_fu.get("splitSentences"))
+                        chunks = [report_txt]
+                        if split_sents and self._started and len(report_txt) >= 120:
+                            raw_sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", report_txt) if s.strip()]
+                            if len(raw_sents) >= 2:
+                                merged: list[str] = []
+                                for s_part in raw_sents:
+                                    if merged and len(merged[-1]) < 35:
+                                        merged[-1] = f"{merged[-1]} {s_part}"
+                                    else:
+                                        merged.append(s_part)
+                                if len(merged) >= 2:
+                                    chunks = merged
+                        queued_any = False
+                        for ch_txt in chunks:
+                            if self.speak_confirmation(
+                                ch_txt,
+                                no_coalesce=True,
+                                allow_repeat=True,
+                                voice=fu_voice,
+                                raw_numbers=fu_raw_nums,
+                                cache=not fu_no_cache,
+                            ):
+                                queued_any = True
+                        if queued_any:
                             with self.lock:
                                 if self._wake_duck_held:
                                     self._release_wake_duck_on_play_done = True
@@ -6593,7 +6776,13 @@ class RoomVoiceService:
                         self._release_wake_duck_on_play_done = True
                 duck_sec = max(6.0, min(14.0, 2.5 + 0.065 * len(speech_txt)))
                 self._extend_wake_duck(duck_sec, hold_listen_level=False)
-                if not self.speak_confirmation(speech_txt, allow_repeat=allow_repeat):
+                if not self.speak_confirmation(
+                    speech_txt,
+                    allow_repeat=allow_repeat,
+                    voice=voice_override,
+                    raw_numbers=raw_nums_beat1,
+                    cache=not no_cache_beat1,
+                ):
                     self._release_wake_duck_async()
             else:
                 self._release_wake_duck_async()
@@ -7303,10 +7492,25 @@ class RoomVoiceService:
             self.log.debug("Speaker playback failed on %s: %s", (out_dev or {}).get("name", self.cfg.speaker_match), exc)
             return False
 
-    def _call_tts_synthesize(self, text: str, voice: str, speed: float = 1.0) -> tuple[np.ndarray, int] | None:
+    def _call_tts_synthesize(
+        self,
+        text: str,
+        voice: str,
+        speed: float = 1.0,
+        *,
+        raw_numbers: bool = False,
+        cache: bool = True,
+    ) -> tuple[np.ndarray, int] | None:
+        kwargs: dict[str, Any] = {}
         if abs(float(speed or 1.0) - 1.0) >= 0.01:
+            kwargs["speed"] = float(speed)
+        if raw_numbers:
+            kwargs["raw_numbers"] = True
+        if not cache:
+            kwargs["cache"] = False
+        if kwargs:
             try:
-                return self._tts.synthesize(text, voice=voice, speed=float(speed))
+                return self._tts.synthesize(text, voice=voice, **kwargs)
             except TypeError:
                 pass
         return self._tts.synthesize(text, voice=voice)
@@ -7364,12 +7568,31 @@ class RoomVoiceService:
                                 data = nxt_data
                     if stop_now or self._stop_event.is_set():
                         break
-                    if len(data) >= 3:
+                    raw_numbers = False
+                    use_cache = True
+                    if len(data) >= 5:
+                        text, voice, speed, raw_numbers, use_cache = (
+                            data[0],
+                            data[1],
+                            float(data[2]),
+                            bool(data[3]),
+                            bool(data[4]),
+                        )
+                    elif len(data) >= 3:
                         text, voice, speed = data[0], data[1], float(data[2])
                     else:
                         text, voice = data[0], data[1]
                         speed = 1.0
-                    rendered = self._call_tts_synthesize(text, voice=voice, speed=speed)
+                    if raw_numbers or not use_cache:
+                        rendered = self._call_tts_synthesize(
+                            text,
+                            voice=voice,
+                            speed=speed,
+                            raw_numbers=raw_numbers,
+                            cache=use_cache,
+                        )
+                    else:
+                        rendered = self._call_tts_synthesize(text, voice=voice, speed=speed)
                     if rendered:
                         pcm, sr = rendered
                         self._play_pcm_blocking(pcm, sr, lead_ms=160, tail_ms=120, target_peak=0.84, kind="tts")
@@ -7393,13 +7616,16 @@ class RoomVoiceService:
 
     def _prewarm_tts_worker(self) -> None:
         voice = self.cfg.tts_voice
-        if getattr(self._tts, "is_kokoro_voice", lambda _v: False)(voice):
-            try:
-                self._tts._ensure_kokoro()
-                with self.lock:
-                    self._bump_status_locked()
-            except Exception as exc:
-                self.log.warning("Kokoro GPU warmup failed (falling back if needed): %s", exc)
+        # Always warm Kokoro GPU in the background so local lookup readbacks (`kokoro:onyx_george_hbo`)
+        # and cloud-TTS fallbacks synthesize in ~80 ms with zero cold-load penalty.
+        try:
+            self._tts._ensure_kokoro()
+            with self.lock:
+                self._bump_status_locked()
+            if self._tts.get_cached("Looking that up", "kokoro:onyx_george_hbo") is None:
+                self._tts.synthesize("Looking that up", voice="kokoro:onyx_george_hbo")
+        except Exception as exc:
+            self.log.warning("Kokoro GPU warmup failed (falling back if needed): %s", exc)
         for phrase in PREWARM_TTS_PHRASES:
             if self._stop_event.is_set():
                 return
@@ -7545,6 +7771,9 @@ class RoomVoiceService:
         speed: float = 1.0,
         no_coalesce: bool = False,
         allow_repeat: bool = False,
+        voice: str | None = None,
+        raw_numbers: bool = False,
+        cache: bool = True,
     ) -> bool:
         """Synthesize natural neural confirmation speech and queue padded playback to House Audio / S330."""
         clean = re.sub(r"[\r\n]+", " ", str(text or "")).strip()
@@ -7563,19 +7792,33 @@ class RoomVoiceService:
             return False
         if self._resolve_speaker() is None and self._house_audio_router is None:
             return False
-        voice = self.cfg.tts_voice
+        eff_voice = str(voice or self.cfg.tts_voice or DEFAULT_TTS_VOICE).strip() or DEFAULT_TTS_VOICE
         eff_speed = float(speed or 1.0)
         if self._started:
             try:
-                est_dur = min(12.0, max(0.9, 0.70 + 0.055 * len(clean)))
+                est_dur = min(28.0, max(0.9, 0.70 + 0.060 * len(clean)))
                 self._mute_until_mono = max(self._mute_until_mono, time.monotonic() + est_dur)
-                item: tuple[Any, ...] = (clean, voice, eff_speed) if abs(eff_speed - 1.0) >= 0.01 else (clean, voice)
+                if raw_numbers or not cache:
+                    item: tuple[Any, ...] = (clean, eff_voice, eff_speed, bool(raw_numbers), bool(cache))
+                elif abs(eff_speed - 1.0) >= 0.01:
+                    item = (clean, eff_voice, eff_speed)
+                else:
+                    item = (clean, eff_voice)
                 q_kind = "tts_chain" if no_coalesce else "tts"
                 self._speaker_queue.put_nowait((q_kind, item))
                 return True
             except queue.Full:
                 return False
-        rendered = self._call_tts_synthesize(clean, voice=voice, speed=eff_speed)
+        if raw_numbers or not cache:
+            rendered = self._call_tts_synthesize(
+                clean,
+                voice=eff_voice,
+                speed=eff_speed,
+                raw_numbers=raw_numbers,
+                cache=cache,
+            )
+        else:
+            rendered = self._call_tts_synthesize(clean, voice=eff_voice, speed=eff_speed)
         if not rendered:
             return False
         pcm, sr = rendered
@@ -7743,7 +7986,12 @@ class RoomVoiceService:
         if aec_active:
             self._aec_last_active_mono = cur_mono
 
-        if cur_ms < self.armed_until_ms:
+        if cur_ms < self.armed_until_ms or (
+            self._oww_awaiting_cmd
+            and self.armed_until_ms > 0
+            and cur_ms < self.armed_until_ms + 12_000
+            and self._detector.is_user_speaking()
+        ):
             if muted:
                 return
             utterances = self._detector.push_samples(lin_16k, muted=False, vad_samples_16k=vad_in)
@@ -7918,9 +8166,6 @@ class RoomVoiceService:
             self._didnt_catch_streak = 0
             self._mute_until_mono = 0.0
             self._remote_mic_mute_until_mono = 0.0
-            self.armed_until_ms = cur_ms + ARM_WINDOW_MS
-            self._oww_awaiting_cmd = True
-            self._armed_by_manual_wake = False
             self._pending_oww_score = float(score)
             self._pending_oww_aec_active = bool(
                 self._is_tv_audio_active(now_mono=cur_mono, aec_active=aec_active)
@@ -7933,7 +8178,19 @@ class RoomVoiceService:
                 )
             except Exception:
                 self._pending_oww_line_in_db = -99.0
+            audio_active_wake = bool(
+                self._pending_oww_aec_active
+                or (self._pending_oww_line_in_db is not None and float(self._pending_oww_line_in_db) > -52.0)
+            )
+            # Adaptive post-wake ceiling: quiet room allows up to 8.0s for longer run-on lookups
+            # (VAD still exits at 380ms silence on short gym commands); loud TV/music stays capped at 5.0s
+            # so a false wake over TV dialogue never locks the Denon ducked.
+            eff_max_post = 5.0 if audio_active_wake else 8.0
+            self.armed_until_ms = cur_ms + max(ARM_WINDOW_MS, int(round((eff_max_post + 2.0) * 1000.0)))
+            self._oww_awaiting_cmd = True
+            self._armed_by_manual_wake = False
             self._oww_followup_after_lone_wake = False
+            self._awaiting_lookup_query_until_ms = 0
             self._idle_local_grace_until_ms = 0
             # Seed an immediately-active utterance with the FULL unbroken 1.2s pre-roll so one-breath
             # short commands ("Hey Jarvis, done") are NEVER sliced mid-word or dropped by minSpeechMs!
@@ -7943,7 +8200,7 @@ class RoomVoiceService:
             self._detector.begin_armed_utterance(
                 pre_cat,
                 preroll_sec=1.2,
-                max_post_sec=2.8,
+                max_post_sec=eff_max_post,
                 end_silence_ms=380,
                 initial_silence_ms=1050,
             )
@@ -8627,7 +8884,7 @@ class RoomVoiceService:
                     log_prob_threshold=(-0.85 if from_rescue else -1.2),
                     repetition_penalty=1.15,
                     no_repeat_ngram_size=3,
-                    max_new_tokens=36,
+                    max_new_tokens=96,
                     initial_prompt=eff_prompt,
                     hotwords=hotwords,
                 )
@@ -8694,6 +8951,7 @@ class RoomVoiceService:
             asr_stage = ""
             drop_reason = ""
             raw_debug_text = ""
+            alt_text = ""
             with self.lock:
                 has_custom_fn = self._asr_transcribe_fn is not None
                 fast_mdl = self._fast_model if not has_custom_fn else None
@@ -8741,10 +8999,15 @@ class RoomVoiceService:
                     s_txt: str = ""
                     s_lp: float | None = None
                     w_local = _local_key(w_txt)
+                    w_is_lookup = bool(w_local and str(w_local).startswith("lookup:"))
                     # Quiet-room Stage-1 shortcut: if base.en cleanly matched a known local room/show/AV command,
                     # fast-exit immediately on high confidence (-0.35) or give Parakeet a short 220 ms window.
+                    # For web lookups ("lookup:..."), give Parakeet 0.45 s so unprompted general-English proper
+                    # nouns (e.g. "Toms River") are captured alongside base.en for Gemini disambiguation.
                     para_timeout = (
-                        0.04
+                        0.45
+                        if w_is_lookup
+                        else 0.04
                         if (not audio_active and w_local and w_lp is not None and w_lp >= -0.35)
                         else 0.22
                         if (not audio_active and w_local and w_lp is not None and w_lp >= -0.45)
@@ -8763,13 +9026,23 @@ class RoomVoiceService:
                     local_fast_txt = ""
                     local_fast_lp: float | None = w_lp
                     if w_local and p_local and w_local == p_local:
-                        local_fast_txt = w_txt
+                        if str(w_local).startswith("lookup:") and p_txt and not halluc_fn(p_txt):
+                            # Prefer unprompted Parakeet text for general-English web queries; keep base.en as alt.
+                            if w_txt and matches_any_wake_word(w_txt, cur_wakes) and not matches_any_wake_word(p_txt, cur_wakes):
+                                local_fast_txt = f"{format_wake_display(cur_wakes[0])}, {p_txt}"
+                            else:
+                                local_fast_txt = p_txt
+                            alt_text = w_txt
+                        else:
+                            local_fast_txt = w_txt
                         local_fast_lp = w_lp
                         asr_stage = "s1_local_agree"
                     elif w_local and not p_local and (w_lp is None or w_lp >= -0.68):
                         p_is_other_cmd = bool(p_txt and not halluc_fn(p_txt) and _arb_looks_like_command(p_txt))
                         if not p_is_other_cmd or (not audio_active and w_lp is not None and w_lp >= -0.45):
                             local_fast_txt = w_txt
+                            if str(w_local).startswith("lookup:") and p_txt and not halluc_fn(p_txt):
+                                alt_text = p_txt
                             local_fast_lp = w_lp
                             asr_stage = "s1_local_base"
                     elif p_local and not w_local:
@@ -8785,6 +9058,8 @@ class RoomVoiceService:
                                 local_fast_txt = f"{format_wake_display(cur_wakes[0])}, {p_txt}"
                             else:
                                 local_fast_txt = p_txt
+                            if str(p_local).startswith("lookup:") and w_txt and not halluc_fn(w_txt):
+                                alt_text = w_txt
                             local_fast_lp = w_lp
                             asr_stage = "s1_local_para"
 
@@ -9081,6 +9356,7 @@ class RoomVoiceService:
                         aec_active_at_wake=aec_active_at_wake,
                         oww_followup=oww_followup,
                         asr_stage=asr_stage,
+                        alt_transcript=alt_text,
                     )
                     continue
                 except Exception:
@@ -9096,4 +9372,5 @@ class RoomVoiceService:
                 aec_active_at_wake=aec_active_at_wake,
                 oww_followup=oww_followup,
                 asr_stage=asr_stage,
+                alt_transcript=alt_text,
             )
