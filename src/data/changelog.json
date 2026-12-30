@@ -1,5 +1,14 @@
 [
   {
+    "tag": "v0.275",
+    "date": "2026-12-30",
+    "title": "Zero-Shift Room More Drawer & Consistent On/Off Display Power Labels",
+    "changes": [
+      "Locked the Room sheet frame and header bar on both Phone and Wallboard so toggling More / Back stays in the exact same position with zero vertical or horizontal layout jump.",
+      "Standardized the Wallboard power buttons to On / Off to match Hisense and Spin TV across Phone, Wallboard, and status toasts."
+    ]
+  },
+  {
     "tag": "v0.274",
     "date": "2026-12-29",
     "title": "80/20 Room Control Redesign (Phone & Wallboard), Per-Display Power, 2 Fan Slots & Treadmill Auto Spin-TV Off",

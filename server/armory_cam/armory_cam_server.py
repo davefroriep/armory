@@ -17657,7 +17657,7 @@ class ArmoryCamService:
                 res = self.displays.execute("wallboard", sub)
                 if res.get("ok"):
                     self._wallboard_power_hint = "on" if sub == "on" else "off"
-                res["message"] = ("Wallboard waking" if sub == "on" else "Wallboard sleeping") if res.get("ok") else res.get("error")
+                res["message"] = ("Wallboard ON" if sub == "on" else "Wallboard OFF") if res.get("ok") else res.get("error")
                 code = 200 if res.get("ok") else 502
             elif action == "wallboard_reload":
                 res = self._reload_wallboard_sync()

@@ -384,6 +384,11 @@
   - Evidence: node --check + 27/27 test_yt_music.py + 12/12 Room/Display/Spin tests + tsc + npm run build (v0.274) + 447/447 Vitest + 2-pass Playwright dogfood on Wallboard 960x540 (0 scroll, 0 errors) and Phone 360x780 (691px zero-scroll sheet, 0 errors).
   - Files: server/armory_cam/display_control.py, server/armory_cam/armory_cam_server.py, server/armory_cam/test_yt_music.py, src/room/api.ts, src/ui/chrome.ts, src/ui/roomSheet.ts, src/style.css, src/wallboard/page.ts, tests/room-api.test.ts, docs/context/strength_ui.md
 
+## room-ui
+
+- ✅ **D190** (2026-12-30) **Lock Room More/Back layout and standardize Wallboard On/Off** — Use CSS Grid grid-area: 1 / 1 with visibility: hidden on Phone (.rm-stage) and Wallboard (.wb-rm-stage) plus fixed-width More/Back button so outer sheet outline and header bar stay locked at 0px shift; rename Wallboard Sleep button to Off to match Hisense and Spin TV.
+  - Evidence: 0px frame/header shift on More/Back toggle; consistent On/Off across all 3 displays
+
 ## room-voice
 
 - ✅ **D039** (2026-12-15) **kill-client-wake-reprefix-and-strip-didnt-catch-prefix** — Removed client_wake SSE transcript re-prefixing on OptiPlex (killing Hey Pixel rewrites) and stripped wake-word prefixes from Didn't catch banners in app and wallboard

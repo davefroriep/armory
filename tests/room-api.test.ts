@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   clampDenonVolAbs,
@@ -312,5 +314,36 @@ describe('Room API helpers and store', () => {
     expect(res.ok).toBe(true);
     expect(sent).toEqual([{ domain: 'gym', action: 'close' }]);
     fetchMock.mockRestore();
+  });
+
+  it('keeps Room More/Back layout locked with zero height shift and consistent On/Off display labels on Phone and Wallboard', () => {
+    const root = resolve(process.cwd());
+    const sheetTs = readFileSync(resolve(root, 'src/ui/roomSheet.ts'), 'utf8');
+    const styleCss = readFileSync(resolve(root, 'src/style.css'), 'utf8');
+    const wbTs = readFileSync(resolve(root, 'src/wallboard/page.ts'), 'utf8');
+
+    // Zero-shift grid-area: 1 / 1 stage on both Phone and Wallboard
+    expect(sheetTs).toContain('class="rm-stage"');
+    expect(sheetTs).toContain('id="rmMainView" class="rm-stack rm-pane"');
+    expect(sheetTs).toContain('id="rmAdvView" class="rm-stack rm-pane rm-pane-hidden"');
+    expect(sheetTs).not.toContain("q('rmMainView').hidden");
+    expect(styleCss).toContain('.rm-stage { display: grid; }');
+    expect(styleCss).toContain('grid-area: 1 / 1;');
+
+    expect(wbTs).toContain('class="wb-rm-stage"');
+    expect(wbTs).toContain('id="wbRmMain" class="wb-rm-grid wb-rm-pane"');
+    expect(wbTs).toContain('id="wbRmAdv" class="wb-rm-col wb-rm-pane wb-rm-hidden"');
+    expect(wbTs).not.toContain('rmMain.hidden = rmAdvOpen');
+    expect(wbTs).toContain('.wb-rm-stage { display:grid; }');
+    expect(wbTs).toContain('grid-area:1 / 1;');
+
+    // Consistent On/Off labels across Hisense, Spin TV, and Wallboard (no Sleep label)
+    expect(sheetTs).toContain('data-disp="wallboard_on">On</button>');
+    expect(sheetTs).toContain('data-disp="wallboard_off">Off</button>');
+    expect(sheetTs).not.toContain('data-disp="wallboard_off">Sleep</button>');
+
+    expect(wbTs).toContain('data-wbrm-disp="wallboard_on">On</button>');
+    expect(wbTs).toContain('data-wbrm-disp="wallboard_off">Off</button>');
+    expect(wbTs).not.toContain('data-wbrm-disp="wallboard_off">Sleep</button>');
   });
 });

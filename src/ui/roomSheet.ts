@@ -157,7 +157,8 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
       <button class="btn sm" id="rmRetryBtn" type="button">Retry</button>
     </div>
 
-    <div id="rmMainView" class="rm-stack">
+    <div class="rm-stage">
+      <div id="rmMainView" class="rm-stack rm-pane">
       <!-- 1. Gym & Environment (Always Top, Zero Scrolling) -->
       <section class="rm-sec rm-sec-tight">
         <div class="rm-top-grid">
@@ -225,7 +226,7 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
               <span class="rm-disp-name">Wallboard</span>
               <div class="rm-pwr-pair">
                 <button class="rm-dbtn sm" type="button" data-disp="wallboard_on">On</button>
-                <button class="rm-dbtn sm" type="button" data-disp="wallboard_off">Sleep</button>
+                <button class="rm-dbtn sm" type="button" data-disp="wallboard_off">Off</button>
               </div>
             </div>
           </div>
@@ -246,8 +247,8 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
       </div>
     </div>
 
-    <!-- 20% Advanced / Troubleshooting Drawer -->
-    <div id="rmAdvView" class="rm-stack" hidden>
+      <!-- 20% Advanced / Troubleshooting Drawer -->
+      <div id="rmAdvView" class="rm-stack rm-pane rm-pane-hidden" aria-hidden="true">
       <section class="rm-sec">
         <div class="rm-sec-h"><span>GYM MACROS</span><b>All Hardware</b></div>
         <div class="rm-adv-2">
@@ -280,6 +281,7 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
           <a class="rm-full-card" href="${esc(remoteUrl)}" target="_blank" rel="noopener">Remote ↗</a>
         </div>
       </section>
+      </div>
     </div>`;
 
   const q = <T extends HTMLElement = HTMLElement>(id: string): T => host.querySelector<T>(`#${id}`)!;
@@ -378,8 +380,12 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
       errBox.hidden = true;
     }
 
-    q('rmMainView').hidden = advOpen;
-    q('rmAdvView').hidden = !advOpen;
+    const mainView = q('rmMainView');
+    const advView = q('rmAdvView');
+    mainView.classList.toggle('rm-pane-hidden', advOpen);
+    mainView.setAttribute('aria-hidden', advOpen ? 'true' : 'false');
+    advView.classList.toggle('rm-pane-hidden', !advOpen);
+    advView.setAttribute('aria-hidden', advOpen ? 'false' : 'true');
     const moreBtn = q<HTMLButtonElement>('rmMoreBtn');
     moreBtn.textContent = advOpen ? '◂ Back' : 'More ▸';
     moreBtn.setAttribute('aria-expanded', advOpen ? 'true' : 'false');
@@ -542,6 +548,7 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
     if (t.closest('#rmRetryBtn')) { void roomStore.refresh(true); return; }
     if (t.closest('#rmMoreBtn')) {
       advOpen = !advOpen;
+      sh.body.scrollTop = 0;
       paint();
       return;
     }
@@ -753,9 +760,9 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
         tv_off: 'Hisense OFF',
         spin_on: 'Spin TV ON',
         spin_off: 'Spin TV OFF',
-        wallboard_on: 'Wallboard waking / relaunching',
+        wallboard_on: 'Wallboard ON',
         wallboard_reload: 'Reloading wallboard',
-        wallboard_off: 'Wallboard sleeping',
+        wallboard_off: 'Wallboard OFF',
       };
       void roomStore.send({ domain: 'displays', action: act }).then((r) => {
         if (!r.ok && !r.room && roomStore.state?.displays) {

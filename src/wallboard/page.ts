@@ -615,6 +615,10 @@ export const WALLBOARD_HTML = `<!doctype html>
   .wb-rm-hdr-l b { display:block; font-size:15px; font-weight:900; letter-spacing:.08em; color:var(--blue); }
   .wb-rm-hdr-l span { display:block; font-size:12px; font-weight:700; color:var(--mut); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .wb-rm-hdr-r { display:flex; align-items:center; gap:6px; flex-shrink:0; }
+  #wbRmMoreBtn { min-width:74px; text-align:center; }
+  .wb-rm-stage { display:grid; }
+  .wb-rm-stage > .wb-rm-pane { grid-area:1 / 1; align-self:start; min-width:0; }
+  .wb-rm-stage > .wb-rm-pane.wb-rm-hidden { visibility:hidden; pointer-events:none; opacity:0; }
   .wb-rm-grid { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:9px; }
   .wb-rm-col { display:flex; flex-direction:column; gap:9px; min-width:0; }
   .wb-rm-sec { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:9px 10px; display:flex; flex-direction:column; gap:7px; }
@@ -1076,7 +1080,8 @@ export const WALLBOARD_HTML = `<!doctype html>
     </div>
     <div class="wb-rm-toast" id="wbRmToast" hidden></div>
 
-    <div id="wbRmMain" class="wb-rm-grid">
+    <div class="wb-rm-stage">
+    <div id="wbRmMain" class="wb-rm-grid wb-rm-pane">
       <div class="wb-rm-col">
         <div class="wb-rm-sec">
           <div class="wb-rm-sec-h"><span>GYM &amp; ENVIRONMENT</span><b id="wbRmEnvLbl">Lights &amp; Fans</b></div>
@@ -1133,7 +1138,7 @@ export const WALLBOARD_HTML = `<!doctype html>
               <b>Wallboard</b>
               <div class="wb-rm-disp-pair" style="width:100%;display:grid;grid-template-columns:1fr 1fr">
                 <button class="mu-btn sm" type="button" data-wbrm-disp="wallboard_on">On</button>
-                <button class="mu-btn sm" type="button" data-wbrm-disp="wallboard_off">Sleep</button>
+                <button class="mu-btn sm" type="button" data-wbrm-disp="wallboard_off">Off</button>
               </div>
             </div>
           </div>
@@ -1154,7 +1159,7 @@ export const WALLBOARD_HTML = `<!doctype html>
       </div>
     </div>
 
-    <div id="wbRmAdv" class="wb-rm-col" hidden>
+    <div id="wbRmAdv" class="wb-rm-col wb-rm-pane wb-rm-hidden" aria-hidden="true">
       <div class="wb-rm-sec">
         <div class="wb-rm-sec-h"><span>GYM MACROS</span><b>All Hardware</b></div>
         <div class="wb-rm-2">
@@ -1182,6 +1187,7 @@ export const WALLBOARD_HTML = `<!doctype html>
           <a class="mu-btn sm" href="/remote" target="_blank" rel="noopener" style="text-decoration:none">Remote ↗</a>
         </div>
       </div>
+    </div>
     </div>
   </div>
 </div>
@@ -4046,8 +4052,14 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   };
 
   const paintRoom = () => {
-    if (rmMain) rmMain.hidden = rmAdvOpen;
-    if (rmAdv) rmAdv.hidden = !rmAdvOpen;
+    if (rmMain) {
+      rmMain.classList.toggle('wb-rm-hidden', rmAdvOpen);
+      rmMain.setAttribute('aria-hidden', rmAdvOpen ? 'true' : 'false');
+    }
+    if (rmAdv) {
+      rmAdv.classList.toggle('wb-rm-hidden', !rmAdvOpen);
+      rmAdv.setAttribute('aria-hidden', rmAdvOpen ? 'false' : 'true');
+    }
     if (rmMoreBtn) {
       rmMoreBtn.textContent = rmAdvOpen ? '◂ Back' : 'More ▸';
       rmMoreBtn.classList.toggle('pri', rmAdvOpen);
@@ -4303,7 +4315,12 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   });
 
   if (rmCloseBtn) rmCloseBtn.addEventListener('click', closeRoomModal);
-  if (rmMoreBtn) rmMoreBtn.addEventListener('click', () => { rmAdvOpen = !rmAdvOpen; paintRoom(); });
+  if (rmMoreBtn) rmMoreBtn.addEventListener('click', () => {
+    rmAdvOpen = !rmAdvOpen;
+    const box = rmBg.querySelector('.wb-rm-box');
+    if (box) box.scrollTop = 0;
+    paintRoom();
+  });
   rmBg.addEventListener('click', (ev) => {
     if (ev.target === rmBg) { closeRoomModal(); return; }
     const clickTarget = ev.target && ev.target.closest ? ev.target.closest('button') : null;
