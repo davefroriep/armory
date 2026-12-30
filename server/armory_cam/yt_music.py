@@ -48,9 +48,9 @@ FEATURED_BROWSE_PRIORITY = (
 )
 
 try:
-    from .cube_youtube import CubeYouTubeClient
+    from .cube_youtube import CubeYouTubeClient, _get_search_pool, get_shared_ytmusic, resize_music_thumb
 except ImportError:
-    from cube_youtube import CubeYouTubeClient
+    from cube_youtube import CubeYouTubeClient, _get_search_pool, get_shared_ytmusic, resize_music_thumb
 
 _MIX_QUERY_RE = re.compile(r"\b(?:mix|bootie|live|concert|set|remix|mashup|full album|dj|hour)\b", re.I)
 _NOVELTY_RE = re.compile(r"\b(?:instrumental|soundfont|karaoke|clean version|mario|8[- ]?bit|midi|slowed|reverb|sped up|nightcore|reaction|review|podcast|bootleg)\b", re.I)
@@ -173,18 +173,9 @@ def extract_youtube_playlist_id(url_or_id: str) -> str:
     return ""
 
 
-_YTM_TLS = threading.local()
-
-
 def _get_ytmusic() -> Any:
-    """Return a thread-local pooled YTMusic() client to avoid fresh TLS handshakes on every call."""
-    client = getattr(_YTM_TLS, "client", None)
-    if client is None:
-        from ytmusicapi import YTMusic  # type: ignore[import-untyped]
-
-        client = YTMusic()
-        _YTM_TLS.client = client
-    return client
+    """Return the process-wide pooled YTMusic proxy to avoid cold visitor-ID + TLS handshakes."""
+    return get_shared_ytmusic()
 
 
 def _default_ytm_factory() -> Any:
@@ -224,14 +215,14 @@ def _extract_ytm_artists(node: Any) -> tuple[str, str]:
     return "", ""
 
 
-def _extract_ytm_thumb(node: Any, fallback_vid: str = "") -> str:
+def _extract_ytm_thumb(node: Any, fallback_vid: str = "", *, size: int = 226) -> str:
     thumbs = node.get("thumbnails") if isinstance(node, dict) else node
     if isinstance(thumbs, list) and thumbs:
         last = thumbs[-1]
         if isinstance(last, dict) and last.get("url"):
-            return str(last.get("url") or "").strip()
+            return resize_music_thumb(str(last.get("url") or "").strip(), size=size)
     if fallback_vid:
-        return f"https://i.ytimg.com/vi/{fallback_vid}/hqdefault.jpg"
+        return f"https://i.ytimg.com/vi/{fallback_vid}/mqdefault.jpg"
     return ""
 
 
@@ -373,7 +364,7 @@ def _runs_text(node: Any) -> str:
     return "".join(str(r.get("text") or "") for r in runs if isinstance(r, dict)).strip()
 
 
-def _best_thumb(node: Any) -> str:
+def _best_thumb(node: Any, *, size: int = 96) -> str:
     if not isinstance(node, dict):
         return ""
     thumbs = node.get("thumbnails")
@@ -382,7 +373,7 @@ def _best_thumb(node: Any) -> str:
     if not isinstance(thumbs, list) or not thumbs:
         return ""
     url = str(thumbs[-1].get("url") or "").strip()
-    return url
+    return resize_music_thumb(url, size=size)
 
 
 def _parse_duration_sec(dur_text: str) -> int:
@@ -761,6 +752,7 @@ class YtMusicManager:
         self._adb_keyevent_fn = adb_keyevent_fn
         self._allow_radio_autofill = bool(allow_network)
         self._browse_cache: dict[str, tuple[float, Any]] = {}
+        self._browse_prewarm_inflight: bool = False
         self._lock = threading.RLock()
         self._playlists: list[dict[str, Any]] = []
         self._building: dict[str, dict[str, Any]] = {}
@@ -803,6 +795,8 @@ class YtMusicManager:
         self._load_prebaked_mix()
         if allow_network and self._cube is not None:
             self._schedule_prebake_gym_mix(delay_sec=18.0)
+        if allow_network and not self._has_custom_ytm:
+            self._schedule_prewarm_browse_home(delay_sec=2.5)
         self._load_taste()
         self._load_settings()
         self._seed_cube_meta_from_playlists()
@@ -1899,7 +1893,11 @@ class YtMusicManager:
         dur = str(row.get("duration") or "").strip()
         if not dur and (row.get("duration_seconds") or row.get("songDuration")):
             dur = _fmt_sec_to_dur(row.get("duration_seconds") or row.get("songDuration"))
-        thumb = _extract_ytm_thumb(row, fallback_vid="") or default_thumb or f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
+        thumb = (
+            _extract_ytm_thumb(row, fallback_vid="", size=96)
+            or resize_music_thumb(default_thumb, size=96)
+            or f"https://i.ytimg.com/vi/{vid}/mqdefault.jpg"
+        )
         return {
             "resultType": "track",
             "videoId": vid,
@@ -2287,7 +2285,7 @@ class YtMusicManager:
                 "videoId": vid,
                 "title": str(v.get("title") or vid),
                 "artist": str(v.get("artist") or ""),
-                "thumb": str(v.get("thumb") or f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"),
+                "thumb": resize_music_thumb(str(v.get("thumb") or f"https://i.ytimg.com/vi/{vid}/mqdefault.jpg"), size=96),
             })
             if len(liked_tracks) >= 24:
                 break
@@ -2302,11 +2300,36 @@ class YtMusicManager:
             },
         }
 
-    def get_browse_home(self, *, country: str = "US") -> dict[str, Any]:
+    def _schedule_prewarm_browse_home(self, *, delay_sec: float = 2.5, country: str = "US") -> None:
+        with self._lock:
+            if self._browse_prewarm_inflight:
+                return
+            self._browse_prewarm_inflight = True
+
+        def _worker() -> None:
+            try:
+                if delay_sec > 0:
+                    time.sleep(float(delay_sec))
+                self.get_browse_home(country=country, _force_refresh=True)
+            except Exception:
+                pass
+            finally:
+                with self._lock:
+                    self._browse_prewarm_inflight = False
+
+        threading.Thread(target=_worker, name="ytm-browse-prewarm", daemon=True).start()
+
+    def get_browse_home(self, *, country: str = "US", _force_refresh: bool = False) -> dict[str, Any]:
         """Return live zero-auth YouTube Music Discover payload (Moods, Genres, Workout shelf, US Charts) + local For You."""
         cc = re.sub(r"[^A-Za-z]", "", str(country or "US")).upper()[:2] or "US"
         ckey = f"browse:home:{cc}"
-        base = self._cache_get(ckey, 1200.0)
+        base = None if _force_refresh else self._cache_get(ckey, 1200.0)
+        if base is None and not _force_refresh:
+            stale = self._cache_get(ckey, 3600.0)
+            if stale is not None:
+                base = stale
+                if self._allow_radio_autofill and not self._has_custom_ytm:
+                    self._schedule_prewarm_browse_home(delay_sec=0.0, country=cc)
         if base is None:
             try:
                 def _fetch_cats() -> dict[str, Any]:
@@ -2315,11 +2338,11 @@ class YtMusicManager:
                 def _fetch_charts() -> dict[str, Any]:
                     return self._ytm_factory().get_charts(cc) or {}
 
-                with ThreadPoolExecutor(max_workers=2) as pool:
-                    fut_cats = pool.submit(_fetch_cats)
-                    fut_charts = pool.submit(_fetch_charts)
-                    raw_cats = fut_cats.result(timeout=10.0)
-                    raw_charts = fut_charts.result(timeout=10.0)
+                pool = _get_search_pool()
+                fut_cats = pool.submit(_fetch_cats)
+                fut_charts = pool.submit(_fetch_charts)
+                raw_cats = fut_cats.result(timeout=10.0)
+                raw_charts = fut_charts.result(timeout=10.0)
 
                 moods: list[dict[str, Any]] = []
                 genres: list[dict[str, Any]] = []
@@ -2558,9 +2581,9 @@ class YtMusicManager:
             thumbs = r.get("thumbnail") or r.get("thumbnails")
             thumb = ""
             if isinstance(thumbs, list) and thumbs and isinstance(thumbs[0], dict):
-                thumb = str(thumbs[0].get("url") or "").strip()
+                thumb = resize_music_thumb(str(thumbs[0].get("url") or "").strip(), size=96)
             if not thumb:
-                thumb = f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
+                thumb = f"https://i.ytimg.com/vi/{vid}/mqdefault.jpg"
             cand = {
                 "videoId": vid,
                 "title": title,

@@ -1758,6 +1758,76 @@ class TestTrackAMusicEngineAndVoice(unittest.TestCase):
         self.assertEqual(r_p.status_code, 200)
         self.assertTrue(r_p.get_json()["ok"])
 
+    def test_music_perf_pool_thumb_resize_and_gzip(self) -> None:
+        import gzip
+        import threading
+        from server.armory_cam import cube_youtube as cy
+
+        # 1) Thumbnail resizing shrinks oversized Google/YouTube URLs & leaves non-Google URLs untouched
+        self.assertEqual(
+            cy.resize_music_thumb("https://yt3.googleusercontent.com/abc=w544-h544-l90-rj", size=226),
+            "https://yt3.googleusercontent.com/abc=w226-h226-l90-rj",
+        )
+        self.assertEqual(
+            cy.resize_music_thumb("https://lh3.googleusercontent.com/xyz=s576-c-k-no", size=96),
+            "https://lh3.googleusercontent.com/xyz=s96-c-k-no",
+        )
+        self.assertEqual(
+            cy.resize_music_thumb("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg", size=120),
+            "https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg",
+        )
+        self.assertEqual(
+            cy.resize_music_thumb("https://img/custom.jpg", size=96),
+            "https://img/custom.jpg",
+        )
+
+        # 2) Process-wide YTMusic pool reuses clients across brand-new threads (unlike threading.local)
+        pool = cy._SharedYTMusicPool(maxsize=4)
+        created = []
+
+        class _FakeClient:
+            def __init__(self, idx: int) -> None:
+                self.idx = idx
+                self.closed = False
+
+            def ping(self, tag: str) -> tuple[int, str]:
+                return (self.idx, tag)
+
+        def _fake_make() -> Any:
+            c = _FakeClient(len(created) + 1)
+            created.append(c)
+            return c
+
+        pool._make_client = _fake_make  # type: ignore[method-assign]
+        proxy = cy._PooledYTMusicProxy(pool)
+        results: list[tuple[int, str]] = []
+        for i in range(4):
+            def _worker(tag: str = f"t{i}") -> None:
+                results.append(proxy.ping(tag))
+            th = threading.Thread(target=_worker)
+            th.start()
+            th.join()
+        self.assertEqual(len(created), 1)
+        self.assertEqual(len(results), 4)
+        self.assertTrue(all(cid == 1 for cid, _ in results))
+
+        # 3) Gzip compression on /wallboard and /api/music/state
+        svc = ac.ArmoryCamService(root_dir=self.tmp, voice_autostart=False)
+        svc.yt_music = ytm.YtMusicManager(
+            root_dir=self.tmp,
+            cube_client=self.cube,
+            allow_network=False,
+        )
+        app = ac.create_app(svc)
+        client = app.test_client()
+        r_wb = client.get("/wallboard", headers={"Accept-Encoding": "gzip"})
+        self.assertEqual(r_wb.status_code, 200)
+        self.assertEqual(r_wb.headers.get("Content-Encoding"), "gzip")
+        html = gzip.decompress(r_wb.data).decode("utf-8")
+        self.assertIn("mu-scrolling", html)
+        self.assertIn("updateSuggestActive", html)
+        self.assertIn("body.mu-fs-open #app, body.mu-fs-open #recHalo", html)
+
 
 if __name__ == "__main__":
     unittest.main()

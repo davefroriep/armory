@@ -506,8 +506,8 @@ export const WALLBOARD_HTML = `<!doctype html>
   .mu-backdrop { position:fixed; inset:0; z-index:60; background:#070b12; }
   .mu-panel { position:fixed; inset:0; width:100vw; height:100dvh; z-index:61; background:#0b1220; display:flex; flex-direction:column; color:var(--txt); contain:layout style paint; }
   .mu-panel[hidden], .mu-backdrop[hidden] { display:none !important; }
-  body.mu-fs-open #app, body.mu-fs-open #clipLayer, body.mu-fs-open #wbNpPill, body.mu-fs-open #wbFinPill { display:none !important; }
-  .mu-hdr { display:flex; align-items:center; gap:10px; padding:10px 16px; border-bottom:1px solid var(--line); background:var(--card); flex-shrink:0; flex-wrap:nowrap; position:relative; z-index:40; }
+  body.mu-fs-open #app, body.mu-fs-open #recHalo, body.mu-fs-open #clipLayer, body.mu-fs-open #wbNpPill, body.mu-fs-open #wbFinPill, body.mu-fs-open #muBackdrop { display:none !important; }
+  .mu-hdr { display:flex; align-items:center; gap:10px; padding:10px 16px; border-bottom:1px solid var(--line); background:var(--card); flex-shrink:0; flex-wrap:nowrap; position:relative; z-index:40; contain:layout style; }
   .mu-hdr-l { display:flex; align-items:center; gap:8px; flex-shrink:0; }
   .mu-hdr-l b { font-size:15px; letter-spacing:.09em; white-space:nowrap; }
   .mu-nav { display:flex; align-items:center; gap:5px; flex-shrink:0; overflow-x:auto; scrollbar-width:none; }
@@ -522,7 +522,7 @@ export const WALLBOARD_HTML = `<!doctype html>
   .mu-hdr-clr { position:absolute; right:5px; top:50%; transform:translateY(-50%); background:transparent; border:0; color:var(--mut); font-size:13px; font-weight:800; cursor:pointer; padding:2px 5px; border-radius:6px; line-height:1; }
   .mu-hdr-clr:hover { color:#fff; background:rgba(148,163,184,.18); }
   .mu-hdr-clr[hidden] { display:none !important; }
-  .mu-hdr-sug { position:absolute; top:calc(100% + 6px); left:0; right:0; z-index:95; box-shadow:0 14px 36px rgba(0,0,0,.65); margin-top:0 !important; }
+  .mu-hdr-sug { position:absolute; top:calc(100% + 6px); left:0; right:0; z-index:95; border:1.5px solid rgba(56,189,248,.65); margin-top:0 !important; }
   .mu-hdr-r { display:flex; align-items:center; gap:6px; flex-shrink:0; }
   .mu-btn.mix { border-color:rgba(245,158,11,.55); background:rgba(245,158,11,.14); color:#fde68a; }
   .mu-btn.mix:hover { border-color:#fbbf24; background:rgba(245,158,11,.24); color:#fff; }
@@ -538,12 +538,12 @@ export const WALLBOARD_HTML = `<!doctype html>
   .mu-chip:hover { border-color:var(--blue); background:#192840; color:#fff; }
   .mu-chip.act { background:rgba(56,189,248,.22); border-color:var(--blue); color:#fff; }
   .mu-cgrid { display:grid; grid-template-columns:repeat(auto-fill,minmax(144px,1fr)); gap:9px; }
-  .mu-ccard { position:relative; background:var(--card2); border:1px solid var(--line); border-radius:11px; padding:7px; text-align:left; cursor:pointer; display:flex; flex-direction:column; gap:6px; color:var(--txt); min-width:0; }
+  .mu-ccard { position:relative; background:var(--card2); border:1px solid var(--line); border-radius:11px; padding:7px; text-align:left; cursor:pointer; display:flex; flex-direction:column; gap:6px; color:var(--txt); min-width:0; contain:layout style paint; content-visibility:auto; contain-intrinsic-size:auto 210px; }
   .mu-ccard:hover { border-color:var(--blue); background:#192840; }
   .mu-ccard-img { position:relative; width:100%; aspect-ratio:1/1; border-radius:8px; background:#080e1a; overflow:hidden; display:flex; align-items:center; justify-content:center; color:var(--mut); font-size:24px; }
   .mu-ccard-img img { width:100%; height:100%; object-fit:cover; display:block; }
-  .mu-ccard-play { position:absolute; right:6px; bottom:6px; width:30px; height:30px; border-radius:999px; border:1px solid rgba(56,189,248,.75); background:rgba(11,18,32,.9); color:#e0f2fe; font-size:12px; font-weight:900; display:flex; align-items:center; justify-content:center; cursor:pointer; box-shadow:0 4px 12px rgba(0,0,0,.55); }
-  .mu-ccard-play:hover { background:#38bdf8; color:#04101d; border-color:#fff; transform:scale(1.06); }
+  .mu-ccard-play { position:absolute; right:6px; bottom:6px; width:30px; height:30px; border-radius:999px; border:1.5px solid rgba(56,189,248,.85); background:#0b1220; color:#e0f2fe; font-size:12px; font-weight:900; display:flex; align-items:center; justify-content:center; cursor:pointer; }
+  .mu-ccard-play:hover { background:#38bdf8; color:#04101d; border-color:#fff; }
   .mu-ccard b { font-size:12.5px; font-weight:700; line-height:1.2; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
   .mu-ccard span { font-size:11px; color:var(--mut); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .mu-btn { background:var(--card2); color:var(--txt); border:1px solid var(--line); border-radius:10px; padding:7px 12px; font-size:13px; font-weight:700; cursor:pointer; white-space:nowrap; display:inline-flex; align-items:center; justify-content:center; gap:5px; }
@@ -556,7 +556,7 @@ export const WALLBOARD_HTML = `<!doctype html>
   .mu-btn.pin { border-color:rgba(245,158,11,.6); background:rgba(245,158,11,.16); color:#fde68a; }
   .mu-btn.sm { padding:5px 9px; font-size:12px; border-radius:8px; }
   .mu-err { padding:8px 16px; background:rgba(239,68,68,.16); border-bottom:1px solid rgba(239,68,68,.4); color:#fecaca; font-size:13px; font-weight:600; flex-shrink:0; }
-  .mu-now { display:flex; align-items:center; gap:14px; padding:10px 16px; border-bottom:1px solid var(--line); background:linear-gradient(180deg, rgba(20,31,49,.85), rgba(11,18,32,.95)); flex-shrink:0; flex-wrap:wrap; }
+  .mu-now { display:flex; align-items:center; gap:14px; padding:10px 16px; border-bottom:1px solid var(--line); background:#101929; flex-shrink:0; flex-wrap:wrap; contain:layout style paint; }
   .mu-art { width:58px; height:58px; border-radius:11px; background:var(--card2); border:1px solid var(--line); object-fit:cover; flex-shrink:0; display:flex; align-items:center; justify-content:center; color:var(--mut); font-size:24px; overflow:hidden; }
   .mu-art img { width:100%; height:100%; object-fit:cover; display:block; }
   .mu-meta { flex:1; min-width:200px; display:flex; flex-direction:column; gap:4px; }
@@ -564,7 +564,7 @@ export const WALLBOARD_HTML = `<!doctype html>
   .mu-artist { font-size:12.5px; color:var(--mut); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .mu-seek-row { display:flex; align-items:center; gap:8px; font-size:11.5px; color:var(--mut); font-variant-numeric:tabular-nums; }
   .mu-seek { flex:1; height:7px; border-radius:999px; background:#1c2940; cursor:pointer; position:relative; overflow:hidden; }
-  .mu-seek-fill { position:absolute; left:0; top:0; bottom:0; width:0%; background:var(--blue); border-radius:999px; pointer-events:none; }
+  .mu-seek-fill { position:absolute; inset:0; width:100%; transform-origin:left center; transform:scaleX(0); background:var(--blue); border-radius:999px; pointer-events:none; }
   .mu-ctrl { display:flex; align-items:center; gap:5px; flex-wrap:wrap; width:100%; }
   .mu-vol { display:flex; align-items:center; gap:6px; margin-left:auto; font-size:12px; color:var(--mut); font-variant-numeric:tabular-nums; }
   .mu-vol input[type="range"] { width:100px; accent-color:var(--blue); cursor:pointer; }
@@ -639,13 +639,14 @@ export const WALLBOARD_HTML = `<!doctype html>
   .mu-tab-btn { flex:1; padding:8px 10px; border-radius:10px; border:1px solid var(--line); background:var(--card2); color:var(--mut); font-size:13px; font-weight:800; cursor:pointer; white-space:nowrap; }
   .mu-tab-btn.active { background:rgba(56,189,248,.18); border-color:var(--blue); color:#fff; }
   .mu-body { flex:1; min-height:0; overflow-y:auto; -webkit-overflow-scrolling:touch; overscroll-behavior:contain; will-change:scroll-position; contain:layout paint; padding:14px 16px; display:flex; flex-direction:column; gap:12px; }
+  .mu-scrolling .mu-item, .mu-scrolling .mu-ccard, .mu-scrolling .mu-bcard, .mu-scrolling .mu-chip, .mu-scrolling .mu-btn { pointer-events:none; }
   .mu-box { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:12px; display:flex; flex-direction:column; gap:10px; }
   .mu-box-lbl { font-size:11px; font-weight:800; letter-spacing:.08em; text-transform:uppercase; color:var(--blue); }
   .mu-row-in { display:flex; gap:8px; }
   .mu-in { flex:1; min-width:0; background:#080e1a; color:#fff; border:1px solid var(--line); border-radius:10px; padding:9px 12px; font-size:14px; outline:none; }
   .mu-in:focus { border-color:var(--blue); }
   .mu-list { display:flex; flex-direction:column; gap:7px; }
-  .mu-item { display:flex; align-items:center; gap:10px; padding:8px 10px; border-radius:11px; background:var(--card2); border:1px solid transparent; min-width:0; contain:content; }
+  .mu-item { display:flex; align-items:center; gap:10px; padding:8px 10px; border-radius:11px; background:var(--card2); border:1px solid transparent; min-width:0; contain:layout style paint; content-visibility:auto; contain-intrinsic-size:auto 58px; }
   .mu-item.sel { border-color:rgba(56,189,248,.65); background:rgba(56,189,248,.14); }
   .mu-ithumb { width:40px; height:40px; border-radius:7px; background:#0a101d; object-fit:cover; flex-shrink:0; display:flex; align-items:center; justify-content:center; color:var(--mut); font-size:14px; overflow:hidden; }
   .mu-ithumb img { width:100%; height:100%; object-fit:cover; display:block; }
@@ -691,7 +692,7 @@ export const WALLBOARD_HTML = `<!doctype html>
   .mu-bhero-meta span { font-size:12.5px; color:var(--mut); }
   .mu-bhero-act { display:flex; gap:6px; flex-wrap:wrap; margin-top:4px; }
   .mu-bgrid { display:grid; grid-template-columns:repeat(auto-fill,minmax(122px,1fr)); gap:8px; }
-  .mu-bcard { background:var(--card2); border:1px solid var(--line); border-radius:10px; padding:7px; text-align:left; cursor:pointer; display:flex; flex-direction:column; gap:5px; color:var(--txt); min-width:0; }
+  .mu-bcard { background:var(--card2); border:1px solid var(--line); border-radius:10px; padding:7px; text-align:left; cursor:pointer; display:flex; flex-direction:column; gap:5px; color:var(--txt); min-width:0; contain:layout style paint; content-visibility:auto; contain-intrinsic-size:auto 175px; }
   .mu-bcard:hover { border-color:var(--blue); background:#192840; }
   .mu-bcard-img { width:100%; aspect-ratio:1/1; border-radius:7px; background:#080e1a; overflow:hidden; display:flex; align-items:center; justify-content:center; color:var(--mut); font-size:20px; }
   .mu-bcard-img img { width:100%; height:100%; object-fit:cover; display:block; }
@@ -777,13 +778,36 @@ export const WALLBOARD_HTML = `<!doctype html>
   @media (min-width:960px) {
     .mu-tabs { display:none !important; }
     #muTabQueueBtn { display:none !important; }
-    .mu-body { display:grid; grid-template-columns:minmax(0,1.45fr) minmax(340px,1fr); gap:14px; overflow:hidden; align-items:stretch; }
-    .mu-col-left { overflow-y:auto; min-height:0; padding-right:4px; }
-    #muTabQueue { display:flex !important; flex-direction:column; overflow-y:auto; min-height:0; }
+    .mu-body { display:grid; grid-template-columns:minmax(0,1.45fr) minmax(340px,1fr); gap:14px; overflow:hidden; align-items:stretch; will-change:auto; contain:none; }
+    .mu-col-left { overflow-y:auto; min-height:0; padding-right:4px; overscroll-behavior:contain; will-change:scroll-position; contain:layout style paint; }
+    #muTabQueue { display:flex !important; flex-direction:column; overflow-y:auto; min-height:0; overscroll-behavior:contain; will-change:scroll-position; contain:layout style paint; }
     #muTabQueue[hidden] { display:flex !important; }
     #muTabQueue > .mu-box { flex:1; }
   }
-  @media (max-width:1020px) {
+  @media (min-width:900px) and (max-width:1079px) {
+    .mu-hdr { flex-wrap:wrap; row-gap:5px; column-gap:8px; padding:6px 12px; }
+    .mu-hdr-l b { font-size:13.5px; }
+    .mu-nav { gap:3px; }
+    .mu-nav-btn { padding:3px 8px; font-size:11.5px; }
+    .mu-hdr-r { margin-left:auto; gap:4px; }
+    .mu-hdr-search { order:4; width:100%; max-width:none; margin-left:0; }
+    .mu-hdr-in { padding:5px 26px 5px 10px; font-size:12.5px; }
+    .mu-now { padding:6px 12px; gap:8px 10px; flex-wrap:nowrap; }
+    .mu-art { width:40px; height:40px; border-radius:8px; font-size:18px; }
+    .mu-meta { min-width:150px; gap:2px; }
+    .mu-title { font-size:13.5px; }
+    .mu-artist { font-size:11.5px; }
+    .mu-seek-row { font-size:10.5px; gap:6px; }
+    .mu-seek { height:5px; }
+    .mu-ctrl { width:auto; flex-shrink:0; flex-wrap:nowrap; gap:4px; }
+    .mu-ctrl .mu-btn.sm { padding:3px 6px; font-size:11px; }
+    .mu-dvol { margin-left:2px; padding:2px 4px; gap:3px; }
+    .mu-dvol-val { min-width:24px; font-size:11.5px; }
+    .mu-dvol .mu-btn.sm { padding:2px 5px; font-size:10.5px; }
+    .mu-body { padding:8px 12px; gap:10px; }
+    .mu-box { padding:9px 10px; gap:8px; border-radius:11px; }
+  }
+  @media (max-width:899px) {
     .mu-hdr { flex-wrap:wrap; row-gap:8px; }
     .mu-hdr-r { margin-left:auto; }
     .mu-nav { order:3; width:100%; }
@@ -1463,10 +1487,12 @@ if (wbRepVid) {
   wbRepVid.addEventListener('ended', () => advanceReplayLoop(true));
 }
 
+let lastRepHudHtml = '';
 function syncReplay(st, hr, hrColor) {
   const rep = st.replay;
   const hud = document.getElementById('wbRepHud');
-  if (hud) {
+  const repVisible = !!(wbReplayEl && !wbReplayEl.hidden) || !!(rep && rep.url);
+  if (hud && repVisible) {
     const pills = [];
     if (st.lift && st.lift.rest && st.lift.rest.active) {
       pills.push('<span class="wb-hud-pill" style="border-color:' + (st.lift.rest.over ? 'var(--green)' : 'var(--blue)') + ';color:' + (st.lift.rest.over ? '#86efac' : '#7dd3fc') + '">' + (st.lift.rest.over ? 'GO +' : 'REST ') + mmss(Math.abs(st.lift.rest.remainingSec)) + '</span>');
@@ -1475,7 +1501,11 @@ function syncReplay(st, hr, hrColor) {
       pills.push('<span class="wb-hud-pill" style="border-color:rgba(56,189,248,.45);color:#7dd3fc">SINCE LAST ' + (st.lift.sinceLastSetSec != null ? mmss(st.lift.sinceLastSetSec) : '--:--') + '</span>');
     }
     pills.push('<span class="wb-hud-pill" style="color:' + hrColor + '">' + (hr.fresh && hr.bpm ? '♥ ' + hr.bpm + ' BPM' : 'NO HR') + '</span>');
-    hud.innerHTML = pills.join('');
+    const html = pills.join('');
+    if (html !== lastRepHudHtml) {
+      lastRepHudHtml = html;
+      hud.innerHTML = html;
+    }
   }
   if (!rep || !rep.url) {
     if (!localReplayActive) {
@@ -1582,7 +1612,7 @@ function markFresh() {
   lastStatePushMs = now;
   lastRxMs = now;
   const sseStale = !!(typeof IS_MUSIC_SOLO_PAGE !== 'undefined' ? !IS_MUSIC_SOLO_PAGE : true) && location.protocol.startsWith('http') && (now - lastSseRxMs > 25000);
-  if (!sseStale) document.body.classList.remove('stale');
+  if (!sseStale && document.body.classList.contains('stale')) document.body.classList.remove('stale');
 }
 
 const clipLayer = document.getElementById('clipLayer');
@@ -2523,7 +2553,14 @@ if (location.protocol !== 'about:' && location.protocol !== 'blob:' && !IS_MUSIC
   connectSse();
 }
 
-const keepAwake = () => { navigator.wakeLock?.request?.('screen').catch(() => {}); };
+let wbWakeSentinel = null;
+const keepAwake = () => {
+  if (wbWakeSentinel && !wbWakeSentinel.released) return;
+  navigator.wakeLock?.request?.('screen').then((s) => {
+    wbWakeSentinel = s;
+    s.addEventListener('release', () => { if (wbWakeSentinel === s) wbWakeSentinel = null; });
+  }).catch(() => {});
+};
 keepAwake();
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) {
@@ -2536,13 +2573,22 @@ document.addEventListener('visibilitychange', () => {
     }
   }
 });
-document.addEventListener('click', keepAwake);
 
+let lastClkTxt = '';
+let lastCkKey = '';
 setInterval(() => {
   const nowMs = Date.now();
   const nowD = new Date(nowMs);
-  const t = nowD.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: true });
-  document.querySelectorAll('.clk, .standby-big').forEach((el) => { el.textContent = t; });
+  const muFs = document.body.classList.contains('mu-fs-open') || IS_MUSIC_SOLO_PAGE;
+  if (!muFs) {
+    const t = nowD.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: true });
+    if (t !== lastClkTxt) {
+      lastClkTxt = t;
+      document.querySelectorAll('.clk, .standby-big').forEach((el) => {
+        if (el.textContent !== t) el.textContent = t;
+      });
+    }
+  }
   const isLiveHttp = location.protocol.startsWith('http') && !IS_MUSIC_SOLO_PAGE;
   const sseZombie = isLiveHttp && (nowMs - lastSseRxMs > 25000);
   if (sseZombie && (nowMs - lastSseAttemptMs >= 10000)) {
@@ -2552,27 +2598,30 @@ setInterval(() => {
   const wasStale = document.body.classList.contains('stale');
   const phoneStale = !!(lastState && lastState.mode !== 'standby' && (nowMs - lastStatePushMs > 12000));
   const stale = sseZombie || phoneStale;
-  document.body.classList.toggle('stale', stale);
-  if (stale) {
+  if (stale !== wasStale) {
+    document.body.classList.toggle('stale', stale);
+    if (!muFs) requestAnimationFrame(syncClips);
+  }
+  if (stale && !muFs) {
     const sbEl = document.getElementById('staleBanner');
     if (sbEl) {
-      if (sseZombie) {
-        const agoSse = new Date(lastSseRxMs).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: true });
-        sbEl.textContent = 'OPTIPLEX DISCONNECTED · reconnecting (last heartbeat ' + agoSse + ')';
-      } else {
-        const agoT = new Date(lastStatePushMs).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: true });
-        sbEl.textContent = 'PHONE IN BACKGROUND · last sync ' + agoT;
-      }
+      const nextSb = sseZombie
+        ? ('OPTIPLEX DISCONNECTED · reconnecting (last heartbeat ' + new Date(lastSseRxMs).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: true }) + ')')
+        : ('PHONE IN BACKGROUND · last sync ' + new Date(lastStatePushMs).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: true }));
+      if (sbEl.textContent !== nextSb) sbEl.textContent = nextSb;
     }
   }
-  if (stale !== wasStale) requestAnimationFrame(syncClips);
-  if (lastState && lastState.clicker) {
+  if (!muFs && lastState && lastState.clicker) {
     const ckEl = document.getElementById('ckPill');
     const ckInf = clickerPillInfo(lastState.clicker);
     if (ckEl && ckInf) {
-      ckEl.className = 'ck-pill' + (ckInf.connected ? ' on' : '');
-      const sp = ckEl.querySelector('span');
-      if (sp) sp.textContent = ckInf.label;
+      const ckKey = (ckInf.connected ? '1' : '0') + '|' + ckInf.label;
+      if (ckKey !== lastCkKey) {
+        lastCkKey = ckKey;
+        ckEl.className = 'ck-pill' + (ckInf.connected ? ' on' : '');
+        const sp = ckEl.querySelector('span');
+        if (sp && sp.textContent !== ckInf.label) sp.textContent = ckInf.label;
+      }
     }
   }
   if (lastState && lastState.mode === 'standby' && lastState.standby && lastState.standby.ymd) {
@@ -3791,12 +3840,33 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   let muVolDrag = false;
   let muVolDebounce = null;
   let muTypingUntil = 0;
+  let muScrollingUntil = 0;
+  let muScrollClsTimer = null;
   let muLastArtSrc = null;
   let muLastQuickSig = null;
   let muLastRecentSig = null;
   let muLastPlSig = null;
   let muLastQueueSig = null;
+  let muLastQueueStructSig = null;
+  let muQueueMinDropIdx = 0;
+  let muQueueFullLen = 0;
+  let muQueueDragOverRow = null;
   let muLastSetSig = null;
+  let muLastStatusKey = '';
+  let muLastLaunchKey = '';
+  let muLastTitleTxt = '';
+  let muLastArtistKey = '';
+  let muLastElapsedTxt = '';
+  let muLastDurTxt = '';
+  let muLastSeekScale = '';
+  let muLastPlayTxt = '';
+  let muLastSkipAdHidden = null;
+  let muLastLikedFlag = null;
+  let muLastSimHidden = null;
+  let muLastShufKey = '';
+  let muLastVolMode = null;
+  let muLastPcVol = null;
+  let muLastDenonKey = '';
   let muKbIdx = 0;
   let muLastSearchQ = '';
   let muQueuedCount = 0;
@@ -3811,6 +3881,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   let muSuggestItems = [];
   let muSugIdx = -1;
   let muSugTimer = null;
+  let muSugAbort = null;
   let muSugSeq = 0;
   let muBrowseStack = [];
   let muDragFromIdx = null;
@@ -3824,6 +3895,9 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   let muCatCache = {};
   let muCatSeq = 0;
   let muChartsRendered = false;
+  let muMoodsRendered = false;
+  let muForYouRendered = false;
+  let muLikedItems = [];
 
   const CHIP_COLORS = ['#fb923c','#facc15','#38bdf8','#f43f5e','#a855f7','#22d3ee','#4ade80','#f97316','#e879f9','#60a5fa','#34d399','#94a3b8'];
 
@@ -3857,47 +3931,42 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     if ((muNav === 'discover' || muNav === 'moods' || muNav === 'charts' || muNav === 'foryou') && (!muBrowseHomeData || (Date.now() - muBrowseHomeLoadedAt) > 600000)) {
       void fetchBrowseHome();
     }
-    if (muNav === 'moods' && !muActiveCatParams && muBrowseHomeData && muBrowseHomeData.workoutParams) {
-      void loadCategoryPlaylists(muBrowseHomeData.workoutParams, 'Workout');
+    if (muNav === 'moods' && muBrowseHomeData) {
+      if (!muMoodsRendered) renderMoodsTabChips(muBrowseHomeData);
+      if (!muActiveCatParams && muBrowseHomeData.workoutParams) {
+        void loadCategoryPlaylists(muBrowseHomeData.workoutParams, 'Workout');
+      }
     }
     if (muNav === 'charts' && muBrowseHomeData && !muChartsRendered) {
       renderChartsShelves(muBrowseHomeData);
     }
+    if (muNav === 'foryou' && muBrowseHomeData && !muForYouRendered) {
+      renderForYouTab(muBrowseHomeData.forYou || {});
+    }
     resetAutoHide();
   };
 
-  const renderCardShelf = (el, items, opts) => {
-    if (!el) return;
-    const o = opts || {};
-    const list = Array.isArray(items) ? items : [];
-    if (!list.length) {
-      el.innerHTML = '<div class="mu-empty" style="grid-column:1/-1">' + esc(o.empty || 'Nothing to show yet') + '</div>';
-      return;
-    }
-    el.innerHTML = list.map((it, idx) => {
-      const isAlbum = o.kind === 'album';
-      const isArtist = o.kind === 'artist';
-      const icon = isAlbum ? '💿' : isArtist ? '🎤' : '♫';
-      const thumbHtml = it.thumb ? ('<img src="' + esc(it.thumb) + '" alt="" referrerpolicy="no-referrer"' + (idx < 4 ? '' : ' loading="lazy"') + ' decoding="async" onerror="this.remove()">') : icon;
-      const pid = it.playlistId || '';
-      const playOverlay = (!isAlbum && !isArtist && pid)
-        ? '<button class="mu-ccard-play" type="button" data-card-shuf="' + esc(pid) + '" data-card-lbl="' + esc(it.title || '') + '" title="Shuffle play immediately">▶</button>'
-        : '';
-      const sub = it.subtitle || it.subscribers || '';
-      return '<div class="mu-ccard" role="button" tabindex="0" data-card-i="' + idx + '">'
-        + '<div class="mu-ccard-img">' + thumbHtml + playOverlay + '</div>'
-        + '<b>' + esc(it.title || it.name || '') + '</b>'
-        + (sub ? '<span>' + esc(sub) + '</span>' : '')
-        + '</div>';
-    }).join('');
-    el.querySelectorAll('[data-card-shuf]').forEach((btn) => {
-      btn.addEventListener('click', async (ev) => {
+  const ensureShelfDelegation = (el) => {
+    if (!el || el.__muShelfBound) return;
+    el.__muShelfBound = true;
+    const openFromCard = (card) => {
+      const list = el.__muShelfItems || [];
+      const kind = el.__muShelfKind || '';
+      const it = list[Number(card.getAttribute('data-card-i'))];
+      if (!it) return;
+      if (kind === 'album') openBrowse('album', it.browseId, it.title);
+      else if (kind === 'artist') openBrowse('artist', it.browseId || it.name, it.name);
+      else if (it.playlistId) openBrowse('playlist', it.playlistId, it.title);
+    };
+    el.addEventListener('click', async (ev) => {
+      const shufBtn = ev.target && ev.target.closest ? ev.target.closest('[data-card-shuf]') : null;
+      if (shufBtn && el.contains(shufBtn)) {
         ev.stopPropagation();
-        const pid = btn.getAttribute('data-card-shuf') || '';
-        const lbl = btn.getAttribute('data-card-lbl') || 'Playlist';
+        const pid = shufBtn.getAttribute('data-card-shuf') || '';
+        const lbl = shufBtn.getAttribute('data-card-lbl') || 'Playlist';
         if (!pid) return;
         resetAutoHide();
-        btn.textContent = '…';
+        shufBtn.textContent = '…';
         setMsg(muQuickMsg, 'Shuffling "' + lbl + '" on Fire TV Cube...');
         try {
           const r = await apiReq('POST', '/browse-playlist/' + encodeURIComponent(pid) + '/play', { shuffle: true });
@@ -3914,27 +3983,67 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
           setMsg(muQuickMsg, '');
           setErr(String(e && e.message || e));
         } finally {
-          btn.textContent = '▶';
+          shufBtn.textContent = '▶';
         }
-      });
+        return;
+      }
+      const card = ev.target && ev.target.closest ? ev.target.closest('[data-card-i]') : null;
+      if (card && el.contains(card)) openFromCard(card);
     });
-    el.querySelectorAll('[data-card-i]').forEach((card) => {
-      const openCard = () => {
-        const it = list[Number(card.getAttribute('data-card-i'))];
-        if (!it) return;
-        if (o.kind === 'album') openBrowse('album', it.browseId, it.title);
-        else if (o.kind === 'artist') openBrowse('artist', it.browseId || it.name, it.name);
-        else if (it.playlistId) openBrowse('playlist', it.playlistId, it.title);
-      };
-      card.addEventListener('click', openCard);
-      card.addEventListener('keydown', (ev) => {
-        if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); openCard(); }
-      });
+    el.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'Enter' && ev.key !== ' ') return;
+      const card = ev.target && ev.target.closest ? ev.target.closest('[data-card-i]') : null;
+      if (card && el.contains(card)) { ev.preventDefault(); openFromCard(card); }
+    });
+  };
+
+  const renderCardShelf = (el, items, opts) => {
+    if (!el) return;
+    ensureShelfDelegation(el);
+    const o = opts || {};
+    const list = Array.isArray(items) ? items : [];
+    el.__muShelfItems = list;
+    el.__muShelfKind = o.kind || '';
+    if (!list.length) {
+      el.innerHTML = '<div class="mu-empty" style="grid-column:1/-1">' + esc(o.empty || 'Nothing to show yet') + '</div>';
+      return;
+    }
+    const eagerCount = o.lazyAll ? 0 : 4;
+    el.innerHTML = list.map((it, idx) => {
+      const isAlbum = o.kind === 'album';
+      const isArtist = o.kind === 'artist';
+      const icon = isAlbum ? '💿' : isArtist ? '🎤' : '♫';
+      const thumbHtml = it.thumb ? ('<img src="' + esc(it.thumb) + '" alt="" width="144" height="144" referrerpolicy="no-referrer"' + (idx < eagerCount ? '' : ' loading="lazy"') + ' decoding="async" onerror="this.remove()">') : icon;
+      const pid = it.playlistId || '';
+      const playOverlay = (!isAlbum && !isArtist && pid)
+        ? '<button class="mu-ccard-play" type="button" data-card-shuf="' + esc(pid) + '" data-card-lbl="' + esc(it.title || '') + '" title="Shuffle play immediately">▶</button>'
+        : '';
+      const sub = it.subtitle || it.subscribers || '';
+      return '<div class="mu-ccard" role="button" tabindex="0" data-card-i="' + idx + '">'
+        + '<div class="mu-ccard-img">' + thumbHtml + playOverlay + '</div>'
+        + '<b>' + esc(it.title || it.name || '') + '</b>'
+        + (sub ? '<span>' + esc(sub) + '</span>' : '')
+        + '</div>';
+    }).join('');
+  };
+
+  const ensureMoodChipDelegation = (el) => {
+    if (!el || el.__muChipBound) return;
+    el.__muChipBound = true;
+    el.addEventListener('click', (ev) => {
+      const btn = ev.target && ev.target.closest ? ev.target.closest('[data-cat-p]') : null;
+      if (!btn || !el.contains(btn)) return;
+      const params = btn.getAttribute('data-cat-p') || '';
+      const title = btn.getAttribute('data-cat-t') || '';
+      if (!params) return;
+      if (muNav !== 'moods') setNavView('moods');
+      void loadCategoryPlaylists(params, title);
     });
   };
 
   const renderMoodChips = (el, items, opts) => {
     if (!el) return;
+    ensureMoodChipDelegation(el);
     const o = opts || {};
     const list = Array.isArray(items) ? items : [];
     if (!list.length) {
@@ -3947,38 +4056,90 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       const ico = (m.title || '').toLowerCase() === 'workout' ? '🔥 ' : '';
       return '<button class="mu-chip' + (act ? ' act' : '') + '" type="button" style="--chip-c:' + c + '" data-cat-p="' + esc(m.params) + '" data-cat-t="' + esc(m.title) + '">' + ico + esc(m.title) + '</button>';
     }).join('');
-    el.querySelectorAll('[data-cat-p]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const params = btn.getAttribute('data-cat-p') || '';
-        const title = btn.getAttribute('data-cat-t') || '';
-        if (!params) return;
-        if (muNav !== 'moods') setNavView('moods');
-        void loadCategoryPlaylists(params, title);
+  };
+
+  const renderMoodsTabChips = (d) => {
+    if (!d) return;
+    muMoodsRendered = true;
+    renderMoodChips(muAllMoodChips, d.moods || [], { highlightActive: true });
+    renderMoodChips(muAllGenreChips, d.genres || [], { highlightActive: true });
+  };
+
+  const syncMoodChipActive = () => {
+    [muAllMoodChips, muAllGenreChips].forEach((root) => {
+      if (!root) return;
+      root.querySelectorAll('[data-cat-p]').forEach((btn) => {
+        const shouldAct = !!(muActiveCatParams && btn.getAttribute('data-cat-p') === muActiveCatParams);
+        if (btn.classList.contains('act') !== shouldAct) btn.classList.toggle('act', shouldAct);
       });
     });
   };
 
-  const renderForYou = (fy) => {
+  const ensureForYouDelegation = () => {
+    [muDiscForYouChips, muForYouArtistChips].forEach((root) => {
+      if (!root || root.__muFyBound) return;
+      root.__muFyBound = true;
+      root.addEventListener('click', (ev) => {
+        const b = ev.target && ev.target.closest ? ev.target.closest('[data-fy-art]') : null;
+        if (!b || !root.contains(b)) return;
+        const a = b.getAttribute('data-fy-art') || '';
+        if (a) openBrowse('artist', a, a);
+      });
+    });
+    if (muLikedList && !muLikedList.__muLkBound) {
+      muLikedList.__muLkBound = true;
+      muLikedList.addEventListener('click', async (ev) => {
+        const artEl = ev.target && ev.target.closest ? ev.target.closest('[data-lk-art]') : null;
+        if (artEl && muLikedList.contains(artEl)) {
+          ev.stopPropagation();
+          const a = artEl.getAttribute('data-lk-art') || '';
+          if (a) openBrowse('artist', a, a);
+          return;
+        }
+        const nextBtn = ev.target && ev.target.closest ? ev.target.closest('[data-lk-next]') : null;
+        if (nextBtn && muLikedList.contains(nextBtn)) {
+          const it = muLikedItems[Number(nextBtn.getAttribute('data-lk-next'))];
+          if (!it) return;
+          resetAutoHide();
+          const r = await apiReq('POST', '/play', { videoId: it.videoId, mode: 'next' }).catch((e) => ({ ok: false, data: { error: String(e) } }));
+          if (!r.ok) setErr(r.data.error || 'Queue failed');
+          else {
+            muQueuedCount++;
+            setErr('');
+            nextBtn.textContent = '✓ Queued #' + muQueuedCount;
+            nextBtn.classList.add('grn');
+            setTimeout(() => fetchState(false), 500);
+          }
+          return;
+        }
+        const playEl = ev.target && ev.target.closest ? ev.target.closest('[data-lk-play]') : null;
+        if (playEl && muLikedList.contains(playEl)) {
+          const it = muLikedItems[Number(playEl.getAttribute('data-lk-play'))];
+          if (!it) return;
+          resetAutoHide();
+          const r = await apiReq('POST', '/play', { videoId: it.videoId, mode: 'now' }).catch((e) => ({ ok: false, data: { error: String(e) } }));
+          if (!r.ok) setErr(r.data.error || 'Play failed');
+          else { setErr(''); setTimeout(() => fetchState(false), 600); }
+        }
+      });
+    }
+  };
+
+  const buildForYouArtistHtml = (list) => {
+    if (!list.length) return '<span style="font-size:12px;color:var(--mut)">Thumbs-up songs or play tracks to personalize your artist seeds.</span>';
+    return list.map((a, i) =>
+      '<button class="mu-chip" type="button" style="--chip-c:' + CHIP_COLORS[(i + 2) % CHIP_COLORS.length] + '" data-fy-art="' + esc(a) + '">' + esc(a) + '</button>'
+    ).join('');
+  };
+
+  const renderForYouTab = (fy) => {
+    ensureForYouDelegation();
+    muForYouRendered = true;
     const data = fy || {};
     const artists = Array.isArray(data.artists) ? data.artists : [];
     const liked = Array.isArray(data.likedTracks) ? data.likedTracks : [];
-    const buildArtistHtml = (list) => {
-      if (!list.length) return '<span style="font-size:12px;color:var(--mut)">Thumbs-up songs or play tracks to personalize your artist seeds.</span>';
-      return list.map((a, i) =>
-        '<button class="mu-chip" type="button" style="--chip-c:' + CHIP_COLORS[(i + 2) % CHIP_COLORS.length] + '" data-fy-art="' + esc(a) + '">' + esc(a) + '</button>'
-      ).join('');
-    };
-    const wireArt = (root) => {
-      if (!root) return;
-      root.querySelectorAll('[data-fy-art]').forEach((b) => {
-        b.addEventListener('click', () => {
-          const a = b.getAttribute('data-fy-art') || '';
-          if (a) openBrowse('artist', a, a);
-        });
-      });
-    };
-    if (muDiscForYouChips) { muDiscForYouChips.innerHTML = buildArtistHtml(artists.slice(0, 10)); wireArt(muDiscForYouChips); }
-    if (muForYouArtistChips) { muForYouArtistChips.innerHTML = buildArtistHtml(artists); wireArt(muForYouArtistChips); }
+    muLikedItems = liked;
+    if (muForYouArtistChips) muForYouArtistChips.innerHTML = buildForYouArtistHtml(artists);
     if (muLikedHdrLbl) {
       muLikedHdrLbl.textContent = liked.length ? ('👍 Your Liked Tracks (' + liked.length + ')') : '👍 Your Liked Tracks (Gym Bangers)';
     }
@@ -3997,60 +4158,37 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
             + '<button class="mu-btn sm" type="button" data-lk-next="' + idx + '">+ Next</button>'
             + '</div></div>';
         }).join('');
-        muLikedList.querySelectorAll('[data-lk-art]').forEach((el) => {
-          el.addEventListener('click', (ev) => {
-            ev.stopPropagation();
-            openBrowse('artist', el.getAttribute('data-lk-art'), el.getAttribute('data-lk-art'));
-          });
-        });
-        muLikedList.querySelectorAll('[data-lk-play]').forEach((el) => {
-          el.addEventListener('click', async () => {
-            const it = liked[Number(el.getAttribute('data-lk-play'))];
-            if (!it) return;
-            resetAutoHide();
-            const r = await apiReq('POST', '/play', { videoId: it.videoId, mode: 'now' }).catch((e) => ({ ok: false, data: { error: String(e) } }));
-            if (!r.ok) setErr(r.data.error || 'Play failed');
-            else { setErr(''); setTimeout(() => fetchState(false), 600); }
-          });
-        });
-        muLikedList.querySelectorAll('[data-lk-next]').forEach((el) => {
-          el.addEventListener('click', async () => {
-            const it = liked[Number(el.getAttribute('data-lk-next'))];
-            if (!it) return;
-            resetAutoHide();
-            const r = await apiReq('POST', '/play', { videoId: it.videoId, mode: 'next' }).catch((e) => ({ ok: false, data: { error: String(e) } }));
-            if (!r.ok) setErr(r.data.error || 'Queue failed');
-            else {
-              muQueuedCount++;
-              setErr('');
-              el.textContent = '✓ Queued #' + muQueuedCount;
-              el.classList.add('grn');
-              setTimeout(() => fetchState(false), 500);
-            }
-          });
-        });
       }
     }
+  };
+
+  const renderForYou = (fy) => {
+    ensureForYouDelegation();
+    const data = fy || {};
+    const artists = Array.isArray(data.artists) ? data.artists : [];
+    if (muDiscForYouChips) muDiscForYouChips.innerHTML = buildForYouArtistHtml(artists.slice(0, 10));
+    if (muNav === 'foryou') renderForYouTab(data);
+    else muForYouRendered = false;
   };
 
   const renderChartsShelves = (d) => {
     if (!d) return;
     muChartsRendered = true;
     renderCardShelf(muChartsVideoGrid, d.trendingVideos || [], { empty: 'US video charts unavailable' });
-    renderCardShelf(muChartsGenreGrid, d.genreCharts || [], { empty: 'Genre video charts unavailable' });
+    renderCardShelf(muChartsGenreGrid, d.genreCharts || [], { empty: 'Genre video charts unavailable', lazyAll: true });
     const albums = Array.isArray(d.topAlbums) ? d.topAlbums : [];
     if (muChartsAlbumBox) muChartsAlbumBox.hidden = !albums.length;
-    if (albums.length) renderCardShelf(muChartsAlbumGrid, albums, { kind: 'album', empty: 'No albums' });
+    if (albums.length) renderCardShelf(muChartsAlbumGrid, albums, { kind: 'album', empty: 'No albums', lazyAll: true });
   };
 
   const renderBrowseHome = (d) => {
     if (!d) return;
     muChartsRendered = false;
+    muMoodsRendered = false;
     renderMoodChips(muDiscMoodChips, (d.featuredMoods || []).slice(0, 12), { highlightActive: false });
     renderCardShelf(muDiscWorkoutGrid, (d.workoutPlaylists || []).slice(0, 8), { empty: 'No workout playlists available' });
-    renderCardShelf(muDiscChartsGrid, (d.trendingVideos || []).slice(0, 4), { empty: 'US charts unavailable' });
-    renderMoodChips(muAllMoodChips, d.moods || [], { highlightActive: true });
-    renderMoodChips(muAllGenreChips, d.genres || [], { highlightActive: true });
+    renderCardShelf(muDiscChartsGrid, (d.trendingVideos || []).slice(0, 4), { empty: 'US charts unavailable', lazyAll: true });
+    if (muNav === 'moods') renderMoodsTabChips(d);
     if (muNav === 'charts') renderChartsShelves(d);
     renderForYou(d.forYou || {});
     if (muNav === 'moods' && !muActiveCatParams && d.workoutParams) {
@@ -4062,9 +4200,10 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     if (!params || isLocalPreview) return;
     muActiveCatParams = params;
     muActiveCatTitle = title || 'Category';
-    if (muBrowseHomeData) {
-      renderMoodChips(muAllMoodChips, muBrowseHomeData.moods || [], { highlightActive: true });
-      renderMoodChips(muAllGenreChips, muBrowseHomeData.genres || [], { highlightActive: true });
+    if (muBrowseHomeData && !muMoodsRendered) {
+      renderMoodsTabChips(muBrowseHomeData);
+    } else {
+      syncMoodChipActive();
     }
     if (muCatTitleLbl) muCatTitleLbl.textContent = muActiveCatTitle + ' Playlists';
     if (muCatCache[params]) {
@@ -4118,8 +4257,13 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
 
   const setErr = (msg) => {
     if (!muErr) return;
-    if (msg) { muErr.textContent = msg; muErr.hidden = false; }
-    else { muErr.textContent = ''; muErr.hidden = true; }
+    if (msg) {
+      if (muErr.textContent !== msg) muErr.textContent = msg;
+      if (muErr.hidden) muErr.hidden = false;
+    } else {
+      if (muErr.textContent) muErr.textContent = '';
+      if (!muErr.hidden) muErr.hidden = true;
+    }
   };
 
   const setMsg = (el, msg) => {
@@ -4135,9 +4279,11 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
 
   let muLastTimerTxt = '';
   let muLastTimerPin = null;
+  let muLastPinBtnState = null;
 
   const updateTimerUi = () => {
-    if (muPinBtn) {
+    if (muPinBtn && muPinned !== muLastPinBtnState) {
+      muLastPinBtnState = muPinned;
       muPinBtn.classList.toggle('pin', muPinned);
       muPinBtn.setAttribute('aria-pressed', muPinned ? 'true' : 'false');
       muPinBtn.title = muPinned ? 'Unpin sidebar (re-enable 10s auto-hide)' : 'Pin sidebar open (keep open past 10s)';
@@ -4156,9 +4302,14 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
 
   const resetAutoHide = () => {
     if (!muOpen) return;
-    if (muAutoHideSec <= 0) { muPinned = true; updateTimerUi(); return; }
-    muRemain = muAutoHideSec;
-    updateTimerUi();
+    if (muAutoHideSec <= 0) {
+      if (!muPinned) { muPinned = true; updateTimerUi(); }
+      return;
+    }
+    if (muRemain !== muAutoHideSec) {
+      muRemain = muAutoHideSec;
+      if (muTimerEl) updateTimerUi();
+    }
   };
 
   const clearDwell = () => {
@@ -4177,9 +4328,10 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     }, EDGE_DWELL_MS);
   };
 
-  async function apiReq(method, path, body) {
+  async function apiReq(method, path, body, extraOpts) {
     if (isLocalPreview) throw new Error('Offline preview');
     const opts = { method: method, cache: 'no-store', headers: {} };
+    if (extraOpts && extraOpts.signal) opts.signal = extraOpts.signal;
     if (body !== undefined) {
       opts.headers['Content-Type'] = 'application/json';
       opts.body = JSON.stringify(body);
@@ -4194,48 +4346,73 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   const isDesktopSplit = () => window.innerWidth >= 960;
 
   const hideSuggest = () => {
+    if (muSugAbort) { try { muSugAbort.abort(); } catch {} muSugAbort = null; }
+    const alreadyClear = !muSuggestItems.length && muSugIdx === -1 && (!muSuggestBox || (muSuggestBox.hidden && !muSuggestBox.firstChild));
     muSuggestItems = [];
     muSugIdx = -1;
+    if (alreadyClear) return;
     if (muSuggestBox) { muSuggestBox.hidden = true; muSuggestBox.innerHTML = ''; }
+  };
+
+  if (muSuggestBox) {
+    muSuggestBox.addEventListener('mousedown', (ev) => {
+      const b = ev.target && ev.target.closest ? ev.target.closest('[data-sug-i]') : null;
+      if (!b || !muSuggestBox.contains(b)) return;
+      ev.preventDefault();
+      const txt = muSuggestItems[Number(b.getAttribute('data-sug-i'))] || '';
+      if (muSearchIn) muSearchIn.value = txt;
+      hideSuggest();
+      doSearch();
+    });
+  }
+
+  const updateSuggestActive = () => {
+    if (!muSuggestBox) return;
+    const btns = muSuggestBox.querySelectorAll('[data-sug-i]');
+    btns.forEach((b, idx) => {
+      const on = idx === muSugIdx;
+      if (b.classList.contains('act') !== on) b.classList.toggle('act', on);
+    });
   };
 
   const renderSuggest = () => {
     if (!muSuggestBox) return;
-    if (!muSuggestItems.length) { muSuggestBox.hidden = true; muSuggestBox.innerHTML = ''; return; }
+    if (!muSuggestItems.length) {
+      if (!muSuggestBox.hidden) muSuggestBox.hidden = true;
+      if (muSuggestBox.firstChild) muSuggestBox.innerHTML = '';
+      return;
+    }
     muSuggestBox.innerHTML = muSuggestItems.map((s, idx) =>
       '<button class="mu-sug-item' + (idx === muSugIdx ? ' act' : '') + '" type="button" data-sug-i="' + idx + '"><span>🔍</span><span>' + esc(s) + '</span></button>'
     ).join('');
     muSuggestBox.hidden = false;
-    muSuggestBox.querySelectorAll('[data-sug-i]').forEach((b) => {
-      b.addEventListener('mousedown', (ev) => {
-        ev.preventDefault();
-        const txt = muSuggestItems[Number(b.getAttribute('data-sug-i'))] || '';
-        if (muSearchIn) muSearchIn.value = txt;
-        hideSuggest();
-        doSearch();
-      });
-    });
   };
 
   const scheduleSuggest = () => {
     if (muSugTimer) { clearTimeout(muSugTimer); muSugTimer = null; }
+    if (muSugAbort) { try { muSugAbort.abort(); } catch {} muSugAbort = null; }
     const q = (muSearchIn && muSearchIn.value || '').trim();
     if (q.length < 2 || isLocalPreview) { hideSuggest(); return; }
     const seq = ++muSugSeq;
     muSugTimer = setTimeout(async () => {
       muSugTimer = null;
+      const ac = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+      muSugAbort = ac;
       try {
-        const r = await apiReq('GET', '/suggest?q=' + encodeURIComponent(q) + '&limit=7');
+        const r = await apiReq('GET', '/suggest?q=' + encodeURIComponent(q) + '&limit=7', undefined, ac ? { signal: ac.signal } : null);
+        if (muSugAbort === ac) muSugAbort = null;
         if (seq !== muSugSeq) return;
         const curVal = (muSearchIn && muSearchIn.value || '').trim();
         if (!curVal || curVal.length < 2) { hideSuggest(); return; }
         muSuggestItems = (r.ok && Array.isArray(r.data.suggestions)) ? r.data.suggestions : [];
         muSugIdx = -1;
         renderSuggest();
-      } catch {
+      } catch (err) {
+        if (muSugAbort === ac) muSugAbort = null;
+        if (err && err.name === 'AbortError') return;
         if (seq === muSugSeq) hideSuggest();
       }
-    }, 180);
+    }, 220);
   };
 
   const exitBrowse = () => {
@@ -4642,6 +4819,54 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     }
   };
 
+  if (muRecentList && !muRecentList.__muRcBound) {
+    muRecentList.__muRcBound = true;
+    muRecentList.addEventListener('click', async (ev) => {
+      const artEl = ev.target && ev.target.closest ? ev.target.closest('[data-rc-art]') : null;
+      if (artEl && muRecentList.contains(artEl)) {
+        ev.stopPropagation();
+        const a = artEl.getAttribute('data-rc-art') || '';
+        if (a && a !== 'Fire TV YouTube') openBrowse('artist', a, a);
+        return;
+      }
+      const saveEl = ev.target && ev.target.closest ? ev.target.closest('[data-rc-save]') : null;
+      if (saveEl && muRecentList.contains(saveEl)) {
+        const it = muRecentItems[Number(saveEl.getAttribute('data-rc-save'))];
+        resetAutoHide();
+        if (it) showSavePicker(it);
+        return;
+      }
+      const nextEl = ev.target && ev.target.closest ? ev.target.closest('[data-rc-next]') : null;
+      if (nextEl && muRecentList.contains(nextEl)) {
+        const it = muRecentItems[Number(nextEl.getAttribute('data-rc-next'))];
+        if (!it) return;
+        resetAutoHide();
+        setMsg(muQuickMsg, 'Queueing "' + (it.title || it.videoId) + '" next...');
+        const r = await apiReq('POST', '/play', { videoId: it.videoId, mode: 'next' }).catch((e) => ({ ok: false, data: { error: String(e) } }));
+        if (!r.ok) { setMsg(muQuickMsg, ''); setErr(r.data.error || 'Queue failed'); }
+        else {
+          muQueuedCount++;
+          setErr('');
+          nextEl.textContent = '✓ Queued #' + muQueuedCount;
+          nextEl.classList.add('grn');
+          setMsg(muQuickMsg, 'Queued #' + muQueuedCount + ' next: "' + (it.title || it.videoId) + '"');
+          setTimeout(() => fetchState(false), 600);
+        }
+        return;
+      }
+      const playEl = ev.target && ev.target.closest ? ev.target.closest('[data-rc-play]') : null;
+      if (playEl && muRecentList.contains(playEl)) {
+        const it = muRecentItems[Number(playEl.getAttribute('data-rc-play'))];
+        if (!it) return;
+        resetAutoHide();
+        setMsg(muQuickMsg, 'Starting "' + (it.title || it.videoId) + '"...');
+        const r = await apiReq('POST', '/play', { videoId: it.videoId, mode: 'now' }).catch((e) => ({ ok: false, data: { error: String(e) } }));
+        if (!r.ok) { setMsg(muQuickMsg, ''); setErr(r.data.error || 'Play failed'); }
+        else { setErr(''); setMsg(muQuickMsg, 'Playing "' + (it.title || it.videoId) + '"'); setTimeout(fetchState, 700); setTimeout(fetchState, 2200); }
+      }
+    });
+  }
+
   const renderRecent = (items) => {
     if (!muRecentList) return;
     muRecentItems = Array.isArray(items) ? items : [];
@@ -4667,49 +4892,6 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
         + '<button class="mu-btn sm" type="button" data-rc-save="' + idx + '">+ Save</button>'
         + '</div></div>';
     }).join('');
-    muRecentList.querySelectorAll('[data-rc-art]').forEach((el) => {
-      el.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        const a = el.getAttribute('data-rc-art') || '';
-        if (a && a !== 'Fire TV YouTube') openBrowse('artist', a, a);
-      });
-    });
-    muRecentList.querySelectorAll('[data-rc-play]').forEach((el) => {
-      el.addEventListener('click', async () => {
-        const it = muRecentItems[Number(el.getAttribute('data-rc-play'))];
-        if (!it) return;
-        resetAutoHide();
-        setMsg(muQuickMsg, 'Starting "' + (it.title || it.videoId) + '"...');
-        const r = await apiReq('POST', '/play', { videoId: it.videoId, mode: 'now' }).catch((e) => ({ ok: false, data: { error: String(e) } }));
-        if (!r.ok) { setMsg(muQuickMsg, ''); setErr(r.data.error || 'Play failed'); }
-        else { setErr(''); setMsg(muQuickMsg, 'Playing "' + (it.title || it.videoId) + '"'); setTimeout(fetchState, 700); setTimeout(fetchState, 2200); }
-      });
-    });
-    muRecentList.querySelectorAll('[data-rc-next]').forEach((el) => {
-      el.addEventListener('click', async () => {
-        const it = muRecentItems[Number(el.getAttribute('data-rc-next'))];
-        if (!it) return;
-        resetAutoHide();
-        setMsg(muQuickMsg, 'Queueing "' + (it.title || it.videoId) + '" next...');
-        const r = await apiReq('POST', '/play', { videoId: it.videoId, mode: 'next' }).catch((e) => ({ ok: false, data: { error: String(e) } }));
-        if (!r.ok) { setMsg(muQuickMsg, ''); setErr(r.data.error || 'Queue failed'); }
-        else {
-          muQueuedCount++;
-          setErr('');
-          el.textContent = '✓ Queued #' + muQueuedCount;
-          el.classList.add('grn');
-          setMsg(muQuickMsg, 'Queued #' + muQueuedCount + ' next: "' + (it.title || it.videoId) + '"');
-          setTimeout(() => fetchState(false), 600);
-        }
-      });
-    });
-    muRecentList.querySelectorAll('[data-rc-save]').forEach((el) => {
-      el.addEventListener('click', () => {
-        const it = muRecentItems[Number(el.getAttribute('data-rc-save'))];
-        resetAutoHide();
-        if (it) showSavePicker(it);
-      });
-    });
   };
 
   let muDragScrollRaf = 0;
@@ -4773,11 +4955,110 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   document.addEventListener('drop', () => stopQueueAutoScroll());
   document.addEventListener('dragend', () => stopQueueAutoScroll());
 
+  if (muQueueList && !muQueueList.__muQBound) {
+    muQueueList.__muQBound = true;
+    muQueueList.addEventListener('click', (ev) => {
+      const artEl = ev.target && ev.target.closest ? ev.target.closest('[data-q-art]') : null;
+      if (artEl && muQueueList.contains(artEl)) {
+        ev.stopPropagation();
+        const a = artEl.getAttribute('data-q-art') || '';
+        if (a) openBrowse('artist', a, a);
+        return;
+      }
+      const nextEl = ev.target && ev.target.closest ? ev.target.closest('[data-q-next]') : null;
+      if (nextEl && muQueueList.contains(nextEl)) {
+        ev.stopPropagation();
+        const i = Number(nextEl.getAttribute('data-q-next'));
+        muLastQueueSig = null;
+        muLastQueueStructSig = null;
+        sendCtrl('move', { index: i, toIndex: muQueueMinDropIdx });
+        return;
+      }
+      const rmEl = ev.target && ev.target.closest ? ev.target.closest('[data-q-rm]') : null;
+      if (rmEl && muQueueList.contains(rmEl)) {
+        ev.stopPropagation();
+        sendCtrl('remove', { index: Number(rmEl.getAttribute('data-q-rm')) });
+        return;
+      }
+      const jumpEl = ev.target && ev.target.closest ? ev.target.closest('[data-q-jump]') : null;
+      if (jumpEl && muQueueList.contains(jumpEl)) {
+        ev.stopPropagation();
+        sendCtrl('jump', { index: Number(jumpEl.getAttribute('data-q-jump')) });
+      }
+    });
+    // Delegated HTML5 Drag-and-Drop reordering with smooth edge auto-scroll
+    muQueueList.addEventListener('dragstart', (ev) => {
+      const row = ev.target && ev.target.closest ? ev.target.closest('.mu-item[draggable="true"]') : null;
+      if (!row || !muQueueList.contains(row)) return;
+      muDragFromIdx = Number(row.getAttribute('data-q-idx'));
+      row.classList.add('dragging');
+      if (ev.dataTransfer) {
+        ev.dataTransfer.effectAllowed = 'move';
+        try { ev.dataTransfer.setData('text/plain', String(muDragFromIdx)); } catch {}
+      }
+    });
+    muQueueList.addEventListener('dragover', (ev) => {
+      if (muDragFromIdx == null) return;
+      updateQueueAutoScroll(ev.clientY);
+      const row = ev.target && ev.target.closest ? ev.target.closest('.mu-item[data-q-idx]') : null;
+      if (!row || !muQueueList.contains(row)) return;
+      const targetIdx = Number(row.getAttribute('data-q-idx'));
+      if (targetIdx < muQueueMinDropIdx || targetIdx === muDragFromIdx) return;
+      ev.preventDefault();
+      if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move';
+      if (muQueueDragOverRow && muQueueDragOverRow !== row) {
+        muQueueDragOverRow.classList.remove('drag-over-top', 'drag-over-bot');
+      }
+      muQueueDragOverRow = row;
+      const rect = row.getBoundingClientRect();
+      const before = (ev.clientY - rect.top) < (rect.height / 2);
+      row.classList.toggle('drag-over-top', before);
+      row.classList.toggle('drag-over-bot', !before);
+    });
+    muQueueList.addEventListener('drop', (ev) => {
+      const row = ev.target && ev.target.closest ? ev.target.closest('.mu-item[data-q-idx]') : null;
+      if (!row || !muQueueList.contains(row)) return;
+      ev.preventDefault();
+      stopQueueAutoScroll();
+      const overTop = row.classList.contains('drag-over-top');
+      row.classList.remove('drag-over-top', 'drag-over-bot');
+      muQueueDragOverRow = null;
+      const fromIdx = muDragFromIdx;
+      muDragFromIdx = null;
+      if (fromIdx == null) return;
+      let toIdx = Number(row.getAttribute('data-q-idx'));
+      if (!overTop && fromIdx > toIdx) toIdx += 1;
+      else if (overTop && fromIdx < toIdx) toIdx -= 1;
+      toIdx = Math.max(muQueueMinDropIdx, Math.min(muQueueFullLen - 1, toIdx));
+      if (toIdx !== fromIdx) {
+        muLastQueueSig = null;
+        muLastQueueStructSig = null;
+        sendCtrl('move', { index: fromIdx, toIndex: toIdx });
+      }
+    });
+    muQueueList.addEventListener('dragend', () => {
+      muDragFromIdx = null;
+      muQueueDragOverRow = null;
+      stopQueueAutoScroll();
+      muQueueList.querySelectorAll('.mu-item.dragging, .mu-item.drag-over-top, .mu-item.drag-over-bot').forEach((r) => {
+        r.classList.remove('dragging', 'drag-over-top', 'drag-over-bot');
+      });
+    });
+  }
+
+  const buildQueueMetaHtml = (it) => {
+    const artHtml = (it.artist && it.artist !== 'Fire TV YouTube')
+      ? '<a class="mu-artist-lnk" data-q-art="' + esc(it.artist) + '">' + esc(it.artist) + '</a>'
+      : esc(it.artist || '');
+    return [artHtml, it.duration ? esc(it.duration) : '', it.plays ? esc(it.plays) : '', it.year ? esc(it.year) : ''].filter(Boolean).join(' · ');
+  };
+
   const renderQueue = (queue) => {
     const qArr = Array.isArray(queue) ? queue : [];
     const selIdx = qArr.findIndex((it) => it && it.selected);
     const activeQ = selIdx > 0 ? qArr.slice(selIdx) : qArr;
-    const minDropIdx = selIdx >= 0 ? (selIdx + 1) : 0;
+    muQueueMinDropIdx = selIdx >= 0 ? (selIdx + 1) : 0;
+    muQueueFullLen = qArr.length;
     if (muTabQueueBtn) {
       const qlen = activeQ.length;
       const lbl = qlen > 0 ? ('Queue (' + qlen + ')') : 'Queue';
@@ -4789,9 +5070,30 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       if (muQueueHdrLbl.textContent !== hlbl) muQueueHdrLbl.textContent = hlbl;
     }
     if (!muQueueList) return;
-    const sig = activeQ.map((it) => [it.index, it.videoId, it.selected ? 1 : 0, it.title || '', it.plays || '', it.year || ''].join(':')).join('|');
+    const sig = activeQ.map((it) => [it.index, it.videoId, it.selected ? 1 : 0, it.title || '', it.artist || '', it.plays || '', it.year || ''].join(':')).join('|');
     if (sig === muLastQueueSig) return;
+    const structSig = activeQ.map((it) => [it.index, it.videoId, it.selected ? 1 : 0].join(':')).join('|');
+    if (structSig === muLastQueueStructSig && activeQ.length > 0 && muQueueList.children.length === activeQ.length) {
+      // In-place patch when background plays/year/title metadata backfills without rebuilding 50-100 rows
+      muLastQueueSig = sig;
+      for (let i = 0; i < activeQ.length; i++) {
+        const it = activeQ[i];
+        const row = muQueueList.children[i];
+        if (!row) continue;
+        const bEl = row.querySelector('.mu-itxt > b');
+        const nextTitle = (it.selected ? '▶ ' : '') + (it.title || '');
+        if (bEl && bEl.textContent !== nextTitle) bEl.textContent = nextTitle;
+        const spEl = row.querySelector('.mu-itxt > span');
+        const metaKey = [it.artist || '', it.duration || '', it.plays || '', it.year || ''].join('|');
+        if (spEl && spEl.getAttribute('data-mk') !== metaKey) {
+          spEl.setAttribute('data-mk', metaKey);
+          spEl.innerHTML = buildQueueMetaHtml(it);
+        }
+      }
+      return;
+    }
     muLastQueueSig = sig;
+    muLastQueueStructSig = structSig;
     if (!activeQ.length) {
       muQueueList.innerHTML = '<div class="mu-empty">Queue is empty</div>';
       return;
@@ -4799,95 +5101,18 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     muQueueList.innerHTML = activeQ.map((it, visIdx) => {
       const thumbHtml = it.thumb ? ('<img src="' + esc(it.thumb) + '" alt="" loading="lazy" decoding="async" width="40" height="40">') : '♪';
       const canDrag = !it.selected;
-      const artHtml = (it.artist && it.artist !== 'Fire TV YouTube')
-        ? '<a class="mu-artist-lnk" data-q-art="' + esc(it.artist) + '">' + esc(it.artist) + '</a>'
-        : esc(it.artist || '');
-      const metaHtml = [artHtml, it.duration ? esc(it.duration) : '', it.plays ? esc(it.plays) : '', it.year ? esc(it.year) : ''].filter(Boolean).join(' · ');
+      const metaKey = [it.artist || '', it.duration || '', it.plays || '', it.year || ''].join('|');
+      const metaHtml = buildQueueMetaHtml(it);
       return '<div class="mu-item' + (it.selected ? ' sel' : '') + '" data-q-idx="' + it.index + '"' + (canDrag ? ' draggable="true"' : '') + '>'
         + (canDrag ? '<span class="mu-drag" title="Drag to reorder">⋮⋮</span>' : '')
         + '<div class="mu-ithumb">' + thumbHtml + '</div>'
-        + '<div class="mu-itxt" data-q-jump="' + it.index + '"><b>' + (it.selected ? '▶ ' : '') + esc(it.title) + '</b><span>' + metaHtml + '</span></div>'
+        + '<div class="mu-itxt" data-q-jump="' + it.index + '"><b>' + (it.selected ? '▶ ' : '') + esc(it.title) + '</b><span data-mk="' + esc(metaKey) + '">' + metaHtml + '</span></div>'
         + '<div class="mu-iact">'
         + (!it.selected ? '<button class="mu-btn sm pri" type="button" data-q-jump="' + it.index + '" title="Play now (jump queue here)">▶</button>' : '')
         + (!it.selected && visIdx > 1 ? '<button class="mu-btn sm" type="button" data-q-next="' + it.index + '" title="Move to Play Next">⏭ Next</button>' : '')
         + (!it.selected ? '<button class="mu-btn sm dng" type="button" data-q-rm="' + it.index + '" title="Remove">✕</button>' : '')
         + '</div></div>';
     }).join('');
-    muQueueList.querySelectorAll('[data-q-art]').forEach((el) => {
-      el.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        const a = el.getAttribute('data-q-art') || '';
-        if (a) openBrowse('artist', a, a);
-      });
-    });
-    muQueueList.querySelectorAll('[data-q-jump]').forEach((el) => {
-      el.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        sendCtrl('jump', { index: Number(el.getAttribute('data-q-jump')) });
-      });
-    });
-    muQueueList.querySelectorAll('[data-q-next]').forEach((el) => {
-      el.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        const i = Number(el.getAttribute('data-q-next'));
-        muLastQueueSig = null;
-        sendCtrl('move', { index: i, toIndex: minDropIdx });
-      });
-    });
-    muQueueList.querySelectorAll('[data-q-rm]').forEach((el) => {
-      el.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        sendCtrl('remove', { index: Number(el.getAttribute('data-q-rm')) });
-      });
-    });
-    // HTML5 Drag-and-Drop reordering with smooth top/bottom edge auto-scroll
-    muQueueList.querySelectorAll('.mu-item[draggable="true"]').forEach((row) => {
-      row.addEventListener('dragstart', (ev) => {
-        muDragFromIdx = Number(row.getAttribute('data-q-idx'));
-        row.classList.add('dragging');
-        if (ev.dataTransfer) {
-          ev.dataTransfer.effectAllowed = 'move';
-          try { ev.dataTransfer.setData('text/plain', String(muDragFromIdx)); } catch {}
-        }
-      });
-      row.addEventListener('dragover', (ev) => {
-        if (muDragFromIdx == null) return;
-        updateQueueAutoScroll(ev.clientY);
-        const targetIdx = Number(row.getAttribute('data-q-idx'));
-        if (targetIdx < minDropIdx || targetIdx === muDragFromIdx) return;
-        ev.preventDefault();
-        if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move';
-        const rect = row.getBoundingClientRect();
-        const before = (ev.clientY - rect.top) < (rect.height / 2);
-        row.classList.toggle('drag-over-top', before);
-        row.classList.toggle('drag-over-bot', !before);
-      });
-      row.addEventListener('dragleave', () => {
-        row.classList.remove('drag-over-top', 'drag-over-bot');
-      });
-      row.addEventListener('drop', (ev) => {
-        ev.preventDefault();
-        stopQueueAutoScroll();
-        const overTop = row.classList.contains('drag-over-top');
-        row.classList.remove('drag-over-top', 'drag-over-bot');
-        const fromIdx = muDragFromIdx;
-        muDragFromIdx = null;
-        if (fromIdx == null) return;
-        let toIdx = Number(row.getAttribute('data-q-idx'));
-        if (!overTop && fromIdx > toIdx) toIdx += 1;
-        else if (overTop && fromIdx < toIdx) toIdx -= 1;
-        toIdx = Math.max(minDropIdx, Math.min(qArr.length - 1, toIdx));
-        if (toIdx !== fromIdx) {
-          muLastQueueSig = null;
-          sendCtrl('move', { index: fromIdx, toIndex: toIdx });
-        }
-      });
-      row.addEventListener('dragend', () => {
-        muDragFromIdx = null;
-        stopQueueAutoScroll();
-        muQueueList.querySelectorAll('.mu-item').forEach((r) => r.classList.remove('dragging', 'drag-over-top', 'drag-over-bot'));
-      });
-    });
   };
 
   const paintKbSel = () => {
@@ -5015,16 +5240,21 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   const paintDenonVol = () => {
     const hasVol = (muDenonVolNum != null && Number.isFinite(muDenonVolNum));
     const volInt = hasVol ? String(Math.round(muDenonVolNum)) : '--';
-    if (muDenonVolVal) {
+    const dKey = [hasVol ? '1' : '0', volInt, muDenonSoftDucked ? '1' : '0', muDenonMuted ? '1' : '0'].join('|');
+    if (dKey === muLastDenonKey) return;
+    muLastDenonKey = dKey;
+    if (muDenonVolVal && muDenonVolVal.textContent !== volInt) {
       muDenonVolVal.textContent = volInt;
     }
     if (muDenonDuck) {
       muDenonDuck.classList.toggle('pin', !!muDenonSoftDucked);
-      muDenonDuck.textContent = muDenonSoftDucked ? '🔊 Restore' : '🔉 Duck';
+      const duckTxt = muDenonSoftDucked ? '🔊 Restore' : '🔉 Duck';
+      if (muDenonDuck.textContent !== duckTxt) muDenonDuck.textContent = duckTxt;
     }
     if (muDenonMute) {
       muDenonMute.classList.toggle('dng', !!muDenonMuted);
-      muDenonMute.textContent = muDenonMuted ? '🔊' : '🔇';
+      const muteTxt = muDenonMuted ? '🔊' : '🔇';
+      if (muDenonMute.textContent !== muteTxt) muDenonMute.textContent = muteTxt;
     }
     if (wbNpVol) {
       if (muDenonMuted) {
@@ -5208,7 +5438,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     const replayOn = !!(wbReplay && !wbReplay.hidden);
     const active = !!(muShowNpSetting && !muOpen && !replayOn && st && st.online && song && song.title && !song.isPaused);
     if (!active) {
-      wbNpPill.hidden = true;
+      if (!wbNpPill.hidden) wbNpPill.hidden = true;
       return;
     }
     const a = String(song.artist || '').trim();
@@ -5219,7 +5449,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       muLastNpTxt = txt;
       wbNpTxt.textContent = txt;
     }
-    wbNpPill.hidden = false;
+    if (wbNpPill.hidden) wbNpPill.hidden = false;
   };
 
   async function saveSettingsPatch(patch, okMsg) {
@@ -5314,11 +5544,20 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     }
   };
 
+  if (muArtist && !muArtist.__muArtBound) {
+    muArtist.__muArtBound = true;
+    muArtist.addEventListener('click', (ev) => {
+      const lnk = ev.target && ev.target.closest ? ev.target.closest('[data-np-art]') : null;
+      if (!lnk || !muArtist.contains(lnk)) return;
+      const a = lnk.getAttribute('data-np-art') || '';
+      if (a) openBrowse('artist', a, a);
+    });
+  }
+
   const renderState = (st) => {
     muState = st;
     const target = (st && st.target) || 'pc';
     const isCube = target === 'cube';
-    const avail = Array.isArray(st && st.availableTargets) ? st.availableTargets : ['pc'];
     const online = !!(st && st.online);
     const connecting = !!(st && st.connecting);
     const cubeState = String((st && st.cubeState) || '');
@@ -5335,19 +5574,26 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       }
     }
     if (muStatus) {
-      if (isCube) {
-        if (online) { muStatus.textContent = 'Cube Live'; muStatus.className = 'mu-st on'; }
-        else if (connecting) { muStatus.textContent = 'Connecting'; muStatus.className = 'mu-st idle'; }
-        else if (cubeState === 'stopped') { muStatus.textContent = 'Cube Idle'; muStatus.className = 'mu-st idle'; }
-        else { muStatus.textContent = 'Cube Off'; muStatus.className = 'mu-st off'; }
-      } else {
-        muStatus.textContent = online ? 'PC Live' : 'Offline';
-        muStatus.className = 'mu-st ' + (online ? 'on' : 'off');
+      const stTxt = isCube
+        ? (online ? 'Cube Live' : (connecting ? 'Connecting' : (cubeState === 'stopped' ? 'Cube Idle' : 'Cube Off')))
+        : (online ? 'PC Live' : 'Offline');
+      const stCls = 'mu-st ' + (isCube ? (online ? 'on' : ((connecting || cubeState === 'stopped') ? 'idle' : 'off')) : (online ? 'on' : 'off'));
+      const stKey = stTxt + '|' + stCls;
+      if (stKey !== muLastStatusKey) {
+        muLastStatusKey = stKey;
+        muStatus.textContent = stTxt;
+        muStatus.className = stCls;
       }
     }
     if (muLaunchBtn) {
-      muLaunchBtn.textContent = isCube ? 'Launch YouTube' : 'Launch YT Music';
-      muLaunchBtn.hidden = online || connecting;
+      const lTxt = isCube ? 'Launch YouTube' : 'Launch YT Music';
+      const lHid = online || connecting;
+      const lKey = lTxt + '|' + (lHid ? '1' : '0');
+      if (lKey !== muLastLaunchKey) {
+        muLastLaunchKey = lKey;
+        muLaunchBtn.textContent = lTxt;
+        muLaunchBtn.hidden = lHid;
+      }
     }
     const song = st && st.song;
     if (song && song.videoId && song.videoId !== muLastCurVid) {
@@ -5355,67 +5601,88 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       muQueuedCount = 0;
     }
     if (song && song.title) {
-      if (muTitle) muTitle.textContent = song.title;
+      if (muTitle && song.title !== muLastTitleTxt) {
+        muLastTitleTxt = song.title;
+        muTitle.textContent = song.title;
+      }
       if (muArtist) {
         const aTxt = song.artist || (isCube ? 'Fire TV YouTube' : 'YouTube Music');
-        const extraMeta = [song.plays ? esc(song.plays) : '', song.year ? esc(song.year) : ''].filter(Boolean).join(' · ');
-        if (song.artist && song.artist !== 'Fire TV YouTube') {
-          muArtist.innerHTML = '<a class="mu-artist-lnk" data-np-art="' + esc(song.artist) + '">' + esc(song.artist) + '</a>'
-            + (extraMeta ? (' <span style="color:var(--mut);font-weight:500">· ' + extraMeta + '</span>') : '');
-          const lnk = muArtist.querySelector('[data-np-art]');
-          if (lnk) lnk.addEventListener('click', () => openBrowse('artist', song.artist, song.artist));
-        } else {
-          muArtist.textContent = [aTxt, song.plays || '', song.year || ''].filter(Boolean).join(' · ');
+        const hasLink = !!(song.artist && song.artist !== 'Fire TV YouTube');
+        const aKey = [hasLink ? '1' : '0', aTxt, song.plays || '', song.year || ''].join('|');
+        if (aKey !== muLastArtistKey) {
+          muLastArtistKey = aKey;
+          if (hasLink) {
+            const extraMeta = [song.plays ? esc(song.plays) : '', song.year ? esc(song.year) : ''].filter(Boolean).join(' · ');
+            muArtist.innerHTML = '<a class="mu-artist-lnk" data-np-art="' + esc(song.artist) + '">' + esc(song.artist) + '</a>'
+              + (extraMeta ? (' <span style="color:var(--mut);font-weight:500">· ' + extraMeta + '</span>') : '');
+          } else {
+            muArtist.textContent = [aTxt, song.plays || '', song.year || ''].filter(Boolean).join(' · ');
+          }
         }
       }
       if (muArt) {
         const nextArt = song.imageSrc || '';
         if (nextArt !== muLastArtSrc) {
           muLastArtSrc = nextArt;
-          muArt.innerHTML = nextArt ? ('<img src="' + esc(nextArt) + '" alt="" decoding="async" width="68" height="68">') : '♫';
+          muArt.innerHTML = nextArt ? ('<img src="' + esc(nextArt) + '" alt="" decoding="async" width="58" height="58">') : '♫';
         }
       }
       const dur = Math.max(0, Number(song.songDuration || 0));
       const elp = Math.max(0, Number(song.elapsedSeconds || 0));
-      if (muElapsed) muElapsed.textContent = mmss(elp);
-      if (muDur) muDur.textContent = mmss(dur);
-      if (muSeekFill) muSeekFill.style.width = (dur > 0 ? Math.min(100, (elp / dur) * 100) : 0).toFixed(1) + '%';
-      if (muPlay) muPlay.textContent = song.isPaused ? '▶' : '⏸';
+      const elpTxt = mmss(elp);
+      const durTxt = mmss(dur);
+      const seekScale = 'scaleX(' + (dur > 0 ? Math.min(1, elp / dur) : 0).toFixed(4) + ')';
+      const playTxt = song.isPaused ? '▶' : '⏸';
+      if (muElapsed && elpTxt !== muLastElapsedTxt) { muLastElapsedTxt = elpTxt; muElapsed.textContent = elpTxt; }
+      if (muDur && durTxt !== muLastDurTxt) { muLastDurTxt = durTxt; muDur.textContent = durTxt; }
+      if (muSeekFill && seekScale !== muLastSeekScale) { muLastSeekScale = seekScale; muSeekFill.style.transform = seekScale; }
+      if (muPlay && playTxt !== muLastPlayTxt) { muLastPlayTxt = playTxt; muPlay.textContent = playTxt; }
     } else {
-      if (muTitle) {
-        muTitle.textContent = online
-          ? (isCube ? 'Fire TV Cube ready' : 'Nothing playing')
-          : (connecting ? 'Connecting to Fire TV Cube...' : (isCube ? 'YouTube is idle on Cube' : 'YouTube Music is closed'));
-      }
-      if (muArtist) {
-        muArtist.textContent = online
-          ? 'Tap ▶ Play, 🔥 Mix, or any curated shelf below to roll'
-          : (isCube ? 'Tap ▶ Play, Search, or any shelf to auto-launch' : 'Click Launch YT Music above to start it');
+      const idleTitle = online
+        ? (isCube ? 'Fire TV Cube ready' : 'Nothing playing')
+        : (connecting ? 'Connecting to Fire TV Cube...' : (isCube ? 'YouTube is idle on Cube' : 'YouTube Music is closed'));
+      if (muTitle && idleTitle !== muLastTitleTxt) { muLastTitleTxt = idleTitle; muTitle.textContent = idleTitle; }
+      const idleArt = online
+        ? 'Tap ▶ Play, 🔥 Mix, or any curated shelf below to roll'
+        : (isCube ? 'Tap ▶ Play, Search, or any shelf to auto-launch' : 'Click Launch YT Music above to start it');
+      if (muArtist && ('idle|' + idleArt) !== muLastArtistKey) {
+        muLastArtistKey = 'idle|' + idleArt;
+        muArtist.textContent = idleArt;
       }
       if (muArt && muLastArtSrc !== '') {
         muLastArtSrc = '';
         muArt.innerHTML = '♫';
       }
-      if (muElapsed) muElapsed.textContent = '0:00';
-      if (muDur) muDur.textContent = '0:00';
-      if (muSeekFill) muSeekFill.style.width = '0%';
-      if (muPlay) muPlay.textContent = '▶';
+      if (muElapsed && muLastElapsedTxt !== '0:00') { muLastElapsedTxt = '0:00'; muElapsed.textContent = '0:00'; }
+      if (muDur && muLastDurTxt !== '0:00') { muLastDurTxt = '0:00'; muDur.textContent = '0:00'; }
+      if (muSeekFill && muLastSeekScale !== 'scaleX(0)') { muLastSeekScale = 'scaleX(0)'; muSeekFill.style.transform = 'scaleX(0)'; }
+      if (muPlay && muLastPlayTxt !== '▶') { muLastPlayTxt = '▶'; muPlay.textContent = '▶'; }
     }
-    if (muSkipAd) muSkipAd.hidden = !(isCube && st && st.adPlaying);
+    const skipAdHid = !(isCube && st && st.adPlaying);
+    if (muSkipAd && skipAdHid !== muLastSkipAdHidden) { muLastSkipAdHidden = skipAdHid; muSkipAd.hidden = skipAdHid; }
     if (muLike) {
-      muLike.hidden = false;
+      if (muLike.hidden) muLike.hidden = false;
       const isLiked = isCube ? !!taste.currentLiked : !!(st && st.likeState === 'LIKE');
-      muLike.classList.toggle('grn', isLiked);
+      if (isLiked !== muLastLikedFlag) { muLastLikedFlag = isLiked; muLike.classList.toggle('grn', isLiked); }
     }
-    if (muDislike) muDislike.hidden = false;
-    if (muSimilar) muSimilar.hidden = !(song && song.title);
+    if (muDislike && muDislike.hidden) muDislike.hidden = false;
+    const simHid = !(song && song.title);
+    if (muSimilar && simHid !== muLastSimHidden) { muLastSimHidden = simHid; muSimilar.hidden = simHid; }
     if (muShuffle) {
-      muShuffle.hidden = isCube;
-      muShuffle.classList.toggle('pri', !!(st && st.shuffle));
+      const shKey = (isCube ? '1' : '0') + '|' + (st && st.shuffle ? '1' : '0');
+      if (shKey !== muLastShufKey) {
+        muLastShufKey = shKey;
+        muShuffle.hidden = isCube;
+        muShuffle.classList.toggle('pri', !!(st && st.shuffle));
+      }
     }
-    if (muDenonVol) muDenonVol.hidden = !isCube;
-    if (muVolWrap) muVolWrap.hidden = isCube;
-    if (!isCube && !muVolDrag && st && typeof st.volume === 'number' && muVol && muVolVal) {
+    if (isCube !== muLastVolMode) {
+      muLastVolMode = isCube;
+      if (muDenonVol) muDenonVol.hidden = !isCube;
+      if (muVolWrap) muVolWrap.hidden = isCube;
+    }
+    if (!isCube && !muVolDrag && st && typeof st.volume === 'number' && muVol && muVolVal && st.volume !== muLastPcVol) {
+      muLastPcVol = st.volume;
       muVol.value = String(st.volume);
       muVolVal.textContent = String(st.volume);
     }
@@ -5428,7 +5695,8 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
 
   async function fetchState(fromPoll) {
     if (!muOpen || isLocalPreview) return;
-    if (fromPoll && Date.now() < muTypingUntil) return;
+    const nowMs = Date.now();
+    if (fromPoll && (nowMs < muTypingUntil || nowMs < muScrollingUntil)) return;
     try {
       const r = await apiReq('GET', '/state');
       if (r.ok) {
@@ -5719,6 +5987,22 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       updateTimerUi();
     });
   }
+  const markScrolling = () => {
+    muScrollingUntil = Date.now() + 180;
+    const mb = document.getElementById('muBody');
+    if (mb && !mb.classList.contains('mu-scrolling')) mb.classList.add('mu-scrolling');
+    if (muScrollClsTimer) clearTimeout(muScrollClsTimer);
+    muScrollClsTimer = setTimeout(() => {
+      muScrollClsTimer = null;
+      const mb2 = document.getElementById('muBody');
+      if (mb2) mb2.classList.remove('mu-scrolling');
+    }, 140);
+  };
+  [document.getElementById('muBody'), muColLeft, document.getElementById('muTabQueue')].forEach((sc) => {
+    if (!sc) return;
+    sc.addEventListener('wheel', markScrolling, { passive: true });
+    sc.addEventListener('scroll', markScrolling, { passive: true });
+  });
   ['mousemove', 'pointerdown', 'wheel', 'keydown', 'input'].forEach((evt) => {
     muPanel.addEventListener(evt, resetAutoHide, { passive: true });
   });
@@ -5987,19 +6271,20 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     markTyping();
     if (ev.key === 'Escape' && muSuggestItems.length) {
       ev.preventDefault();
+      ev.stopPropagation();
       hideSuggest();
       return;
     }
     if (ev.key === 'ArrowDown' && muSuggestItems.length) {
       ev.preventDefault();
       muSugIdx = Math.min(muSuggestItems.length - 1, muSugIdx + 1);
-      renderSuggest();
+      updateSuggestActive();
       return;
     }
     if (ev.key === 'ArrowUp' && muSuggestItems.length && muSugIdx >= 0) {
       ev.preventDefault();
       muSugIdx = Math.max(-1, muSugIdx - 1);
-      renderSuggest();
+      updateSuggestActive();
       return;
     }
     if (ev.key === 'ArrowDown' && muSearchItems.length) {
@@ -6035,7 +6320,10 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   });
   muSearchIn.addEventListener('input', () => {
     markTyping();
-    if (muSearchClear) muSearchClear.hidden = !(muSearchIn.value || '').trim() && !muSearchItems.length;
+    if (muSearchClear) {
+      const wantHidden = !(muSearchIn.value || '').trim() && !muSearchItems.length;
+      if (muSearchClear.hidden !== wantHidden) muSearchClear.hidden = wantHidden;
+    }
     scheduleSuggest();
   });
   muSearchIn.addEventListener('blur', () => {

@@ -20,6 +20,7 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
+import queue
 import re
 import threading
 import time
@@ -38,25 +39,158 @@ DEFAULT_IDLE_DISCONNECT_SEC = 300.0
 MAX_PLAYLIST_SEND = 100
 
 _VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,20}$")
+_GOOGLE_THUMB_WH_RE = re.compile(r"=w\d+-h\d+(?=[-&]|$)")
+_GOOGLE_THUMB_S_RE = re.compile(r"=s\d+(?=[-&]|$)")
+_YTIMG_HQ_RE = re.compile(r"(https?://i\.ytimg\.com/vi/[^/?#]+/)hqdefault\.jpg(\?.*)?$", re.I)
 
-_YTM_TLS = threading.local()
 _SEARCH_POOL_LOCK = threading.Lock()
 _SEARCH_POOL: ThreadPoolExecutor | None = None
 
 
-def _get_ytmusic() -> Any:
-    """Return a thread-local pooled YTMusic() client to reuse TLS keep-alive sessions."""
-    client = getattr(_YTM_TLS, "client", None)
-    if client is None:
+def resize_music_thumb(url: str, *, size: int = 226) -> str:
+    """Downsize oversized Google/YouTube artwork URLs to match rendered TV/sidebar slots.
+
+    Leaves non-Google/test URLs unchanged. For 40px rows (`size <= 160`) converts
+    480x360 `hqdefault.jpg` to 320x180 16:9 `mqdefault.jpg` (zero black bars, ~3x fewer
+    pixels) and shrinks `=w544-h544` / `=s576` Google CDN URLs (6x-32x fewer decoded px).
+    """
+    u = str(url or "").strip()
+    if not u:
+        return ""
+    sz = max(64, min(544, int(size or 226)))
+    low = u.lower()
+    if "googleusercontent.com/" in low or "ggpht.com/" in low:
+        if _GOOGLE_THUMB_WH_RE.search(u):
+            return _GOOGLE_THUMB_WH_RE.sub(f"=w{sz}-h{sz}", u, count=1)
+        if _GOOGLE_THUMB_S_RE.search(u):
+            return _GOOGLE_THUMB_S_RE.sub(f"=s{sz}", u, count=1)
+        return u
+    if sz <= 240 and "i.ytimg.com/vi/" in low:
+        return _YTIMG_HQ_RE.sub(r"\1mqdefault.jpg\2", u)
+    return u
+
+
+class _SharedYTMusicPool:
+    """Process-wide thread-safe pool of warm `YTMusic()` clients sharing `X-Goog-Visitor-Id`.
+
+    Werkzeug's `ThreadedWSGIServer` (HTTP/1.0) creates and destroys a thread per request,
+    which gave the previous `threading.local()` cache a 0% hit rate and paid a ~750ms cold
+    `music.youtube.com` visitor-ID + TLS handshake on every call. This pool checks out a
+    warm `YTMusic()` instance from a bounded `LifoQueue` per method call, reuses its keep-alive
+    `requests.Session`, and shares the resolved `base_headers` across concurrent workers.
+    """
+
+    _VISITOR_TTL_SEC = 6.0 * 3600.0
+
+    def __init__(self, maxsize: int = 8) -> None:
+        self._pool: queue.LifoQueue[Any] = queue.LifoQueue(maxsize=max(2, int(maxsize)))
+        self._hdr_lock = threading.Lock()
+        self._cached_headers: dict[str, str] | None = None
+        self._headers_ts: float = 0.0
+
+    def _make_client(self) -> Any:
         from ytmusicapi import YTMusic  # type: ignore[import-untyped]
+        from requests.structures import CaseInsensitiveDict  # type: ignore[import-untyped]
 
         client = YTMusic()
-        _YTM_TLS.client = client
-    return client
+        now = time.monotonic()
+        with self._hdr_lock:
+            if self._cached_headers is not None and (now - self._headers_ts) < self._VISITOR_TTL_SEC:
+                client.__dict__["base_headers"] = CaseInsensitiveDict(self._cached_headers)
+                return client
+        # Resolve X-Goog-Visitor-Id once outside the lock, then cache for all workers.
+        hdrs = dict(client.base_headers)
+        with self._hdr_lock:
+            self._cached_headers = hdrs
+            self._headers_ts = time.monotonic()
+        return client
+
+    def checkout(self) -> Any:
+        try:
+            return self._pool.get_nowait()
+        except queue.Empty:
+            return self._make_client()
+
+    def checkin(self, client: Any) -> None:
+        if client is None:
+            return
+        try:
+            self._pool.put_nowait(client)
+        except queue.Full:
+            try:
+                sess = getattr(client, "_session", None)
+                if sess is not None:
+                    sess.close()
+            except Exception:
+                pass
+
+    def reset(self) -> None:
+        with self._hdr_lock:
+            self._cached_headers = None
+            self._headers_ts = 0.0
+        while True:
+            try:
+                client = self._pool.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                sess = getattr(client, "_session", None)
+                if sess is not None:
+                    sess.close()
+            except Exception:
+                pass
+
+
+class _PooledYTMusicProxy:
+    """Drop-in `YTMusic` proxy that checks out a warm pooled client per call."""
+
+    def __init__(self, pool: _SharedYTMusicPool) -> None:
+        self._pool = pool
+
+    def __getattr__(self, name: str) -> Any:
+        def _wrapped(*args: Any, **kwargs: Any) -> Any:
+            client = self._pool.checkout()
+            keep = True
+            try:
+                fn = getattr(client, name)
+                return fn(*args, **kwargs)
+            except Exception:
+                keep = False
+                raise
+            finally:
+                if keep:
+                    self._pool.checkin(client)
+                else:
+                    try:
+                        sess = getattr(client, "_session", None)
+                        if sess is not None:
+                            sess.close()
+                    except Exception:
+                        pass
+
+        return _wrapped
+
+
+_SHARED_YTM_POOL = _SharedYTMusicPool(maxsize=8)
+_SHARED_YTM_PROXY = _PooledYTMusicProxy(_SHARED_YTM_POOL)
+
+
+def get_shared_ytmusic() -> Any:
+    """Return the process-wide pooled `YTMusic` proxy."""
+    return _SHARED_YTM_PROXY
+
+
+def reset_shared_ytmusic() -> None:
+    """Clear pooled `YTMusic` sessions and cached visitor headers."""
+    _SHARED_YTM_POOL.reset()
+
+
+def _get_ytmusic() -> Any:
+    return get_shared_ytmusic()
 
 
 def _reset_ytmusic() -> None:
-    _YTM_TLS.client = None
+    reset_shared_ytmusic()
 
 
 def _get_search_pool() -> ThreadPoolExecutor:
@@ -115,7 +249,7 @@ def _fmt_views_compact(val: Any) -> str:
 
 def _yt_thumb(video_id: str) -> str:
     vid = str(video_id or "").strip()
-    return f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg" if vid else ""
+    return f"https://i.ytimg.com/vi/{vid}/mqdefault.jpg" if vid else ""
 
 
 def parse_dial_youtube_xml(xml_text: str) -> dict[str, Any]:
@@ -201,7 +335,7 @@ def _default_oembed_fetch(video_id: str, timeout: float = 3.0) -> dict[str, Any]
                 "videoId": vid,
                 "title": str(data.get("title") or "").strip()[:160],
                 "artist": str(data.get("author_name") or "").strip()[:120],
-                "thumb": str(data.get("thumbnail_url") or _yt_thumb(vid)).strip(),
+                "thumb": resize_music_thumb(str(data.get("thumbnail_url") or _yt_thumb(vid)).strip(), size=160),
             }
     except Exception:
         return None
@@ -246,7 +380,7 @@ def _convert_ytmusicapi_row(row: dict[str, Any], default_kind: str) -> dict[str,
     if isinstance(thumbs, list) and thumbs:
         last = thumbs[-1]
         if isinstance(last, dict):
-            thumb = str(last.get("url") or "").strip()
+            thumb = resize_music_thumb(str(last.get("url") or "").strip(), size=96)
     if not thumb:
         thumb = _yt_thumb(vid)
     views = _fmt_views_compact(row.get("views") or "")
@@ -540,7 +674,7 @@ class CubeYouTubeClient:
                     "durationSec": dur_sec,
                     "plays": plays_val,
                     "year": year_raw,
-                    "thumb": str(t.get("thumb") or t.get("imageSrc") or prev.get("thumb") or _yt_thumb(vid)).strip(),
+                    "thumb": resize_music_thumb(str(t.get("thumb") or t.get("imageSrc") or prev.get("thumb") or _yt_thumb(vid)).strip(), size=120),
                 }
                 if prev != entry:
                     self._meta_cache[vid] = entry
@@ -672,6 +806,8 @@ class CubeYouTubeClient:
                 d = dict(hit)
                 d.setdefault("plays", "")
                 d.setdefault("year", "")
+                if d.get("thumb"):
+                    d["thumb"] = resize_music_thumb(str(d["thumb"]), size=120)
                 return d
         return {
             "videoId": video_id,

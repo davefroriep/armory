@@ -22,6 +22,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 import faulthandler
 import glob
+import gzip
 import hashlib
 import html
 import io
@@ -20171,10 +20172,24 @@ def create_app(service: ArmoryCamService) -> Flask:
         res = service.restore_optiplex_configs(overwrite=overwrite)
         return jsonify(res), (200 if res.get("ok") else 404)
 
+    _wb_gzip_cache: dict[str, Any] = {"ver": "", "bytes": b""}
+
     @app.get("/wallboard")
     @app.get("/wallboard/")
     def wallboard_page() -> Response:
-        resp = Response(service.wallboard.get_html(), mimetype="text/html; charset=utf-8")
+        html_str = service.wallboard.get_html()
+        accept_enc = str(request.headers.get("Accept-Encoding") or "").lower()
+        if "gzip" in accept_enc and len(html_str) >= 2048:
+            raw_bytes = html_str.encode("utf-8")
+            cur_ver = hashlib.sha1(raw_bytes).hexdigest()
+            if _wb_gzip_cache["ver"] != cur_ver or not _wb_gzip_cache["bytes"]:
+                _wb_gzip_cache["bytes"] = gzip.compress(raw_bytes, compresslevel=5)
+                _wb_gzip_cache["ver"] = cur_ver
+            resp = Response(_wb_gzip_cache["bytes"], mimetype="text/html; charset=utf-8")
+            resp.headers["Content-Encoding"] = "gzip"
+            resp.headers["Vary"] = "Accept-Encoding"
+        else:
+            resp = Response(html_str, mimetype="text/html; charset=utf-8")
         resp.headers["Cache-Control"] = "no-store"
         return resp
 
@@ -22126,6 +22141,14 @@ def create_app(service: ArmoryCamService) -> Flask:
 
     def _music_json(res: dict[str, Any], code: int | None = None) -> tuple[Response, int]:
         resp = jsonify(res)
+        accept_enc = str(request.headers.get("Accept-Encoding") or "").lower()
+        if "gzip" in accept_enc:
+            raw = resp.get_data()
+            if len(raw) >= 1024:
+                gz = gzip.compress(raw, compresslevel=4)
+                resp = Response(gz, mimetype="application/json")
+                resp.headers["Content-Encoding"] = "gzip"
+                resp.headers["Vary"] = "Accept-Encoding"
         resp.headers["Cache-Control"] = "no-store"
         if code is not None:
             return resp, code
