@@ -209,6 +209,49 @@ class TestVoiceLookupSanitizerAndApi(unittest.TestCase):
         self.assertIn("thinkingConfig", calls[0]["generationConfig"])
         self.assertNotIn("thinkingConfig", calls[1]["generationConfig"])
 
+    def test_streaming_lookup_skips_abbreviations_and_falls_back_to_live(self) -> None:
+        # Must NOT split on "Vol." or "Dr." or "3.5"
+        s = "Big Bootie Mix Vol. 28 isn't dated yet. Expect it around May 2027."
+        brk = vl.find_safe_sentence_break(s)
+        self.assertGreater(brk, 0)
+        self.assertEqual(s[:brk].strip(), "Big Bootie Mix Vol. 28 isn't dated yet.")
+        self.assertEqual(vl.find_safe_sentence_break("Big Bootie Mix Vol. 28 is coming soon"), -1)
+
+        sent_log: list[str] = []
+
+        def fake_stream(sys_p: str, usr_p: str, to: float):
+            yield "Big Bootie Mix Vol. "
+            yield "28 isn't dated yet. "
+            yield "They usually premiere at Big Bootie Land in May."
+
+        with tempfile.TemporaryDirectory() as td:
+            sec = Path(td) / "tts_secrets.json"
+            sec.write_text(json.dumps({"geminiKey": "test-fake-key"}), encoding="utf-8")
+            res = vl.run_voice_streaming_lookup(
+                "when is the next big bootie mix expected to drop?",
+                secrets_path=sec,
+                on_sentence=lambda txt: (sent_log.append(txt) or True),
+                stream_chunks_fn=fake_stream,
+            )
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["handledAudio"])
+            self.assertEqual(len(sent_log), 2)
+            self.assertEqual(sent_log[0], "Big Bootie Mix Vol. 28 isn't dated yet.")
+            self.assertIn("Big Bootie Land", sent_log[1])
+
+            # If ElevenLabs TTS returns False on sentence 1 (e.g. quota exhausted), fall back to Gemini Live
+            fb_called: list[str] = []
+            res_fb = vl.run_voice_streaming_lookup(
+                "why birds fly south",
+                secrets_path=sec,
+                on_sentence=lambda _txt: False,
+                stream_chunks_fn=fake_stream,
+                live_fallback_fn=lambda q, **kw: (fb_called.append(q) or {"ok": True, "handledAudio": True, "speech": ""}),
+            )
+            self.assertTrue(res_fb["ok"])
+            self.assertTrue(res_fb["handledAudio"])
+            self.assertEqual(fb_called, ["why birds fly south"])
+
     def test_run_voice_live_lookup_streams_and_falls_back_cleanly(self) -> None:
         emitted: list[tuple[int, int]] = []
 
@@ -305,20 +348,20 @@ class TestVoiceLookupRoomIntegration(unittest.TestCase):
 
             seen_calls: list[tuple[str, tuple[str, ...]]] = []
 
-            def fake_lookup(query: str, *, alt_queries=(), secrets_path=None, on_pcm_segment=None, voice_name=vl.LIVE_VOICE_NAME, **kw):
+            def fake_lookup(query: str, *, alt_queries=(), secrets_path=None, on_sentence=None, on_pcm_segment=None, voice="", **kw):
                 seen_calls.append((query, tuple(alt_queries)))
                 return {
                     "ok": True,
                     "query": query,
                     "speech": "Tomorrow in Toms River will be 45 degrees and sunny.",
                     "ackText": "🌐 Tomorrow in Toms River will be 45 degrees and sunny.",
-                    "voice": vl.LOOKUP_TTS_VOICE,
+                    "voice": voice or vl.LOOKUP_TTS_VOICE,
                     "rawNumbers": True,
                     "noCache": True,
                 }
 
-            orig_lookup = acs.run_voice_live_lookup
-            acs.run_voice_live_lookup = fake_lookup
+            orig_lookup = acs.run_voice_streaming_lookup
+            acs.run_voice_streaming_lookup = fake_lookup
             try:
                 # 1) Stage-1 matcher recognizes all triggers including "look something up for me please"
                 self.assertEqual(svc._match_local_voice_command_key("Hey Jarvis, look up why birds fly south"), "lookup:query")
@@ -389,7 +432,7 @@ class TestVoiceLookupRoomIntegration(unittest.TestCase):
                 )
                 self.assertFalse(ent_chatter["emitted"])
             finally:
-                acs.run_voice_live_lookup = orig_lookup
+                acs.run_voice_streaming_lookup = orig_lookup
 
     def test_detector_configure_next_window_applies_once(self) -> None:
         class _FakeVad:

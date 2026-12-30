@@ -100,6 +100,33 @@ _LOOKUP_PREFIX_RE = re.compile(
 )
 
 _SENTENCE_END_RE = re.compile(r"[.!?](?:\s+|$)")
+_ABBREV_END_RE = re.compile(
+    r"(?:\b(?:mr|mrs|ms|dr|prof|sr|jr|st|vs|vol|no|ft|mt|ave|blvd|rd|ln|ct|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|est|edt|pst|pdt|cst|cdt|u\.s|u\.k|a\.m|p\.m|e\.g|i\.e)\.|"
+    r"(?:^|\s)[A-Z]\.)$",
+    re.IGNORECASE,
+)
+
+
+def find_safe_sentence_break(buf: str, *, min_chars: int = 28) -> int:
+    """Return index right after the first clean sentence break (skipping abbreviations like 'Vol. 28')."""
+    s = str(buf or "")
+    if len(s) < min_chars:
+        return -1
+    for m in re.finditer(r"[.!?](?=\s+|$)", s):
+        end_idx = m.end()
+        if end_idx < min_chars:
+            continue
+        # Don't break inside decimals/IPs like "3.5" or abbreviations like "Vol." / "U.S."
+        if m.group(0) == ".":
+            if end_idx < len(s) and s[end_idx : end_idx + 1].isdigit():
+                continue
+            prefix_slice = s[:end_idx].rstrip()
+            if _ABBREV_END_RE.search(prefix_slice):
+                continue
+        # Require following whitespace so we don't cut off an unfinished abbreviation at chunk tail
+        if end_idx < len(s) and s[end_idx].isspace():
+            return end_idx
+    return -1
 
 
 def _strip_leading_wake(text: str, wake_word: str = "hey jarvis") -> str:
@@ -619,6 +646,229 @@ def run_voice_web_lookup(
         "splitSentences": True,
         "grounded": bool(web_qs),
         "searchQueries": web_qs,
+        "latencyMs": dt_ms,
+        "model": LOOKUP_MODEL,
+    }
+
+
+def run_voice_streaming_lookup(
+    query: str,
+    *,
+    alt_queries: Sequence[str] = (),
+    secrets_path: Path | None = None,
+    on_sentence: Callable[[str], bool] | None = None,
+    on_pcm_segment: Callable[[np.ndarray, int], None] | None = None,
+    timeout_sec: float = DEFAULT_TIMEOUT_SEC,
+    now_local: datetime | None = None,
+    location: str = DEFAULT_LOCATION,
+    voice: str = "",
+    stream_chunks_fn: Callable[[str, str, float], Sequence[str]] | None = None,
+    live_fallback_fn: Callable[..., dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Stream `gemini-flash-latest` + Google Search sentence-by-sentence into unified TTS (ElevenLabs Brian).
+
+    Fires `on_sentence(clean_sentence)` the instant each complete sentence finishes streaming
+    (skipping abbreviations like 'Vol. 28'), delivering ~3.8-4.5s Denon WAV start time in Jarvis's
+    native ElevenLabs Brian voice. If `on_sentence` returns False before any sentence plays (e.g.,
+    ElevenLabs quota exhausted), automatically falls back to `gemini-4-live` (`Umbriel`) so Jarvis
+    never goes silent.
+    """
+    t0 = time.perf_counter()
+    clean_q = re.sub(r"\s+", " ", str(query or "").strip())
+    if not clean_q:
+        return {
+            "ok": False,
+            "query": "",
+            "speech": "I didn't catch what you wanted me to look up.",
+            "ackText": "🌐 Lookup query empty",
+            "rawNumbers": True,
+            "noCache": True,
+            "singleTake": True,
+            "error": "empty_query",
+        }
+
+    api_key = load_gemini_api_key(secrets_path)
+    if not api_key:
+        LOG.warning("Voice streaming lookup failed: Gemini API key not configured")
+        return {
+            "ok": False,
+            "query": clean_q,
+            "speech": "My Gemini API key isn't configured right now.",
+            "ackText": "✗ Gemini key missing",
+            "rawNumbers": True,
+            "noCache": True,
+            "singleTake": True,
+            "error": "missing_api_key",
+        }
+
+    now_dt = _local_now(now_local)
+    sys_instruction = _build_system_instruction(now_dt, location=location)
+    user_text = _format_user_query_text(clean_q, alt_queries=alt_queries)
+
+    def _iter_live_stream() -> Any:
+        from google import genai  # type: ignore[import-untyped]
+        from google.genai import types  # type: ignore[import-untyped]
+
+        client = genai.Client(api_key=api_key)
+        for ch in client.models.generate_content_stream(
+            model=LOOKUP_MODEL,
+            contents=user_text,
+            config=types.GenerateContentConfig(
+                system_instruction=sys_instruction,
+                tools=[types.Tool(google_search=types.GoogleSearch())],
+                temperature=0.2,
+                max_output_tokens=240,
+                thinking_config=types.ThinkingConfig(thinking_budget=0),
+            ),
+        ):
+            txt = getattr(ch, "text", None) or ""
+            if txt:
+                yield str(txt)
+
+    emitted_sents: list[str] = []
+    full_parts: list[str] = []
+    pending = ""
+    s1_ms: int | None = None
+    tts_failed_first = False
+
+    def _emit_sentence(raw_piece: str) -> None:
+        nonlocal s1_ms, tts_failed_first
+        clean_s = sanitize_lookup_speech(raw_piece, max_chars=260)
+        if not clean_s:
+            return
+        if s1_ms is None:
+            s1_ms = int(round((time.perf_counter() - t0) * 1000.0))
+        if callable(on_sentence):
+            ok_sent = False
+            try:
+                ok_sent = bool(on_sentence(clean_s))
+            except Exception as exc:
+                LOG.warning("Voice streaming lookup TTS callback failed: %s", exc)
+                ok_sent = False
+            if ok_sent:
+                emitted_sents.append(clean_s)
+            elif not emitted_sents:
+                tts_failed_first = True
+
+    try:
+        chunk_iter = (
+            stream_chunks_fn(sys_instruction, user_text, float(timeout_sec))
+            if stream_chunks_fn is not None
+            else _iter_live_stream()
+        )
+        for piece in chunk_iter:
+            if not piece:
+                continue
+            full_parts.append(piece)
+            pending += piece
+            while callable(on_sentence) and not tts_failed_first:
+                brk = find_safe_sentence_break(pending, min_chars=28)
+                if brk < 0:
+                    break
+                seg = pending[:brk].strip()
+                pending = pending[brk:].lstrip()
+                if seg:
+                    _emit_sentence(seg)
+            if tts_failed_first:
+                break
+        if pending.strip() and callable(on_sentence) and not tts_failed_first:
+            _emit_sentence(pending)
+    except Exception as exc:
+        dt_ms = int(round((time.perf_counter() - t0) * 1000.0))
+        LOG.warning("Voice streaming Flash lookup failed (%d ms) for %r: %s", dt_ms, clean_q, exc)
+        if emitted_sents:
+            full_clean = sanitize_lookup_speech(" ".join(emitted_sents))
+            preview = full_clean if len(full_clean) <= 110 else (full_clean[:107].rstrip() + "…")
+            return {
+                "ok": True,
+                "query": clean_q,
+                "speech": "",
+                "handledAudio": True,
+                "ackText": f"🌐 {preview}",
+                "latencyMs": dt_ms,
+                "model": LOOKUP_MODEL,
+            }
+        # Network/API error before speaking -> try Live fallback, else return honest spoken error
+        if live_fallback_fn is not None or callable(on_pcm_segment):
+            fb = (live_fallback_fn or run_voice_live_lookup)(
+                clean_q,
+                alt_queries=alt_queries,
+                secrets_path=secrets_path,
+                on_pcm_segment=on_pcm_segment,
+                now_local=now_local,
+                location=location,
+            )
+            if isinstance(fb, dict) and fb.get("ok"):
+                return fb
+        is_to = "timed out" in str(exc).lower()
+        return {
+            "ok": False,
+            "query": clean_q,
+            "speech": (
+                "That lookup timed out. Try asking again in a second."
+                if is_to
+                else "I couldn't reach the internet lookup right now."
+            ),
+            "ackText": "✗ Lookup error",
+            "voice": voice,
+            "rawNumbers": True,
+            "noCache": True,
+            "singleTake": True,
+            "latencyMs": dt_ms,
+            "error": "timeout" if is_to else str(exc)[:120],
+        }
+
+    # If ElevenLabs TTS failed on sentence 1 (e.g., quota exhausted), fall back smoothly to Gemini 4 Live Umbriel
+    if tts_failed_first and not emitted_sents and (live_fallback_fn is not None or callable(on_pcm_segment)):
+        LOG.warning("Voice streaming lookup TTS failed on sent-1 -> falling back to Gemini Live (Umbriel)")
+        return (live_fallback_fn or run_voice_live_lookup)(
+            clean_q,
+            alt_queries=alt_queries,
+            secrets_path=secrets_path,
+            on_pcm_segment=on_pcm_segment,
+            now_local=now_local,
+            location=location,
+        )
+
+    dt_ms = int(round((time.perf_counter() - t0) * 1000.0))
+    full_speech = sanitize_lookup_speech("".join(full_parts))
+    if not full_speech and not emitted_sents:
+        return {
+            "ok": False,
+            "query": clean_q,
+            "speech": "I couldn't find a clear answer for that.",
+            "ackText": "🌐 No clear answer",
+            "voice": voice,
+            "rawNumbers": True,
+            "noCache": True,
+            "singleTake": True,
+            "latencyMs": dt_ms,
+            "error": "empty_answer",
+        }
+
+    final_txt = full_speech or " ".join(emitted_sents)
+    preview = final_txt if len(final_txt) <= 110 else (final_txt[:107].rstrip() + "…")
+    LOG.info(
+        "Voice streaming Flash lookup OK (s1=%sms, total=%dms, sents=%d, q=%r) -> %r",
+        s1_ms if s1_ms is not None else dt_ms,
+        dt_ms,
+        len(emitted_sents),
+        clean_q,
+        preview,
+    )
+    return {
+        "ok": True,
+        "query": clean_q,
+        "speech": "" if emitted_sents else final_txt,
+        "transcript": final_txt,
+        "handledAudio": bool(emitted_sents),
+        "ackText": f"🌐 {preview}",
+        "voice": voice,
+        "rawNumbers": True,
+        "noCache": True,
+        "singleTake": True,
+        "splitSentences": True,
+        "s1Ms": s1_ms if s1_ms is not None else dt_ms,
         "latencyMs": dt_ms,
         "model": LOOKUP_MODEL,
     }

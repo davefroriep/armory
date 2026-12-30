@@ -283,6 +283,7 @@ PREWARM_TTS_PHRASES: tuple[str, ...] = (
     "Workout paused",
     "Workout resumed",
     "Running quick diagnostics",
+    "Looking that up",
 )
 
 HALLUCINATION_EXACT = frozenset({
@@ -2450,7 +2451,15 @@ class _NeuralTtsSynthesizer:
             raise RuntimeError("Empty kokoro-onnx audio")
         return arr, int(sr)
 
-    def _synth_elevenlabs_pcm(self, text: str, voice: str, speed: float = 1.0) -> tuple[np.ndarray, int]:
+    def _synth_elevenlabs_pcm(
+        self,
+        text: str,
+        voice: str,
+        speed: float = 1.0,
+        *,
+        raw_numbers: bool = False,
+        single_take: bool = False,
+    ) -> tuple[np.ndarray, int]:
         import av
 
         el_key = self._load_elevenlabs_key()
@@ -2507,7 +2516,7 @@ class _NeuralTtsSynthesizer:
                 raise RuntimeError("Decoded 0 ElevenLabs audio frames")
             return np.concatenate(parts).astype(np.float32)
 
-        tts_text = format_tts_gym_numbers(text).strip()
+        tts_text = (text if raw_numbers else format_tts_gym_numbers(text)).strip()
         if tts_text and tts_text[-1] not in ".!?":
             tts_text += "."
         is_baritone = el_vid in _ELEVENLABS_BARITONE_VOICE_IDS
@@ -2529,7 +2538,10 @@ class _NeuralTtsSynthesizer:
                 is_baritone and _is_high_pitched_take(pcm, 24_000)
             )
 
-        best_arr = _request_pcm(tts_text, "Logged. Ready for the next set.", stability=0.86)
+        lead_ctx = "Here is what I found." if single_take else "Logged. Ready for the next set."
+        best_arr = _request_pcm(tts_text, lead_ctx, stability=(0.82 if single_take else 0.86))
+        if single_take:
+            return best_arr, 24_000
         best_pen = _take_penalty(best_arr)
 
         if _needs_retry(best_arr):
@@ -2600,6 +2612,8 @@ class _NeuralTtsSynthesizer:
         *,
         raw_numbers: bool = False,
         cache: bool = True,
+        single_take: bool = False,
+        allow_fallback: bool = True,
     ) -> tuple[np.ndarray, int] | None:
         clean = re.sub(r"[\r\n]+", " ", str(text or "")).strip()
         if not clean:
@@ -2617,11 +2631,19 @@ class _NeuralTtsSynthesizer:
                 return cached
         if self.is_elevenlabs_voice(eff_voice):
             try:
-                pcm, sr = self._synth_elevenlabs_pcm(clean, eff_voice, speed=speed)
+                pcm, sr = self._synth_elevenlabs_pcm(
+                    clean,
+                    eff_voice,
+                    speed=speed,
+                    raw_numbers=raw_numbers,
+                    single_take=single_take,
+                )
                 if cache:
                     self._put_cached(clean, eff_voice, pcm, sr, speed=speed)
                 return pcm, sr
             except Exception:
+                if not allow_fallback:
+                    return None
                 try:
                     pcm, sr = self._synth_kokoro_pcm(clean, "kokoro:am_onyx", speed=speed, raw_numbers=raw_numbers)
                     if cache:
@@ -7656,6 +7678,34 @@ class RoomVoiceService:
             except queue.Full:
                 return False
         return self._play_pcm_blocking(arr, int(sr), lead_ms=120, tail_ms=80, target_peak=0.84, kind="tts")
+
+    def enqueue_tts_sentence_sync(
+        self,
+        text: str,
+        *,
+        voice: str | None = None,
+        raw_numbers: bool = True,
+        single_take: bool = True,
+        cache: bool = False,
+        allow_fallback: bool = False,
+    ) -> bool:
+        """Synthesize one streamed sentence immediately and queue its PCM (`kind='tts'`) for playback."""
+        clean = re.sub(r"[\r\n]+", " ", str(text or "")).strip()
+        if not clean:
+            return False
+        eff_voice = str(voice or self.cfg.tts_voice or DEFAULT_TTS_VOICE).strip() or DEFAULT_TTS_VOICE
+        rendered = self._tts.synthesize(
+            clean,
+            voice=eff_voice,
+            raw_numbers=raw_numbers,
+            cache=cache,
+            single_take=single_take,
+            allow_fallback=allow_fallback,
+        )
+        if not rendered:
+            return False
+        pcm, sr = rendered
+        return self.enqueue_tts_pcm(pcm, sr=sr)
 
     def enqueue_tts_wav_file(self, wav_path: Path) -> bool:
         """Load a pre-cached mono 16-bit WAV clip and queue it as speech (`kind='tts'`)."""

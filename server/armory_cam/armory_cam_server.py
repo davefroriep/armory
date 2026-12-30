@@ -70,6 +70,7 @@ try:
         extract_lookup_query,
         parse_lookup_voice_command,
         run_voice_live_lookup,
+        run_voice_streaming_lookup,
         run_voice_web_lookup,
     )
 except ImportError:
@@ -80,6 +81,7 @@ except ImportError:
         extract_lookup_query,
         parse_lookup_voice_command,
         run_voice_live_lookup,
+        run_voice_streaming_lookup,
         run_voice_web_lookup,
     )
 
@@ -18023,10 +18025,24 @@ class ArmoryCamService:
             if alt_q and alt_q.lower() != query.lower():
                 alt_queries.append(alt_q)
         secrets_path = self.root / "tts_secrets.json"
-        beat1_wav = self.root / "tts_cache" / "umbriel_looking_that_up.wav"
         short_q = query if len(query) <= 68 else (query[:65].rstrip() + "…")
-        on_pcm = self.voice.enqueue_tts_pcm if getattr(self.voice, "_started", False) else None
-        out: dict[str, Any] = {
+        started_live = bool(getattr(self.voice, "_started", False))
+        on_sentence = (
+            (
+                lambda sent: self.voice.enqueue_tts_sentence_sync(
+                    sent,
+                    voice=self.voice.cfg.tts_voice,
+                    raw_numbers=True,
+                    single_take=True,
+                    cache=False,
+                    allow_fallback=False,
+                )
+            )
+            if started_live
+            else None
+        )
+        on_pcm = self.voice.enqueue_tts_pcm if started_live else None
+        return {
             "handled": True,
             "ok": True,
             "alwaysReadback": True,
@@ -18036,17 +18052,15 @@ class ArmoryCamService:
             "query": query,
             "speech": LOOKUP_ACK_SPEECH,
             "ackText": f"🌐 Looking up: {short_q}",
-            "followUpFn": lambda q=query, alts=tuple(alt_queries), sp=secrets_path, cb=on_pcm: run_voice_live_lookup(
+            "followUpFn": lambda q=query, alts=tuple(alt_queries), sp=secrets_path, s_cb=on_sentence, p_cb=on_pcm: run_voice_streaming_lookup(
                 q,
                 alt_queries=alts,
                 secrets_path=sp,
-                on_pcm_segment=cb,
-                voice_name=LIVE_VOICE_NAME,
+                on_sentence=s_cb,
+                on_pcm_segment=p_cb,
+                voice=self.voice.cfg.tts_voice,
             ),
         }
-        if beat1_wav.is_file():
-            out["beat1WavPath"] = str(beat1_wav)
-        return out
 
     def _handle_local_voice_command(self, transcript: str) -> dict[str, Any] | None:
         self._mark_room_audio_activity(hold_sec=60.0)
