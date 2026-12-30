@@ -1,5 +1,13 @@
 [
   {
+    "tag": "v0.276",
+    "date": "2026-12-30",
+    "title": "Direct Music Page Link on Room Sheet Music Header",
+    "changes": [
+      "Added a 1-tap Music ↗ link directly in the Music card header on the Room sheet so you can jump straight to the full Music page from the phone (or open the full-screen Music deck directly on the Wallboard) without opening the More drawer."
+    ]
+  },
+  {
     "tag": "v0.275",
     "date": "2026-12-30",
     "title": "Zero-Shift Room More Drawer & Consistent On/Off Display Power Labels",

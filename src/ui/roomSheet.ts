@@ -233,7 +233,10 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
         </section>
 
         <section class="rm-sec" id="rmMusicSec" style="order:${dispFirst ? 2 : 1}">
-          <div class="rm-sec-h"><span>MUSIC</span><b id="rmMusicLbl">YouTube</b></div>
+          <div class="rm-sec-h">
+            <span class="rm-sec-hl"><span>MUSIC</span><b id="rmMusicLbl">YouTube</b></span>
+            <a class="rm-sec-lnk" id="rmMusicPageLnk" href="${esc(musicUrl)}" target="_blank" rel="noopener">Music ↗</a>
+          </div>
           <div class="rm-music-now" id="rmMusicNow"><span class="rm-m-idle">Idle — tap ▶ or Mix to start</span></div>
           <div class="rm-music-row" id="rmMusicRow">
             <button class="rm-mbtn" type="button" data-music="previous" aria-label="Previous track">⏮</button>

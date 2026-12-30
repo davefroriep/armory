@@ -1303,6 +1303,9 @@ a.metro { text-decoration: none; }
 .rm-sec-tight { gap: 7px; }
 .rm-sec-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: .66rem; font-weight: 900; letter-spacing: .12em; color: var(--mut); }
 .rm-sec-h b { color: #cbd5e1; letter-spacing: .03em; font-size: .72rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rm-sec-hl { display: inline-flex; align-items: baseline; gap: 7px; min-width: 0; overflow: hidden; }
+.rm-sec-lnk { flex: none; padding: 4px 10px; border-radius: 999px; background: rgba(30, 155, 255, .14); border: 1px solid rgba(30, 155, 255, .42); color: #7cc4ff; font-size: .72rem; font-weight: 800; letter-spacing: 0; text-decoration: none; white-space: nowrap; touch-action: manipulation; }
+.rm-sec-lnk:active { transform: scale(.97); background: rgba(30, 155, 255, .24); }
 .rm-top-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .rm-ebtn, .rm-gym-btn { min-height: 42px; padding: 8px 11px; border-radius: 12px; background: #12161b; border: 1px solid var(--line); font-size: .82rem; font-weight: 800; color: #e2e8f0; display: flex; align-items: center; justify-content: space-between; gap: 6px; touch-action: manipulation; }
 .rm-ebtn em, .rm-gym-btn em { font-style: normal; font-size: .7rem; font-weight: 900; letter-spacing: .04em; opacity: .88; }

@@ -624,6 +624,8 @@ export const WALLBOARD_HTML = `<!doctype html>
   .wb-rm-sec { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:9px 10px; display:flex; flex-direction:column; gap:7px; }
   .wb-rm-sec-h { display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:10.5px; font-weight:900; letter-spacing:.09em; color:var(--mut); text-transform:uppercase; }
   .wb-rm-sec-h b { color:#cbd5e1; text-transform:none; letter-spacing:.02em; font-size:11.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .wb-rm-sec-hl { display:inline-flex; align-items:baseline; gap:7px; min-width:0; overflow:hidden; }
+  .wb-rm-sec-lnk { flex-shrink:0; text-decoration:none; text-transform:none; letter-spacing:0; color:#7dd3fc !important; border-color:rgba(56,189,248,.45) !important; background:rgba(56,189,248,.14) !important; }
   .wb-rm-2 { display:grid; grid-template-columns:1fr 1fr; gap:7px; }
   .wb-rm-3 { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; }
   .wb-rm-4 { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:5px; }
@@ -1145,7 +1147,10 @@ export const WALLBOARD_HTML = `<!doctype html>
         </div>
 
         <div class="wb-rm-sec" id="wbRmMusicSec">
-          <div class="wb-rm-sec-h"><span>MUSIC</span><b id="wbRmMusicLbl">YouTube</b></div>
+          <div class="wb-rm-sec-h">
+            <span class="wb-rm-sec-hl"><span>MUSIC</span><b id="wbRmMusicLbl">YouTube</b></span>
+            <a class="mu-btn sm wb-rm-sec-lnk" id="wbRmMusicLink" href="/music" target="_blank" rel="noopener">Music ↗</a>
+          </div>
           <div class="wb-rm-mnow" id="wbRmMusicNow">Idle — tap ▶ or Mix to start</div>
           <div class="wb-rm-mrow">
             <button class="mu-btn sm" type="button" data-wbrm-mu="previous" title="Previous">⏮</button>
@@ -4408,6 +4413,14 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       void sendRoom({ domain: 'audio', action: 'power', on: false }, 'Denon Standby');
       return;
     }
+    if (ev.target.closest('#wbRmMusicLink')) {
+      if (typeof window.__armoryOpenMusic === 'function') {
+        ev.preventDefault();
+        closeRoomModal();
+        window.__armoryOpenMusic();
+      }
+      return;
+    }
     const mBtn = ev.target.closest('[data-wbrm-mu]');
     if (mBtn) {
       const act = mBtn.getAttribute('data-wbrm-mu');
@@ -6726,6 +6739,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   muEdge.addEventListener('mouseleave', clearDwell);
   muTab.addEventListener('mouseenter', startDwell);
   muTab.addEventListener('mouseleave', clearDwell);
+  window.__armoryOpenMusic = openMusic;
   muTab.addEventListener('click', openMusic);
   document.addEventListener('mousemove', (ev) => {
     if (muOpen) return;

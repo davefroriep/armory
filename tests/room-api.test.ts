@@ -345,5 +345,11 @@ describe('Room API helpers and store', () => {
     expect(wbTs).toContain('data-wbrm-disp="wallboard_on">On</button>');
     expect(wbTs).toContain('data-wbrm-disp="wallboard_off">Off</button>');
     expect(wbTs).not.toContain('data-wbrm-disp="wallboard_off">Sleep</button>');
+
+    // Music page link directly on the Music card header across Phone and Wallboard
+    expect(sheetTs).toContain('id="rmMusicPageLnk" href="${esc(musicUrl)}"');
+    expect(sheetTs).toContain('>Music ↗</a>');
+    expect(wbTs).toContain('id="wbRmMusicLink" href="/music"');
+    expect(wbTs).toContain('window.__armoryOpenMusic = openMusic;');
   });
 });
