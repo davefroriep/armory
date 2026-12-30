@@ -34,6 +34,9 @@
 - ✅ **D159** (2026-12-27) **Persistent Denon Telnet daemon, /api/audio/vol fast lane & Room pill single-flight queue** — Replaced per-command Telnet open/8-query/close with a single persistent TCP_NODELAY Telnet port-23 daemon in DenonAvrClient (hub role only) parsing live Denon push tokens into RAM with 25s keepalive, self-healing reconnect, single-socket reuse for presets, and HTTP fallback. Added GET/POST /api/audio/vol fast lane and fixed Room pill & /denon volume bugs (onClose flush, no hardcoded 60 start before sync, leading single-flight latest-target-wins queue, touch-action: manipulation).
   - Evidence: Live .15 benchmarks: /api/room/state 1033ms->4.1ms, ?force=1 1729ms->225ms, /api/audio/vol 4.2ms; 4/4 real-socket persistent Telnet tests, 13/13 Denon tests, 22/22 service-split tests, 433/433 Vitest tests, Playwright desktop+360px /denon 0px overflow 0 errors.
   - Files: server/armory_cam/house_audio.py, server/armory_cam/armory_cam_server.py, server/armory_cam/denon_remote_ui.py, server/armory_cam/test_denon_persistent_telnet.py, src/ui/roomSheet.ts, src/style.css, tests/room-api.test.ts, docs/context/strength_ui.md
+- ✅ **D189** (2026-12-30) **Keep MPLAY Denon variable listening duck; bump high-volume curve to 16 dB max (exp 1.35)** — Kept Denon Telnet listening duck active on MPLAY (~50-85ms amp-stage cut beats Cube MAY_DUCK's ~450-700ms HDMI buffer + VolumeShaper fade on 1-breath sets like '225 for 8') while keeping denonOutputDuckMode=off + readbackMode=duck so Brian answers at full Denon volume over -14 dB Cube ducked music. Raised proportional curve in S:/ArmoryCam/config.json from max 10 dB (exp 1.25) to max 16 dB (exp 1.35), keeping threshold=-34 dB and floor=-35 dB so quiet listening stays 0 dB while loud/blasting music drops -6.5 to -16 dB.
+  - Evidence: Verified live via POST /api/audio/config and persisted S:/ArmoryCam/config.json.
+  - Files: server/armory_cam/house_audio.py
 
 ## camera
 
