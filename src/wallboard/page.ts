@@ -42,6 +42,7 @@ export const WALLBOARD_HTML = `<!doctype html>
   [hidden] { display:none !important; }
   html,body { height:100%; background:var(--bg); color:var(--txt); font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; overflow:hidden; }
   .wrap { height:100dvh; display:flex; flex-direction:column; gap:clamp(10px,1.4vh,18px); padding:clamp(12px,1.8vh,24px) clamp(14px,2vw,30px); }
+  body.wb-has-dock .wrap { padding-bottom:46px; }
   .top { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:14px; flex-shrink:0; overflow:hidden; }
   .brand { display:flex; align-items:center; gap:12px; flex-shrink:0; }
   .brand b { font-size:clamp(20px,2.2vw,30px); letter-spacing:.12em; color:#fff; white-space:nowrap; }
@@ -512,8 +513,9 @@ export const WALLBOARD_HTML = `<!doctype html>
   .mu-hdr-l b { font-size:15px; letter-spacing:.09em; white-space:nowrap; }
   .mu-nav { display:flex; align-items:center; gap:5px; flex-shrink:0; overflow-x:auto; scrollbar-width:none; }
   .mu-nav::-webkit-scrollbar { display:none; }
-  .mu-nav-btn { background:transparent; border:1px solid transparent; color:var(--mut); border-radius:999px; padding:5px 11px; font-size:12.5px; font-weight:700; cursor:pointer; white-space:nowrap; flex-shrink:0; }
-  .mu-nav-btn:hover { color:#fff; background:rgba(56,189,248,.1); border-color:rgba(56,189,248,.28); }
+  .mu-nav-btn { background:transparent; border:1px solid transparent; color:var(--mut); border-radius:999px; padding:5px 11px; font-size:12.5px; font-weight:700; cursor:pointer; white-space:nowrap; flex-shrink:0; transition:transform .07s ease, background .1s ease, border-color .1s ease; }
+  .mu-nav-btn:hover { color:#fff; background:rgba(56,189,248,.12); border-color:rgba(56,189,248,.34); }
+  .mu-nav-btn:active, .mu-nav-btn.mu-clicked { transform:translateY(1.5px) scale(.96); background:rgba(56,189,248,.28); border-color:var(--blue); color:#fff; }
   .mu-nav-btn.act { background:rgba(56,189,248,.2); border-color:rgba(56,189,248,.6); color:#e0f2fe; }
   .mu-hdr-search { position:relative; flex:1; min-width:170px; max-width:410px; display:flex; align-items:center; gap:6px; margin-left:auto; }
   .mu-hdr-in-wrap { position:relative; flex:1; min-width:0; display:flex; align-items:center; }
@@ -531,28 +533,34 @@ export const WALLBOARD_HTML = `<!doctype html>
   .mu-st.idle { color:#fde68a; border-color:rgba(245,158,11,.5); background:rgba(245,158,11,.14); }
   .mu-st.off { color:#fca5a5; border-color:rgba(239,68,68,.5); background:rgba(127,29,29,.28); }
   .mu-sec-hdr { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
-  .mu-sec-lnk { background:transparent; border:0; color:#7dd3fc; font-size:12px; font-weight:700; cursor:pointer; padding:2px 4px; border-radius:6px; }
+  .mu-sec-lnk { background:transparent; border:0; color:#7dd3fc; font-size:12px; font-weight:700; cursor:pointer; padding:2px 4px; border-radius:6px; transition:transform .07s ease; }
   .mu-sec-lnk:hover { color:#fff; text-decoration:underline; }
+  .mu-sec-lnk:active, .mu-sec-lnk.mu-clicked { transform:translateY(1px) scale(.96); color:#fff; }
   .mu-chips { display:flex; flex-wrap:wrap; gap:6px; }
-  .mu-chip { background:var(--card2); border:1px solid var(--line); border-left:3px solid var(--chip-c, var(--blue)); border-radius:999px; padding:5px 12px; color:#e2e8f0; font-size:12.5px; font-weight:700; cursor:pointer; white-space:nowrap; display:inline-flex; align-items:center; gap:5px; }
+  .mu-chip { background:var(--card2); border:1px solid var(--line); border-left:3px solid var(--chip-c, var(--blue)); border-radius:999px; padding:5px 12px; color:#e2e8f0; font-size:12.5px; font-weight:700; cursor:pointer; white-space:nowrap; display:inline-flex; align-items:center; gap:5px; transition:transform .07s ease, background .1s ease; }
   .mu-chip:hover { border-color:var(--blue); background:#192840; color:#fff; }
+  .mu-chip:active, .mu-chip.mu-clicked { transform:translateY(1.5px) scale(.96); background:rgba(56,189,248,.26); color:#fff; }
   .mu-chip.act { background:rgba(56,189,248,.22); border-color:var(--blue); color:#fff; }
   .mu-cgrid { display:grid; grid-template-columns:repeat(auto-fill,minmax(144px,1fr)); gap:9px; }
-  .mu-ccard { position:relative; background:var(--card2); border:1px solid var(--line); border-radius:11px; padding:7px; text-align:left; cursor:pointer; display:flex; flex-direction:column; gap:6px; color:var(--txt); min-width:0; contain:layout style paint; content-visibility:auto; contain-intrinsic-size:auto 210px; }
+  .mu-ccard { position:relative; background:var(--card2); border:1px solid var(--line); border-radius:11px; padding:7px; text-align:left; cursor:pointer; display:flex; flex-direction:column; gap:6px; color:var(--txt); min-width:0; contain:layout style paint; content-visibility:auto; contain-intrinsic-size:auto 210px; transition:transform .08s ease, background .1s ease, border-color .1s ease; }
   .mu-ccard:hover { border-color:var(--blue); background:#192840; }
+  .mu-ccard:active, .mu-ccard.mu-clicked { transform:translateY(1.5px) scale(.98); background:rgba(56,189,248,.2); border-color:#7dd3fc; }
   .mu-ccard-img { position:relative; width:100%; aspect-ratio:1/1; border-radius:8px; background:#080e1a; overflow:hidden; display:flex; align-items:center; justify-content:center; color:var(--mut); font-size:24px; }
   .mu-ccard-img img { width:100%; height:100%; object-fit:cover; display:block; }
-  .mu-ccard-play { position:absolute; right:6px; bottom:6px; width:30px; height:30px; border-radius:999px; border:1.5px solid rgba(56,189,248,.85); background:#0b1220; color:#e0f2fe; font-size:12px; font-weight:900; display:flex; align-items:center; justify-content:center; cursor:pointer; }
+  .mu-ccard-play { position:absolute; right:6px; bottom:6px; width:30px; height:30px; border-radius:999px; border:1.5px solid rgba(56,189,248,.85); background:#0b1220; color:#e0f2fe; font-size:12px; font-weight:900; display:flex; align-items:center; justify-content:center; cursor:pointer; transition:transform .07s ease, background .1s ease; }
   .mu-ccard-play:hover { background:#38bdf8; color:#04101d; border-color:#fff; }
+  .mu-ccard-play:active, .mu-ccard-play.mu-clicked { transform:translateY(1.5px) scale(.92); background:#7dd3fc; color:#04101d; }
   .mu-ccard b { font-size:12.5px; font-weight:700; line-height:1.2; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
   .mu-ccard span { font-size:11px; color:var(--mut); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  .mu-btn { background:var(--card2); color:var(--txt); border:1px solid var(--line); border-radius:10px; padding:7px 12px; font-size:13px; font-weight:700; cursor:pointer; white-space:nowrap; display:inline-flex; align-items:center; justify-content:center; gap:5px; }
-  .mu-btn:hover { border-color:var(--blue); background:#192840; }
+  .mu-btn { background:var(--card2); color:var(--txt); border:1px solid var(--line); border-radius:10px; padding:7px 12px; font-size:13px; font-weight:700; cursor:pointer; white-space:nowrap; display:inline-flex; align-items:center; justify-content:center; gap:5px; transition:transform .07s ease, background .1s ease, border-color .1s ease; }
+  .mu-btn:hover:not(:disabled) { border-color:var(--blue); background:#1c2e4a; color:#fff; }
+  .mu-btn:active:not(:disabled), .mu-btn.mu-clicked:not(:disabled) { transform:translateY(1.5px) scale(.95); background:rgba(56,189,248,.32); border-color:#7dd3fc; color:#fff; }
   .mu-btn:disabled { opacity:.45; cursor:default; }
   .mu-btn.pri { background:rgba(56,189,248,.18); border-color:rgba(56,189,248,.55); color:#e0f2fe; }
-  .mu-btn.pri:hover { background:rgba(56,189,248,.28); }
+  .mu-btn.pri:hover:not(:disabled) { background:rgba(56,189,248,.3); }
   .mu-btn.grn { background:rgba(34,197,94,.18); border-color:rgba(34,197,94,.55); color:#dcfce7; }
   .mu-btn.dng { background:rgba(239,68,68,.15); border-color:rgba(239,68,68,.45); color:#fecaca; }
+  .mu-btn.dng:active:not(:disabled), .mu-btn.dng.mu-clicked:not(:disabled) { background:rgba(239,68,68,.38); border-color:#fca5a5; color:#fff; }
   .mu-btn.pin { border-color:rgba(245,158,11,.6); background:rgba(245,158,11,.16); color:#fde68a; }
   .mu-btn.sm { padding:5px 9px; font-size:12px; border-radius:8px; }
   .mu-err { padding:8px 16px; background:rgba(239,68,68,.16); border-bottom:1px solid rgba(239,68,68,.4); color:#fecaca; font-size:13px; font-weight:600; flex-shrink:0; }
@@ -639,20 +647,36 @@ export const WALLBOARD_HTML = `<!doctype html>
   .mu-tab-btn { flex:1; padding:8px 10px; border-radius:10px; border:1px solid var(--line); background:var(--card2); color:var(--mut); font-size:13px; font-weight:800; cursor:pointer; white-space:nowrap; }
   .mu-tab-btn.active { background:rgba(56,189,248,.18); border-color:var(--blue); color:#fff; }
   .mu-body { flex:1; min-height:0; overflow-y:auto; -webkit-overflow-scrolling:touch; overscroll-behavior:contain; will-change:scroll-position; contain:layout paint; padding:14px 16px; display:flex; flex-direction:column; gap:12px; }
-  .mu-scrolling .mu-item, .mu-scrolling .mu-ccard, .mu-scrolling .mu-bcard, .mu-scrolling .mu-chip, .mu-scrolling .mu-btn { pointer-events:none; }
+  .mu-scrolling .mu-item, .mu-scrolling .mu-play-hit, .mu-scrolling .mu-ccard, .mu-scrolling .mu-bcard, .mu-scrolling .mu-chip, .mu-scrolling .mu-btn { pointer-events:none; }
   .mu-box { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:12px; display:flex; flex-direction:column; gap:10px; }
   .mu-box-lbl { font-size:11px; font-weight:800; letter-spacing:.08em; text-transform:uppercase; color:var(--blue); }
   .mu-row-in { display:flex; gap:8px; }
   .mu-in { flex:1; min-width:0; background:#080e1a; color:#fff; border:1px solid var(--line); border-radius:10px; padding:9px 12px; font-size:14px; outline:none; }
   .mu-in:focus { border-color:var(--blue); }
   .mu-list { display:flex; flex-direction:column; gap:7px; }
-  .mu-item { display:flex; align-items:center; gap:10px; padding:8px 10px; border-radius:11px; background:var(--card2); border:1px solid transparent; min-width:0; contain:layout style paint; content-visibility:auto; contain-intrinsic-size:auto 58px; }
+  .mu-item { display:flex; align-items:center; gap:10px; padding:8px 10px; border-radius:11px; background:var(--card2); border:1px solid transparent; min-width:0; contain:layout style paint; content-visibility:auto; contain-intrinsic-size:auto 58px; transition:border-color .1s ease, background .1s ease; }
   .mu-item.sel { border-color:rgba(56,189,248,.65); background:rgba(56,189,248,.14); }
-  .mu-ithumb { width:40px; height:40px; border-radius:7px; background:#0a101d; object-fit:cover; flex-shrink:0; display:flex; align-items:center; justify-content:center; color:var(--mut); font-size:14px; overflow:hidden; }
+  .mu-play-hit { display:flex; align-items:center; gap:10px; flex:1; min-width:0; cursor:pointer; border-radius:8px; padding:3px 5px; margin:-3px -5px; transition:transform .07s ease, background .1s ease; }
+  .mu-play-hit:hover { background:rgba(56,189,248,.13); }
+  .mu-play-hit:hover .mu-itxt b { color:#7dd3fc; text-decoration:underline; text-decoration-color:rgba(125,211,252,.55); text-underline-offset:2px; }
+  .mu-play-hit:hover .mu-ithumb { border:1.5px solid var(--blue); }
+  .mu-play-hit.is-track:hover .mu-ithumb::after { content:'▶'; position:absolute; inset:0; background:rgba(7,11,18,.62); color:#fff; font-size:15px; font-weight:900; display:flex; align-items:center; justify-content:center; padding-left:2px; }
+  .mu-play-hit.is-browse:hover .mu-ithumb::after { content:'▸'; position:absolute; inset:0; background:rgba(7,11,18,.52); color:#7dd3fc; font-size:18px; font-weight:900; display:flex; align-items:center; justify-content:center; }
+  .mu-play-hit:active, .mu-play-hit.mu-clicked { transform:translateY(1.5px) scale(.985); background:rgba(56,189,248,.26); }
+  .mu-play-hit:active .mu-itxt b, .mu-play-hit.mu-clicked .mu-itxt b { color:#fff; }
+  @supports selector(:has(*)) {
+    .mu-play-hit:has(.mu-artist-lnk:hover) { background:transparent; transform:none; }
+    .mu-play-hit:has(.mu-artist-lnk:hover) .mu-itxt b { color:inherit; text-decoration:none; }
+    .mu-play-hit:has(.mu-artist-lnk:hover) .mu-ithumb { border:none; }
+    .mu-play-hit:has(.mu-artist-lnk:hover) .mu-ithumb::after { display:none; content:none; }
+  }
+  .mu-ithumb { position:relative; width:40px; height:40px; border-radius:7px; background:#0a101d; object-fit:cover; flex-shrink:0; display:flex; align-items:center; justify-content:center; color:var(--mut); font-size:14px; overflow:hidden; }
   .mu-ithumb img { width:100%; height:100%; object-fit:cover; display:block; }
   .mu-itxt { flex:1; min-width:0; cursor:pointer; }
-  .mu-itxt b { display:block; font-size:14px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .mu-itxt b { display:block; font-size:14px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; transition:color .1s ease; }
   .mu-itxt span { display:block; font-size:12px; color:var(--mut); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .mu-row-chev { color:var(--mut); font-size:16px; font-weight:800; padding:0 4px; flex-shrink:0; }
+  .mu-play-hit:hover ~ .mu-row-chev, .mu-item:hover .mu-row-chev { color:#7dd3fc; }
   .mu-iact { display:flex; align-items:center; gap:5px; flex-shrink:0; }
   .mu-pl-card { background:var(--card); border:1px solid var(--line); border-radius:12px; overflow:hidden; }
   .mu-pl-hdr { display:flex; align-items:center; gap:8px; padding:10px 12px; flex-wrap:wrap; }
@@ -670,11 +694,13 @@ export const WALLBOARD_HTML = `<!doctype html>
   .mu-sug-item:hover, .mu-sug-item.act { background:rgba(56,189,248,.18); color:#fff; }
   .mu-filters { display:flex; gap:5px; overflow-x:auto; padding-bottom:2px; scrollbar-width:none; }
   .mu-filters::-webkit-scrollbar { display:none; }
-  .mu-fpill { background:var(--card2); border:1px solid var(--line); color:var(--mut); border-radius:999px; padding:4px 11px; font-size:12px; font-weight:700; cursor:pointer; white-space:nowrap; flex-shrink:0; }
+  .mu-fpill { background:var(--card2); border:1px solid var(--line); color:var(--mut); border-radius:999px; padding:4px 11px; font-size:12px; font-weight:700; cursor:pointer; white-space:nowrap; flex-shrink:0; transition:transform .07s ease, background .1s ease; }
   .mu-fpill:hover { border-color:var(--blue); color:#fff; }
+  .mu-fpill:active, .mu-fpill.mu-clicked { transform:translateY(1.5px) scale(.96); background:rgba(56,189,248,.28); color:#fff; }
   .mu-fpill.act { background:rgba(56,189,248,.22); border-color:var(--blue); color:#e0f2fe; }
-  .mu-artist-lnk { color:#93c5fd; cursor:pointer; text-decoration:none; }
-  .mu-artist-lnk:hover { text-decoration:underline; color:#fff; }
+  .mu-artist-lnk { color:#93c5fd; cursor:pointer; text-decoration:none; padding:1px 3px; border-radius:4px; display:inline-block; transition:transform .07s ease, background .1s ease; }
+  .mu-artist-lnk:hover { text-decoration:underline; color:#fff; background:rgba(147,197,253,.14); }
+  .mu-artist-lnk:active, .mu-artist-lnk.mu-clicked { transform:translateY(1px) scale(.96); background:rgba(56,189,248,.32); color:#fff; }
   .mu-ithumb.round { border-radius:50%; }
   .mu-drag { color:var(--mut); cursor:grab; font-size:14px; padding:2px 4px; user-select:none; flex-shrink:0; line-height:1; }
   .mu-drag:active { cursor:grabbing; }
@@ -692,15 +718,17 @@ export const WALLBOARD_HTML = `<!doctype html>
   .mu-bhero-meta span { font-size:12.5px; color:var(--mut); }
   .mu-bhero-act { display:flex; gap:6px; flex-wrap:wrap; margin-top:4px; }
   .mu-bgrid { display:grid; grid-template-columns:repeat(auto-fill,minmax(122px,1fr)); gap:8px; }
-  .mu-bcard { background:var(--card2); border:1px solid var(--line); border-radius:10px; padding:7px; text-align:left; cursor:pointer; display:flex; flex-direction:column; gap:5px; color:var(--txt); min-width:0; contain:layout style paint; content-visibility:auto; contain-intrinsic-size:auto 175px; }
+  .mu-bcard { background:var(--card2); border:1px solid var(--line); border-radius:10px; padding:7px; text-align:left; cursor:pointer; display:flex; flex-direction:column; gap:5px; color:var(--txt); min-width:0; contain:layout style paint; content-visibility:auto; contain-intrinsic-size:auto 175px; transition:transform .08s ease, background .1s ease, border-color .1s ease; }
   .mu-bcard:hover { border-color:var(--blue); background:#192840; }
+  .mu-bcard:active, .mu-bcard.mu-clicked { transform:translateY(1.5px) scale(.98); background:rgba(56,189,248,.22); border-color:#7dd3fc; }
   .mu-bcard-img { width:100%; aspect-ratio:1/1; border-radius:7px; background:#080e1a; overflow:hidden; display:flex; align-items:center; justify-content:center; color:var(--mut); font-size:20px; }
   .mu-bcard-img img { width:100%; height:100%; object-fit:cover; display:block; }
   .mu-bcard b { font-size:12.5px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .mu-bcard span { font-size:11px; color:var(--mut); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .mu-rchips { display:flex; flex-wrap:wrap; gap:6px; }
-  .mu-rchip { background:var(--card2); border:1px solid var(--line); border-radius:999px; padding:5px 11px; color:#e2e8f0; font-size:12px; font-weight:700; cursor:pointer; }
+  .mu-rchip { background:var(--card2); border:1px solid var(--line); border-radius:999px; padding:5px 11px; color:#e2e8f0; font-size:12px; font-weight:700; cursor:pointer; transition:transform .07s ease, background .1s ease; }
   .mu-rchip:hover { border-color:var(--blue); background:#192840; color:#fff; }
+  .mu-rchip:active, .mu-rchip.mu-clicked { transform:translateY(1.5px) scale(.96); background:rgba(56,189,248,.28); color:#fff; }
 
   /* Interactive main Wallboard workout controls */
   .s-row.wb-kb-row { border-color:rgba(34,211,238,.85) !important; box-shadow:inset 4px 0 0 #22d3ee, 0 0 0 1px rgba(34,211,238,.35); }
@@ -785,13 +813,16 @@ export const WALLBOARD_HTML = `<!doctype html>
     #muTabQueue > .mu-box { flex:1; }
   }
   @media (min-width:900px) and (max-width:1079px) {
-    .mu-hdr { flex-wrap:wrap; row-gap:5px; column-gap:8px; padding:6px 12px; }
+    .mu-hdr { flex-wrap:nowrap; gap:7px; padding:6px 12px; }
+    .mu-hdr-l { gap:6px; }
     .mu-hdr-l b { font-size:13.5px; }
+    .mu-st { font-size:10px; padding:2px 7px; }
     .mu-nav { gap:3px; }
-    .mu-nav-btn { padding:3px 8px; font-size:11.5px; }
-    .mu-hdr-r { margin-left:auto; gap:4px; }
-    .mu-hdr-search { order:4; width:100%; max-width:none; margin-left:0; }
+    .mu-nav-btn { padding:4px 9px; font-size:12px; }
+    .mu-hdr-search { flex:1; min-width:160px; max-width:none; margin-left:4px; gap:5px; }
     .mu-hdr-in { padding:5px 26px 5px 10px; font-size:12.5px; }
+    .mu-hdr-r { gap:4px; }
+    .mu-hdr .mu-btn.sm { padding:4px 8px; font-size:11.5px; }
     .mu-now { padding:6px 12px; gap:8px 10px; flex-wrap:nowrap; }
     .mu-art { width:40px; height:40px; border-radius:8px; font-size:18px; }
     .mu-meta { min-width:150px; gap:2px; }
@@ -995,10 +1026,7 @@ export const WALLBOARD_HTML = `<!doctype html>
       <button class="mu-btn sm pri" id="muLaunchBtn" type="button" hidden>Launch YouTube</button>
     </div>
     <nav class="mu-nav" id="muNavBar" aria-label="Browse Music">
-      <button class="mu-nav-btn act" type="button" data-mu-nav="discover">Discover</button>
-      <button class="mu-nav-btn" type="button" data-mu-nav="moods">Moods &amp; Genres</button>
-      <button class="mu-nav-btn" type="button" data-mu-nav="charts">US Charts</button>
-      <button class="mu-nav-btn" type="button" data-mu-nav="foryou">For You</button>
+      <button class="mu-nav-btn act" type="button" data-mu-nav="discover">Home</button>
       <button class="mu-nav-btn" type="button" data-mu-nav="recent">Recent</button>
     </nav>
     <div class="mu-hdr-search">
@@ -1011,8 +1039,8 @@ export const WALLBOARD_HTML = `<!doctype html>
     </div>
     <div class="mu-hdr-r">
       <button class="mu-btn sm mix" id="muHdrMixBtn" type="button" title="Start Surprise Gym Mix">🔥 Mix</button>
-      <button class="mu-btn sm" id="muPinBtn" type="button" title="Pin music open (disable 10s auto-hide)" aria-pressed="false">📌</button>
       <button class="mu-btn sm" id="muGearBtn" type="button" title="Music Settings">⚙</button>
+      <button class="mu-btn sm" id="muPinBtn" type="button" title="Pin music open (disable 10s auto-hide)" aria-pressed="false">📌</button>
     </div>
   </div>
   <div class="mu-err" id="muErr" hidden></div>
@@ -1063,7 +1091,7 @@ export const WALLBOARD_HTML = `<!doctype html>
         <div class="mu-box">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
             <div style="display:flex;align-items:center;gap:8px">
-              <button class="mu-btn sm" id="muSearchBackBtn" type="button">← Browse</button>
+              <button class="mu-btn sm" id="muSearchBackBtn" type="button">← Home</button>
               <div class="mu-box-lbl">Search Results</div>
             </div>
             <span class="mu-kb-hint" id="muKbHint" hidden>↑↓ select · Enter play · Shift+Enter queue next</span>
@@ -1106,14 +1134,20 @@ export const WALLBOARD_HTML = `<!doctype html>
           <div class="mu-box" style="margin-top:10px">
             <div class="mu-sec-hdr">
               <div class="mu-box-lbl">For You (From Your 👍 Likes &amp; Recent)</div>
-              <a class="mu-btn sm pri" href="/music/taste" target="_blank" rel="noopener">⚡ Taste Speed Round ↗</a>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <button class="mu-sec-lnk" id="muAllForYouBtn" type="button">Liked &amp; AI Mix ▸</button>
+                <a class="mu-btn sm pri" href="/music/taste" target="_blank" rel="noopener">⚡ Taste Speed Round ↗</a>
+              </div>
             </div>
             <div class="mu-chips" id="muDiscForYouChips"></div>
           </div>
         </div>
         <div id="muNavMoods" hidden>
           <div class="mu-box">
-            <div class="mu-box-lbl">Moods &amp; Moments</div>
+            <div class="mu-sec-hdr">
+              <div class="mu-box-lbl">Moods &amp; Moments</div>
+              <button class="mu-btn sm" type="button" data-mu-home="1">← Home</button>
+            </div>
             <div class="mu-chips" id="muAllMoodChips"></div>
             <div class="mu-box-lbl" style="margin-top:6px">Genres</div>
             <div class="mu-chips" id="muAllGenreChips"></div>
@@ -1128,7 +1162,10 @@ export const WALLBOARD_HTML = `<!doctype html>
         </div>
         <div id="muNavCharts" hidden>
           <div class="mu-box">
-            <div class="mu-box-lbl">US Music Video Charts</div>
+            <div class="mu-sec-hdr">
+              <div class="mu-box-lbl">US Music Video Charts</div>
+              <button class="mu-btn sm" type="button" data-mu-home="1">← Home</button>
+            </div>
             <div class="mu-cgrid" id="muChartsVideoGrid"></div>
           </div>
           <div class="mu-box" style="margin-top:10px">
@@ -1144,7 +1181,10 @@ export const WALLBOARD_HTML = `<!doctype html>
           <div class="mu-box">
             <div class="mu-sec-hdr">
               <div class="mu-box-lbl">Your Artists (From Likes &amp; Recent)</div>
-              <a class="mu-btn sm pri" href="/music/taste" target="_blank" rel="noopener">⚡ 60s Taste Speed Round ↗</a>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                <button class="mu-btn sm" type="button" data-mu-home="1">← Home</button>
+                <a class="mu-btn sm pri" href="/music/taste" target="_blank" rel="noopener">⚡ 60s Taste Speed Round ↗</a>
+              </div>
             </div>
             <div class="mu-chips" id="muForYouArtistChips"></div>
           </div>
@@ -3435,11 +3475,24 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     if (finDoneClose) finDoneClose.disabled = finBusy;
   };
 
+  const syncBottomDock = () => {
+    const np = document.getElementById('wbNpPill');
+    const fp = document.getElementById('wbFinPill');
+    const show = !!((np && !np.hidden) || (fp && !fp.hidden));
+    const prev = document.body.classList.contains('wb-has-dock');
+    if (show !== prev) {
+      document.body.classList.toggle('wb-has-dock', show);
+      if (typeof syncClips === 'function') requestAnimationFrame(syncClips);
+    }
+  };
+  window.__wbSyncDock = syncBottomDock;
+
   const paintFinPill = (st) => {
     const replayOn = !!(wbReplayEl && !wbReplayEl.hidden);
     const lift = st && st.mode === 'lift' ? st.lift : null;
     if (!lift || replayOn) {
       finPill.hidden = true;
+      syncBottomDock();
       return;
     }
     const done = Number(lift.setsDone || 0);
@@ -3448,6 +3501,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     finPill.classList.toggle('ready', allDone);
     if (finPillTxt) finPillTxt.textContent = allDone ? 'All Sets Done · Finish' : 'Finish Workout';
     finPill.hidden = false;
+    syncBottomDock();
   };
 
   const openFinishModal = (fromAuto) => {
@@ -4132,6 +4186,23 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     ).join('');
   };
 
+  const flashPressed = (el) => {
+    if (!el || !el.classList) return;
+    el.classList.add('mu-clicked');
+    setTimeout(() => { try { el.classList.remove('mu-clicked'); } catch {} }, 180);
+  };
+  muPanel.addEventListener('click', (ev) => {
+    const art = ev.target && ev.target.closest ? ev.target.closest('.mu-artist-lnk') : null;
+    if (art && muPanel.contains(art)) {
+      flashPressed(art);
+      return;
+    }
+    const t = ev.target && ev.target.closest ? ev.target.closest('.mu-btn, .mu-play-hit, .mu-nav-btn, .mu-chip, .mu-fpill, .mu-rchip, .mu-sec-lnk, .mu-ccard-play, .mu-ccard, .mu-bcard') : null;
+    if (t && muPanel.contains(t)) {
+      flashPressed(t);
+    }
+  }, true);
+
   const renderForYouTab = (fy) => {
     ensureForYouDelegation();
     muForYouRendered = true;
@@ -4151,10 +4222,11 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
           const thumbHtml = it.thumb ? ('<img src="' + esc(it.thumb) + '" alt="" loading="lazy" decoding="async" width="40" height="40">') : '♪';
           const artHtml = it.artist ? '<a class="mu-artist-lnk" data-lk-art="' + esc(it.artist) + '">' + esc(it.artist) + '</a>' : '';
           return '<div class="mu-item">'
+            + '<div class="mu-play-hit is-track" data-lk-play="' + idx + '" title="Play now">'
             + '<div class="mu-ithumb">' + thumbHtml + '</div>'
-            + '<div class="mu-itxt" data-lk-play="' + idx + '"><b>' + esc(it.title || it.videoId) + '</b><span>' + artHtml + '</span></div>'
+            + '<div class="mu-itxt"><b>' + esc(it.title || it.videoId) + '</b><span>' + artHtml + '</span></div>'
+            + '</div>'
             + '<div class="mu-iact">'
-            + '<button class="mu-btn sm pri" type="button" data-lk-play="' + idx + '">▶ Now</button>'
             + '<button class="mu-btn sm" type="button" data-lk-next="' + idx + '">+ Next</button>'
             + '</div></div>';
         }).join('');
@@ -4468,12 +4540,16 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     if (!Array.isArray(tracks) || !tracks.length) return '<div class="mu-empty">No tracks found</div>';
     return '<div class="mu-list">' + tracks.map((t, idx) => {
       const thumbHtml = t.thumb ? ('<img src="' + esc(t.thumb) + '" alt="" loading="lazy" decoding="async" width="40" height="40">') : '♪';
-      const meta = [t.artist, t.duration, t.plays, t.year].filter(Boolean).join(' · ');
+      const artLnk = (t.artist && t.artist !== 'Fire TV YouTube')
+        ? '<a class="mu-artist-lnk" data-open-artist="' + esc(t.artistId || t.artist) + '" data-open-title="' + esc(t.artist) + '">' + esc(t.artist) + '</a>'
+        : esc(t.artist || '');
+      const metaHtml = [artLnk, esc(t.duration || ''), esc(t.plays || ''), esc(t.year || '')].filter(Boolean).join(' · ');
       return '<div class="mu-item">'
+        + '<div class="mu-play-hit is-track" data-br-play="' + prefix + ':' + idx + '" title="Play now">'
         + '<div class="mu-ithumb">' + thumbHtml + '</div>'
-        + '<div class="mu-itxt" data-br-play="' + prefix + ':' + idx + '"><b>' + esc(t.title || t.videoId) + '</b><span>' + esc(meta) + '</span></div>'
+        + '<div class="mu-itxt"><b>' + esc(t.title || t.videoId) + '</b><span>' + metaHtml + '</span></div>'
+        + '</div>'
         + '<div class="mu-iact">'
-        + '<button class="mu-btn sm pri" type="button" data-br-play="' + prefix + ':' + idx + '">▶ Now</button>'
         + '<button class="mu-btn sm" type="button" data-br-next="' + prefix + ':' + idx + '">+ Next</button>'
         + '<button class="mu-btn sm" type="button" data-br-save="' + prefix + ':' + idx + '">+ Save</button>'
         + '</div></div>';
@@ -4723,12 +4799,21 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       const open = !!muExpandedPl[pl.id];
       const b = bMap[pl.id];
       const sub = tracks.length + (tracks.length === 1 ? ' track' : ' tracks') + (b ? (' · Building ' + b.done + '/' + b.total + '...') : '');
-      const tHtml = open ? ('<div class="mu-pl-tracks">' + (tracks.length ? tracks.map((t) =>
-        '<div class="mu-item">'
-        + '<div class="mu-itxt" data-pl-playvid="' + esc(t.videoId) + '"><b>' + esc(t.title || t.videoId) + '</b><span>' + esc([t.artist, t.duration].filter(Boolean).join(' · ')) + '</span></div>'
-        + '<div class="mu-iact"><button class="mu-btn sm dng" type="button" data-pl-rm="' + esc(pl.id) + '" data-pl-rmvid="' + esc(t.videoId) + '">✕</button></div>'
-        + '</div>'
-      ).join('') : '<div class="mu-empty">Empty playlist</div>') + '</div>') : '';
+      const tHtml = open ? ('<div class="mu-pl-tracks">' + (tracks.length ? tracks.map((t) => {
+        const th = t.thumb || t.imageSrc || '';
+        const thumbHtml = th ? ('<img src="' + esc(th) + '" alt="" loading="lazy" decoding="async" width="40" height="40">') : '♪';
+        const artLnk = (t.artist && t.artist !== 'Fire TV YouTube')
+          ? '<a class="mu-artist-lnk" data-pl-art="' + esc(t.artist) + '">' + esc(t.artist) + '</a>'
+          : esc(t.artist || '');
+        const metaHtml = [artLnk, esc(t.duration || '')].filter(Boolean).join(' · ');
+        return '<div class="mu-item">'
+          + '<div class="mu-play-hit is-track" data-pl-playvid="' + esc(t.videoId) + '" title="Play now">'
+          + '<div class="mu-ithumb">' + thumbHtml + '</div>'
+          + '<div class="mu-itxt"><b>' + esc(t.title || t.videoId) + '</b><span>' + metaHtml + '</span></div>'
+          + '</div>'
+          + '<div class="mu-iact"><button class="mu-btn sm dng" type="button" data-pl-rm="' + esc(pl.id) + '" data-pl-rmvid="' + esc(t.videoId) + '">✕</button></div>'
+          + '</div>';
+      }).join('') : '<div class="mu-empty">Empty playlist</div>') + '</div>') : '';
       return '<div class="mu-pl-card">'
         + '<div class="mu-pl-hdr">'
         + '<div class="mu-pl-name" data-pl-toggle="' + esc(pl.id) + '"><b>' + (open ? '▾ ' : '▸ ') + esc(pl.name) + '</b><span>' + esc(sub) + '</span></div>'
@@ -4775,8 +4860,15 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
         if (!r.ok) setErr(r.data.error || 'Delete failed'); else { setErr(''); fetchState(); }
       });
     });
+    muPlList.querySelectorAll('[data-pl-art]').forEach((el) => {
+      el.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        openArtistSearch(el.getAttribute('data-pl-art'));
+      });
+    });
     muPlList.querySelectorAll('[data-pl-playvid]').forEach((el) => {
-      el.addEventListener('click', async () => {
+      el.addEventListener('click', async (ev) => {
+        if (ev.target && ev.target.closest && ev.target.closest('.mu-artist-lnk')) return;
         resetAutoHide();
         const r = await apiReq('POST', '/play', { videoId: el.getAttribute('data-pl-playvid'), mode: 'now' }).catch((e) => ({ ok: false, data: { error: String(e) } }));
         if (!r.ok) setErr(r.data.error || 'Play failed'); else { setErr(''); setTimeout(fetchState, 600); }
@@ -4884,10 +4976,11 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
         : '';
       const metaHtml = [artHtml, it.duration ? esc(it.duration) : ''].filter(Boolean).join(' · ');
       return '<div class="mu-item">'
+        + '<div class="mu-play-hit is-track" data-rc-play="' + idx + '" title="Play now">'
         + '<div class="mu-ithumb">' + thumbHtml + '</div>'
-        + '<div class="mu-itxt" data-rc-play="' + idx + '"><b>' + esc(it.title || it.videoId) + '</b><span>' + metaHtml + '</span></div>'
+        + '<div class="mu-itxt"><b>' + esc(it.title || it.videoId) + '</b><span>' + metaHtml + '</span></div>'
+        + '</div>'
         + '<div class="mu-iact">'
-        + '<button class="mu-btn sm pri" type="button" data-rc-play="' + idx + '">▶ Play</button>'
         + '<button class="mu-btn sm" type="button" data-rc-next="' + idx + '">+ Next</button>'
         + '<button class="mu-btn sm" type="button" data-rc-save="' + idx + '">+ Save</button>'
         + '</div></div>';
@@ -5105,10 +5198,11 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       const metaHtml = buildQueueMetaHtml(it);
       return '<div class="mu-item' + (it.selected ? ' sel' : '') + '" data-q-idx="' + it.index + '"' + (canDrag ? ' draggable="true"' : '') + '>'
         + (canDrag ? '<span class="mu-drag" title="Drag to reorder">⋮⋮</span>' : '')
+        + '<div class="mu-play-hit is-track" data-q-jump="' + it.index + '" title="' + (it.selected ? 'Currently playing' : 'Play now (jump queue here)') + '">'
         + '<div class="mu-ithumb">' + thumbHtml + '</div>'
-        + '<div class="mu-itxt" data-q-jump="' + it.index + '"><b>' + (it.selected ? '▶ ' : '') + esc(it.title) + '</b><span data-mk="' + esc(metaKey) + '">' + metaHtml + '</span></div>'
+        + '<div class="mu-itxt"><b>' + (it.selected ? '▶ ' : '') + esc(it.title) + '</b><span data-mk="' + esc(metaKey) + '">' + metaHtml + '</span></div>'
+        + '</div>'
         + '<div class="mu-iact">'
-        + (!it.selected ? '<button class="mu-btn sm pri" type="button" data-q-jump="' + it.index + '" title="Play now (jump queue here)">▶</button>' : '')
         + (!it.selected && visIdx > 1 ? '<button class="mu-btn sm" type="button" data-q-next="' + it.index + '" title="Move to Play Next">⏭ Next</button>' : '')
         + (!it.selected ? '<button class="mu-btn sm dng" type="button" data-q-rm="' + it.index + '" title="Remove">✕</button>' : '')
         + '</div></div>';
@@ -5156,6 +5250,40 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     else { setErr(''); setMsg(muSearchMsg, 'Playing "' + it.title + '" on ' + tgt); setTimeout(() => fetchState(false), 700); setTimeout(() => fetchState(false), 2200); }
   };
 
+  if (muSearchRes && !muSearchRes.__muSrBound) {
+    muSearchRes.__muSrBound = true;
+    muSearchRes.addEventListener('click', (ev) => {
+      const artEl = ev.target && ev.target.closest ? ev.target.closest('[data-sr-art]') : null;
+      if (artEl && muSearchRes.contains(artEl)) {
+        ev.stopPropagation();
+        openBrowse('artist', artEl.getAttribute('data-sr-art'), artEl.getAttribute('data-sr-artlbl'));
+        return;
+      }
+      const albEl = ev.target && ev.target.closest ? ev.target.closest('[data-sr-alb]') : null;
+      if (albEl && muSearchRes.contains(albEl)) {
+        ev.stopPropagation();
+        openBrowse('album', albEl.getAttribute('data-sr-alb'), albEl.getAttribute('data-sr-alblbl'));
+        return;
+      }
+      const nextEl = ev.target && ev.target.closest ? ev.target.closest('[data-sr-next]') : null;
+      if (nextEl && muSearchRes.contains(nextEl)) {
+        playOrQueueSearchItem(Number(nextEl.getAttribute('data-sr-next')), 'next', nextEl);
+        return;
+      }
+      const saveEl = ev.target && ev.target.closest ? ev.target.closest('[data-sr-save]') : null;
+      if (saveEl && muSearchRes.contains(saveEl)) {
+        const it = muSearchItems[Number(saveEl.getAttribute('data-sr-save'))];
+        resetAutoHide();
+        if (it) showSavePicker(it);
+        return;
+      }
+      const playEl = ev.target && ev.target.closest ? ev.target.closest('[data-sr-play]') : null;
+      if (playEl && muSearchRes.contains(playEl)) {
+        playOrQueueSearchItem(Number(playEl.getAttribute('data-sr-play')), 'now');
+      }
+    });
+  }
+
   const renderSearchResults = (items) => {
     if (!muSearchRes) return;
     muSearchItems = Array.isArray(items) ? items : [];
@@ -5172,26 +5300,29 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       if (rt === 'artist') {
         const thumbHtml = it.thumb ? ('<img src="' + esc(it.thumb) + '" alt="" loading="lazy" decoding="async" width="40" height="40">') : '🎤';
         return '<div class="mu-item' + (idx === 0 ? ' kb-sel' : '') + '">'
+          + '<div class="mu-play-hit is-browse" data-sr-play="' + idx + '" title="Open artist">'
           + '<div class="mu-ithumb round">' + thumbHtml + '</div>'
-          + '<div class="mu-itxt" data-sr-play="' + idx + '"><b>' + esc(it.name || it.title) + '</b><span>' + esc(['Artist', it.subscribers].filter(Boolean).join(' · ')) + '</span></div>'
-          + '<div class="mu-iact"><button class="mu-btn sm pri" type="button" data-sr-play="' + idx + '">Open ▸</button></div></div>';
+          + '<div class="mu-itxt"><b>' + esc(it.name || it.title) + '</b><span>' + esc(['Artist', it.subscribers].filter(Boolean).join(' · ')) + '</span></div>'
+          + '</div><span class="mu-row-chev" aria-hidden="true">›</span></div>';
       }
       if (rt === 'album') {
         const thumbHtml = it.thumb ? ('<img src="' + esc(it.thumb) + '" alt="" loading="lazy" decoding="async" width="40" height="40">') : '💿';
         const artLnk = it.artist ? '<a class="mu-artist-lnk" data-sr-art="' + esc(it.artistId || it.artist) + '" data-sr-artlbl="' + esc(it.artist) + '">' + esc(it.artist) + '</a>' : '';
         const metaHtml = [esc(it.albumType || 'Album'), artLnk, esc(it.year || '')].filter(Boolean).join(' · ');
         return '<div class="mu-item' + (idx === 0 ? ' kb-sel' : '') + '">'
+          + '<div class="mu-play-hit is-browse" data-sr-play="' + idx + '" title="Open album">'
           + '<div class="mu-ithumb">' + thumbHtml + '</div>'
-          + '<div class="mu-itxt" data-sr-play="' + idx + '"><b>' + esc(it.title) + '</b><span>' + metaHtml + '</span></div>'
-          + '<div class="mu-iact"><button class="mu-btn sm pri" type="button" data-sr-play="' + idx + '">Open ▸</button></div></div>';
+          + '<div class="mu-itxt"><b>' + esc(it.title) + '</b><span>' + metaHtml + '</span></div>'
+          + '</div><span class="mu-row-chev" aria-hidden="true">›</span></div>';
       }
       if (rt === 'playlist') {
         const thumbHtml = it.thumb ? ('<img src="' + esc(it.thumb) + '" alt="" loading="lazy" decoding="async" width="40" height="40">') : '📋';
         const meta = ['Playlist', it.author, it.itemCount ? it.itemCount + ' tracks' : ''].filter(Boolean).join(' · ');
         return '<div class="mu-item' + (idx === 0 ? ' kb-sel' : '') + '">'
+          + '<div class="mu-play-hit is-browse" data-sr-play="' + idx + '" title="Open playlist">'
           + '<div class="mu-ithumb">' + thumbHtml + '</div>'
-          + '<div class="mu-itxt" data-sr-play="' + idx + '"><b>' + esc(it.title) + '</b><span>' + esc(meta) + '</span></div>'
-          + '<div class="mu-iact"><button class="mu-btn sm pri" type="button" data-sr-play="' + idx + '">Open ▸</button></div></div>';
+          + '<div class="mu-itxt"><b>' + esc(it.title) + '</b><span>' + esc(meta) + '</span></div>'
+          + '</div><span class="mu-row-chev" aria-hidden="true">›</span></div>';
       }
       const thumbHtml = it.thumb ? ('<img src="' + esc(it.thumb) + '" alt="" loading="lazy" decoding="async" width="40" height="40">') : '♪';
       const artLnk = it.artist
@@ -5202,39 +5333,15 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
         : '';
       const metaHtml = [esc(it.kind || ''), artLnk, albLnk, esc(it.duration || ''), esc(it.plays || ''), esc(it.year || '')].filter(Boolean).join(' · ');
       return '<div class="mu-item' + (idx === 0 ? ' kb-sel' : '') + '">'
+        + '<div class="mu-play-hit is-track" data-sr-play="' + idx + '" title="Play now">'
         + '<div class="mu-ithumb">' + thumbHtml + '</div>'
-        + '<div class="mu-itxt" data-sr-play="' + idx + '"><b>' + esc(it.title) + '</b><span>' + metaHtml + '</span></div>'
+        + '<div class="mu-itxt"><b>' + esc(it.title) + '</b><span>' + metaHtml + '</span></div>'
+        + '</div>'
         + '<div class="mu-iact">'
-        + '<button class="mu-btn sm pri" type="button" data-sr-play="' + idx + '">▶ Now</button>'
         + '<button class="mu-btn sm" type="button" data-sr-next="' + idx + '">+ Next</button>'
         + '<button class="mu-btn sm" type="button" data-sr-save="' + idx + '">+ Save</button>'
         + '</div></div>';
     }).join('');
-    muSearchRes.querySelectorAll('[data-sr-art]').forEach((el) => {
-      el.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        openBrowse('artist', el.getAttribute('data-sr-art'), el.getAttribute('data-sr-artlbl'));
-      });
-    });
-    muSearchRes.querySelectorAll('[data-sr-alb]').forEach((el) => {
-      el.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        openBrowse('album', el.getAttribute('data-sr-alb'), el.getAttribute('data-sr-alblbl'));
-      });
-    });
-    muSearchRes.querySelectorAll('[data-sr-play]').forEach((el) => {
-      el.addEventListener('click', () => playOrQueueSearchItem(Number(el.getAttribute('data-sr-play')), 'now'));
-    });
-    muSearchRes.querySelectorAll('[data-sr-next]').forEach((el) => {
-      el.addEventListener('click', () => playOrQueueSearchItem(Number(el.getAttribute('data-sr-next')), 'next', el));
-    });
-    muSearchRes.querySelectorAll('[data-sr-save]').forEach((el) => {
-      el.addEventListener('click', () => {
-        const it = muSearchItems[Number(el.getAttribute('data-sr-save'))];
-        resetAutoHide();
-        if (it) showSavePicker(it);
-      });
-    });
   };
 
   const paintDenonVol = () => {
@@ -5439,6 +5546,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     const active = !!(muShowNpSetting && !muOpen && !replayOn && st && st.online && song && song.title && !song.isPaused);
     if (!active) {
       if (!wbNpPill.hidden) wbNpPill.hidden = true;
+      if (typeof window.__wbSyncDock === 'function') window.__wbSyncDock();
       return;
     }
     const a = String(song.artist || '').trim();
@@ -5450,6 +5558,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       wbNpTxt.textContent = txt;
     }
     if (wbNpPill.hidden) wbNpPill.hidden = false;
+    if (typeof window.__wbSyncDock === 'function') window.__wbSyncDock();
   };
 
   async function saveSettingsPatch(patch, okMsg) {
@@ -5851,6 +5960,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     muPanel.hidden = false;
     muTab.hidden = true;
     if (wbNpPill) wbNpPill.hidden = true;
+    if (typeof window.__wbSyncDock === 'function') window.__wbSyncDock();
     const tq = document.getElementById('muTabQueue');
     if (tq) tq.hidden = isDesktopSplit() ? false : (muActiveTab !== 'queue');
     updateTimerUi();
@@ -6083,6 +6193,11 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
   }
   if (muAllMoodsBtn) muAllMoodsBtn.addEventListener('click', () => setNavView('moods'));
   if (muAllChartsBtn) muAllChartsBtn.addEventListener('click', () => setNavView('charts'));
+  const muAllForYouBtn = document.getElementById('muAllForYouBtn');
+  if (muAllForYouBtn) muAllForYouBtn.addEventListener('click', () => setNavView('foryou'));
+  muPanel.querySelectorAll('[data-mu-home]').forEach((b) => {
+    b.addEventListener('click', () => setNavView('discover'));
+  });
   if (muSearchBackBtn) muSearchBackBtn.addEventListener('click', clearSearch);
   if (muHdrMixBtn) muHdrMixBtn.addEventListener('click', triggerHeaderMix);
   if (muSetTarget) {
@@ -6376,7 +6491,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       bgNpTimer = null;
       if (bgNpInFlight) { scheduleBgNp(); return; }
       if (muOpen || !muShowNpSetting || document.hidden) { scheduleBgNp(); return; }
-      if (wbReplay && !wbReplay.hidden) { wbNpPill.hidden = true; scheduleBgNp(); return; }
+      if (wbReplay && !wbReplay.hidden) { wbNpPill.hidden = true; if (typeof window.__wbSyncDock === 'function') window.__wbSyncDock(); scheduleBgNp(); return; }
       bgNpInFlight = true;
       try {
         const r = await apiReq('GET', '/state');

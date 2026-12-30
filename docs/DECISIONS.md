@@ -610,6 +610,9 @@
   - Evidence: Live-verified by Dave on Toshiba 32-inch Fire TV (.204, AFTBAMR311): right-hand numpad works, mouse smooth & centered, zero wake blackout flashes.
   - Files: wallboard-tv/src/com/froriep/armorywallboard/UsbHidKeyboardReader.java, wallboard-tv/src/com/froriep/armorywallboard/WallboardActivity.java, wallboard-tv/AndroidManifest.xml, wallboard-tv/res/xml/usb_device_filter.xml, docs/context/strength_ui.md
   - Supersedes: D170
+- ✅ **D183** (2026-12-29) **Music YTM-style clickable art+title rows, Home/Recent bar & Now Playing dock clearance** — Removed all per-row Play buttons across Queue, Search, Recent, Liked, Artist/Album/Playlist Browse, and Custom Playlists in favor of unified clickable album art + title (.mu-play-hit with hover ▶ overlay, underlined bright title, 180ms tactile .mu-clicked depress across all controls, and isolated .mu-artist-lnk left-pane navigation). Trimmed top nav to Home | Recent (Moods/Charts/For You drill-downs live on Home with ← Home), moved Pin (📌) to far right (🔥 Mix | ⚙ | 📌), compacting header to one 39px row at 960x540 (+34px browse height). Added wb-has-dock 46px bottom padding whenever #wbNpPill or #wbFinPill is visible so bottom pills never overlap Standby Wk/Step or workout cards.
+  - Evidence: node --check + 26/26 Python + tsc + 446/446 Vitest + 2-pass Playwright dogfood on 960x540, 1280x720, and 360x780 (0 errors, 17px clearance above Now Playing pill, 0 leaked play POSTs on artist click).
+  - Files: src/wallboard/page.ts, docs/context/strength_ui.md
 
 ## wallboard_music
 
