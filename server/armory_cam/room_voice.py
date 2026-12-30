@@ -49,6 +49,11 @@ except ImportError:
     from dual_mic_dsp import nlms_cancel  # type: ignore[no-redef]
 
 try:
+    from .voice_lookup import ALL_LOOKUP_PREWARM_PHRASES as _LOOKUP_PREWARM_PHRASES
+except ImportError:
+    from voice_lookup import ALL_LOOKUP_PREWARM_PHRASES as _LOOKUP_PREWARM_PHRASES  # type: ignore[no-redef]
+
+try:
     from .voice_arbiter import (
         Cand as _ArbCand,
         decide as _arb_decide,
@@ -283,7 +288,7 @@ PREWARM_TTS_PHRASES: tuple[str, ...] = (
     "Workout paused",
     "Workout resumed",
     "Running quick diagnostics",
-    "Looking that up",
+    *_LOOKUP_PREWARM_PHRASES,
 )
 
 HALLUCINATION_EXACT = frozenset({
@@ -687,6 +692,12 @@ def build_whisper_prompt(
         "google something",
         "search",
         "search something",
+        "deep search",
+        "deep search something",
+        "think harder",
+        "dig deeper",
+        "double check that",
+        "research",
     ]
     room_idle_only = [
         "SmartSpin TV",
@@ -726,7 +737,7 @@ def build_whisper_prompt(
             "volume up", "volume down", "set volume", "mute", "unmute", "Denon",
             "Hisense", "Hisense home", "back to Cube", "AirPlay",
             "launch remote", "lights", "PR", "stop show",
-            "look up", "lookup", "google", "search",
+            "look up", "lookup", "google", "search", "deep search", "think harder", "dig deeper", "research",
             *replay_hotwords,
         ])
         return prompt, hotwords
@@ -775,6 +786,7 @@ def build_whisper_prompt(
         "Denon", "Hisense", "back to Cube", "AirPlay",
         "music mode", "movie mode", "treadmill mode", "night mode", "launch remote",
         "lights", "PR", "open the gym", "open gym", "close the gym", "close gym", "shut down", "stop show",
+        "look up", "lookup", "google", "search", "deep search", "think harder", "dig deeper", "research",
         *extras[:6],
     ])
     return prompt, hotwords
@@ -3546,6 +3558,7 @@ class RoomVoiceService:
         self._idle_local_grace_until_ms: int = 0
         self._wake_duck_held = False
         self._release_wake_duck_on_play_done = False
+        self._speaker_playing = False
         self._wake_duck_release_timer: threading.Timer | None = None
         self._didnt_catch_streak: int = 0
         self._remote_mic_gen: int = 0
@@ -3864,6 +3877,40 @@ class RoomVoiceService:
                 ext_fn(hold_sec)
             except Exception:
                 pass
+
+    def reacquire_wake_duck(self, hold_sec: float = 28.0) -> bool:
+        """Ensure Denon wake-duck is active before speaking a delayed reply (e.g. Deep Search)."""
+        self._cancel_wake_duck_release_timer()
+        with self.lock:
+            if self._wake_duck_held:
+                self._release_wake_duck_on_play_done = False
+                already = True
+            else:
+                already = False
+            begin_fn = self._wake_duck_cbs.get("begin")
+        if already:
+            self._extend_wake_duck(hold_sec, hold_listen_level=False)
+            return True
+        if not callable(begin_fn):
+            return False
+        ducked = False
+        try:
+            try:
+                res = begin_fn(max_hold_sec=float(hold_sec))
+            except TypeError:
+                res = begin_fn()
+            if isinstance(res, dict):
+                ducked = bool(res.get("ducked"))
+            else:
+                ducked = bool(res)
+        except Exception as exc:
+            self.log.debug("Wake duck reacquire error: %s", exc)
+        if ducked:
+            with self.lock:
+                self._wake_duck_held = True
+                self._release_wake_duck_on_play_done = False
+            self._extend_wake_duck(hold_sec, hold_listen_level=False)
+        return ducked
 
     def _is_show_active(self) -> bool:
         fn = self._show_active_fn
@@ -6270,7 +6317,7 @@ class RoomVoiceService:
                     awaiting_lookup_active
                     and not is_cancel_command(cmd_tail, wake)
                     and not re.match(
-                        r"^(?:please\s+)?(?:look\s*up|search|web\s+search|google|ask\s+(?:google|gemini))\b",
+                        r"^(?:please\s+)?(?:(?:do\s+a\s+)?deep\s+(?:search|lookup|google)|research|think\s+(?:hard|harder|deeper)|dig\s+deeper|look\s*up|search|web\s+search|google|ask\s+(?:google|gemini))\b",
                         cmd_tail,
                         re.IGNORECASE,
                     )
@@ -6343,7 +6390,7 @@ class RoomVoiceService:
                             awaiting_lookup_active
                             and not is_cancel_command(cmd_tail, wake)
                             and not re.match(
-                                r"^(?:please\s+)?(?:look\s*up|search|web\s+search|google|ask\s+(?:google|gemini))\b",
+                                r"^(?:please\s+)?(?:(?:do\s+a\s+)?deep\s+(?:search|lookup|google)|research|think\s+(?:hard|harder|deeper)|dig\s+deeper|look\s*up|search|web\s+search|google|ask\s+(?:google|gemini))\b",
                                 cmd_tail,
                                 re.IGNORECASE,
                             )
@@ -6352,7 +6399,7 @@ class RoomVoiceService:
                             if alt_clean:
                                 alt_tail = strip_any_wake_word(alt_clean, all_wakes) or alt_clean
                                 if not re.match(
-                                    r"^(?:please\s+)?(?:look\s*up|search|web\s+search|google|ask\s+(?:google|gemini))\b",
+                                    r"^(?:please\s+)?(?:(?:do\s+a\s+)?deep\s+(?:search|lookup|google)|research|think\s+(?:hard|harder|deeper)|dig\s+deeper|look\s*up|search|web\s+search|google|ask\s+(?:google|gemini))\b",
                                     alt_tail,
                                     re.IGNORECASE,
                                 ):
@@ -6716,9 +6763,10 @@ class RoomVoiceService:
                 if not self.play_record_chime():
                     self._release_wake_duck_async()
             elif do_readback and (speech_txt or local_res.get("beat1WavPath")) and follow_up_fn is not None:
+                release_during_wait = bool(local_res.get("releaseDuckWhileWaiting"))
                 with self.lock:
-                    self._release_wake_duck_on_play_done = False
-                self._extend_wake_duck(22.0, hold_listen_level=False)
+                    self._release_wake_duck_on_play_done = bool(release_during_wait)
+                self._extend_wake_duck(10.0 if release_during_wait else 22.0, hold_listen_level=False)
                 beat1_wav = local_res.get("beat1WavPath")
                 beat1_ok = False
                 if beat1_wav and self._started:
@@ -6765,12 +6813,16 @@ class RoomVoiceService:
                         with self.lock:
                             if self._wake_duck_held:
                                 self._release_wake_duck_on_play_done = True
-                        if self._speaker_queue.empty():
-                            self._schedule_wake_duck_release(delay_sec=1.2)
+                            still_busy = bool(self._speaker_playing or not self._speaker_queue.empty())
+                        if not still_busy:
+                            self._schedule_wake_duck_release(delay_sec=0.4)
                         return
                     if report_txt:
                         duck_sec = max(8.0, min(32.0, 3.0 + 0.068 * len(report_txt)))
-                        self._extend_wake_duck(duck_sec, hold_listen_level=False)
+                        if release_during_wait:
+                            self.reacquire_wake_duck(duck_sec)
+                        else:
+                            self._extend_wake_duck(duck_sec, hold_listen_level=False)
                         split_sents = bool(isinstance(res_fu, dict) and res_fu.get("splitSentences"))
                         chunks = [report_txt]
                         if split_sents and self._started and len(report_txt) >= 120:
@@ -7563,6 +7615,8 @@ class RoomVoiceService:
                 continue
             if self._stop_event.is_set() or kind == "stop":
                 break
+            with self.lock:
+                self._speaker_playing = True
             try:
                 if kind == "pcm":
                     pcm, sr, lead_ms, tail_ms, target_peak = data
@@ -7653,11 +7707,15 @@ class RoomVoiceService:
             except Exception as exc:
                 self.log.debug("Speaker worker error: %s", exc)
             finally:
-                if kind in ("pcm", "tts_pcm", "rec_chime", "err_chime", "tts", "tts_chain") and self._speaker_queue.empty():
-                    with self.lock:
-                        should_rel = self._release_wake_duck_on_play_done
-                    if should_rel:
-                        self._release_wake_duck_sync()
+                with self.lock:
+                    self._speaker_playing = False
+                    should_rel = bool(
+                        kind in ("pcm", "tts_pcm", "rec_chime", "err_chime", "tts", "tts_chain")
+                        and self._speaker_queue.empty()
+                        and self._release_wake_duck_on_play_done
+                    )
+                if should_rel:
+                    self._release_wake_duck_sync()
 
     def enqueue_tts_pcm(self, mono_pcm: np.ndarray, sr: int = 24_000) -> bool:
         """Queue pre-synthesized or live-streamed speech PCM (`kind='tts'`) to House Audio / S330."""

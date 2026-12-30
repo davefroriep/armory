@@ -1,23 +1,24 @@
-"""Jarvis Live Web Lookup — explicit voice-triggered Gemini Live (`Umbriel`) + Google Search grounding.
+"""Jarvis Live Web Lookup — Streaming Flash + Pro Deep Search, 5-min follow-up memory & rotating Brian acks.
 
-Primary engine: Single-shot **Gemini Live Native Audio** (`gemini-4-live` -> auto-discovered newest
-`gemini-*-live` model on Dave's funded Gemini API key) with built-in `google_search` grounding and
-native **`Umbriel`** voice streaming. Flushes complete sentences progressively as 24 kHz float32 PCM
-so both Fire TV Cube / Denon House Audio and PowerConf S330 begin speaking in ~2.5-3.5s cold with
-zero second TTS round-trip.
+Primary fast lookup (`look up` / `google` / `search`):
+- Streams `gemini-flash-latest` (`google_search`, `thinking_budget=0`) with abbreviation-safe
+  sentence breaks into unified single-take ElevenLabs Brian Studio (`~3.8-4.5s` Denon WAV ready),
+  passing recent 5-minute lookup context for natural follow-up questions ("what about Sunday?").
 
-Automatic fallback: `gemini-flash-latest` text search + `google_search` grounding -> configured TTS
-(`kokoro:onyx_george_hbo` lazy fallback) if the Live WebSocket ever fails or times out.
+Deep Search / Think Harder (`deep search` / `research` / `think hard about` / follow-up `think harder`
+/ `dig deeper` / `double check that`):
+- Uses `gemini-pro-latest` with live `google_search` + full Thinking (`max_output_tokens=4096`,
+  thought tokens strictly filtered out before TTS) to cross-check multiple sources and verify details.
+- Releases the Denon music duck while Pro thinks (~12-22s), then smoothly re-ducks when Sentence 1
+  is ready to speak in ElevenLabs Brian.
 
-Triggers:
-- Inline query: "Hey Jarvis, look up / lookup / google / search / ask gemini ..."
-- Chime-and-ramble (`await_query`): "Hey Jarvis, look up / look something up [for me] [please] /
-  google something / search something" -> ready chime -> 12s / 900ms-pause listening window.
+Automatic fallback: `gemini-4-live` (`Umbriel`) if ElevenLabs quota/API fails, and lazy Kokoro if offline.
 """
 
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from datetime import datetime
 import json
 import logging
@@ -40,6 +41,7 @@ except ImportError:  # pragma: no cover
 LOG = logging.getLogger("armory-voice-lookup")
 
 LOOKUP_MODEL = "gemini-flash-latest"
+DEEP_LOOKUP_MODEL = "gemini-pro-latest"
 LIVE_MODEL_PREFERENCE: tuple[str, ...] = (
     "gemini-4-live",
     "gemini-3.8-live",
@@ -47,13 +49,36 @@ LIVE_MODEL_PREFERENCE: tuple[str, ...] = (
     "gemini-2.5-flash-native-audio-latest",
 )
 LIVE_VOICE_NAME = "Umbriel"
-LOOKUP_TTS_VOICE = "kokoro:onyx_george_hbo"  # Fallback only if Live WebSocket fails
-LOOKUP_ACK_SPEECH = "Looking that up"
+LOOKUP_TTS_VOICE = "kokoro:onyx_george_hbo"  # Offline emergency fallback only
+
+# Natural ~1.5-1.8s Beat-1 rotating confirmation phrases (pre-cached in ElevenLabs Brian = 0 ms)
+LOOKUP_ACK_PHRASES: tuple[str, ...] = (
+    "Sure, let me look that up for you.",
+    "One sec, let me check on that.",
+    "Let me pull that up for you.",
+    "Sure, checking that now.",
+)
+DEEP_LOOKUP_ACK_PHRASES: tuple[str, ...] = (
+    "Give me about twenty seconds to dig deeper on that.",
+    "Let me think harder on that, hang tight.",
+    "Digging deeper on that, give me a moment.",
+)
+NO_RECENT_LOOKUP_SPEECH = "I don't have a recent lookup to dig deeper on."
+LOOKUP_ACK_SPEECH = LOOKUP_ACK_PHRASES[0]
+ALL_LOOKUP_PREWARM_PHRASES: tuple[str, ...] = (
+    *LOOKUP_ACK_PHRASES,
+    *DEEP_LOOKUP_ACK_PHRASES,
+    NO_RECENT_LOOKUP_SPEECH,
+)
+
 DEFAULT_LOCATION = "Toms River, New Jersey, USA"
 DEFAULT_TIMEZONE = "America/New_York"
 DEFAULT_TIMEOUT_SEC = 14.0
+DEFAULT_DEEP_TIMEOUT_SEC = 55.0
 DEFAULT_LIVE_TIMEOUT_SEC = 18.0
 MAX_SPOKEN_CHARS = 440
+MAX_DEEP_SPOKEN_CHARS = 700
+LOOKUP_HISTORY_TTL_SEC = 300.0
 
 _SECRETS_FALLBACK = Path(r"S:\ArmoryCam\tts_secrets.json")
 
@@ -61,6 +86,83 @@ _LIVE_MODEL_CACHE_LOCK = threading.Lock()
 _LIVE_MODEL_CACHE_NAME: str = ""
 _LIVE_MODEL_CACHE_TS: float = 0.0
 _LIVE_MODEL_CACHE_TTL_SEC: float = 12.0 * 3600.0
+
+_ACK_ROTATE_LOCK = threading.Lock()
+_ACK_FAST_IDX = 0
+_ACK_DEEP_IDX = 0
+
+
+def pick_lookup_ack_phrase(*, deep: bool = False) -> str:
+    """Return the next rotating Beat-1 phrase (never repeating back-to-back)."""
+    global _ACK_FAST_IDX, _ACK_DEEP_IDX
+    with _ACK_ROTATE_LOCK:
+        if deep:
+            phrase = DEEP_LOOKUP_ACK_PHRASES[_ACK_DEEP_IDX % len(DEEP_LOOKUP_ACK_PHRASES)]
+            _ACK_DEEP_IDX += 1
+            return phrase
+        phrase = LOOKUP_ACK_PHRASES[_ACK_FAST_IDX % len(LOOKUP_ACK_PHRASES)]
+        _ACK_FAST_IDX += 1
+        return phrase
+
+
+class LookupHistory:
+    """Thread-safe rolling 5-minute lookup memory enabling 'think harder' & follow-up queries."""
+
+    def __init__(self, ttl_sec: float = LOOKUP_HISTORY_TTL_SEC, max_items: int = 4) -> None:
+        self.ttl_sec = max(10.0, float(ttl_sec))
+        self.max_items = max(1, int(max_items))
+        self._lock = threading.Lock()
+        self._items: deque[dict[str, Any]] = deque()
+
+    def _prune_locked(self, now_mono: float) -> None:
+        cutoff = now_mono - self.ttl_sec
+        while self._items and float(self._items[0].get("tsMono") or 0.0) < cutoff:
+            self._items.popleft()
+
+    def record(
+        self,
+        query: str,
+        answer: str,
+        *,
+        model: str = "",
+        deep: bool = False,
+        now_mono: float | None = None,
+    ) -> None:
+        q = re.sub(r"\s+", " ", str(query or "").strip())
+        a = re.sub(r"\s+", " ", str(answer or "").strip())
+        if not q or not a:
+            return
+        t = time.monotonic() if now_mono is None else float(now_mono)
+        with self._lock:
+            self._prune_locked(t)
+            self._items.append({
+                "tsMono": t,
+                "query": q,
+                "answer": a,
+                "model": str(model or ""),
+                "deep": bool(deep),
+            })
+            while len(self._items) > self.max_items:
+                self._items.popleft()
+
+    def latest(self, *, now_mono: float | None = None) -> dict[str, Any] | None:
+        t = time.monotonic() if now_mono is None else float(now_mono)
+        with self._lock:
+            self._prune_locked(t)
+            return dict(self._items[-1]) if self._items else None
+
+    def recent_context(self, max_items: int = 2, *, now_mono: float | None = None) -> list[dict[str, Any]]:
+        t = time.monotonic() if now_mono is None else float(now_mono)
+        with self._lock:
+            self._prune_locked(t)
+            if not self._items:
+                return []
+            return [dict(x) for x in list(self._items)[-max(1, int(max_items)) :]]
+
+    def clear(self) -> None:
+        with self._lock:
+            self._items.clear()
+
 
 _FILLER_LEAD_RE = re.compile(
     r"^(?:(?:hey|okay|ok|um|uh|so|well|just|please|can\s+you|could\s+you|would\s+you|go\s+ahead\s+and)\b[\s,.:;!?-]*)+",
@@ -72,9 +174,43 @@ _TRAILING_FILLER_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Bare / "something" chime-wait triggers (any optional trailing "for me" / "please" / "real quick"
-# is stripped cleanly first, so phrases like "look something up for me please" or "google something"
-# reliably arm the extended run-on follow-up window).
+# Follow-up escalation onto the previous lookup ("Hey Jarvis, think harder" / "dig deeper on that" / "double check that")
+_DEEP_FOLLOWUP_RE = re.compile(
+    r"^(?:"
+    r"think\s+(?:harder|deeper|more\s+carefully)(?:\s+(?:about|on)\s+(?:that|it|this))?"
+    r"|dig\s+deeper(?:\s+(?:on|into|about)\s+(?:that|it|this))?"
+    r"|go\s+deeper(?:\s+(?:on|into|about)\s+(?:that|it|this))?"
+    r"|(?:do\s+a\s+)?deep\s+(?:search|lookup)(?:\s+(?:on|for|about))?\s+(?:that|it|this)"
+    r"|double\s+check\s+(?:that|it|this)"
+    r"|check\s+deeper(?:\s+(?:on|into)\s+(?:that|it|this))?"
+    r"|(?:research|verify)\s+(?:that|it|this)(?:\s+(?:more|deeper))?"
+    r")[\s.!?]*$",
+    re.IGNORECASE,
+)
+
+# Bare / "something" chime-wait triggers for Deep Search
+_AWAIT_DEEP_QUERY_RE = re.compile(
+    r"^(?P<prefix>"
+    r"(?:do\s+a\s+)?deep\s+(?:search|lookup|google)(?:\s+(?:for|on|about))?(?:\s+(?:something|anything))?"
+    r"|deep\s+search\s+(?:something|anything)"
+    r"|research(?:\s+(?:something|anything))?"
+    r"|think\s+(?:hard|harder)(?:\s+(?:about\s+)?(?:something|anything))?"
+    r")[\s.!?]*$",
+    re.IGNORECASE,
+)
+
+# Inline Deep Search triggers ("Hey Jarvis, deep search ...", "Hey Jarvis, research ...", "Hey Jarvis, think hard about ...")
+_DEEP_PREFIX_RE = re.compile(
+    r"^(?P<prefix>"
+    r"(?:do\s+a\s+)?deep\s+(?:search|lookup|google)(?:\s+(?:for|on|about))?"
+    r"|research(?:\s+(?:about|for|on))?"
+    r"|think\s+(?:hard|harder|deeper)\s+(?:about|on)"
+    r"|dig\s+deeper\s+(?:into|on|about)"
+    r")(?:\b[\s,.:;!?-]*(?P<query>.*))?$",
+    re.IGNORECASE,
+)
+
+# Bare / "something" chime-wait triggers for Fast Lookup
 _AWAIT_QUERY_RE = re.compile(
     r"^(?P<prefix>"
     r"look\s+(?:something|anything|a\s+thing)\s+up"
@@ -87,7 +223,7 @@ _AWAIT_QUERY_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Explicit inline query triggers
+# Inline Fast Lookup triggers
 _LOOKUP_PREFIX_RE = re.compile(
     r"^(?P<prefix>"
     r"look\s*up(?:\s+for\s+me)?"
@@ -116,14 +252,12 @@ def find_safe_sentence_break(buf: str, *, min_chars: int = 28) -> int:
         end_idx = m.end()
         if end_idx < min_chars:
             continue
-        # Don't break inside decimals/IPs like "3.5" or abbreviations like "Vol." / "U.S."
         if m.group(0) == ".":
             if end_idx < len(s) and s[end_idx : end_idx + 1].isdigit():
                 continue
             prefix_slice = s[:end_idx].rstrip()
             if _ABBREV_END_RE.search(prefix_slice):
                 continue
-        # Require following whitespace so we don't cut off an unfinished abbreviation at chunk tail
         if end_idx < len(s) and s[end_idx].isspace():
             return end_idx
     return -1
@@ -173,7 +307,9 @@ def _strip_trailing_fillers(text: str) -> str:
     return out
 
 
-def _canonical_prefix(raw_prefix: str) -> str:
+def _canonical_prefix(raw_prefix: str, *, deep: bool = False) -> str:
+    if deep:
+        return "deep search"
     low = re.sub(r"\s+", " ", str(raw_prefix or "").strip().lower())
     if "google" in low:
         return "google"
@@ -183,7 +319,24 @@ def _canonical_prefix(raw_prefix: str) -> str:
 
 
 def extract_lookup_query(transcript: str, wake_word: str = "hey jarvis") -> tuple[str, str] | None:
-    """Return ``(prefix, query)`` if transcript matches an explicit lookup trigger, else None."""
+    """Return ``(prefix, query)`` if transcript matches any explicit fast or deep lookup trigger."""
+    parsed = parse_lookup_voice_command(transcript, wake_word=wake_word)
+    if not parsed:
+        return None
+    return str(parsed.get("prefix") or "look up"), str(parsed.get("query") or "")
+
+
+def parse_lookup_voice_command(transcript: str, wake_word: str = "hey jarvis") -> dict[str, Any] | None:
+    """Parse explicit Jarvis fast lookup, deep search, and 'think harder' follow-up commands.
+
+    Returns one of:
+      - ``{"action": "deep_followup", "prefix": "think harder", "query": "", "deep": True}``
+      - ``{"action": "await_deep_query", "prefix": "deep search", "query": "", "deep": True}``
+      - ``{"action": "deep_query", "prefix": ..., "query": ..., "deep": True}``
+      - ``{"action": "await_query", "prefix": ..., "query": "", "deep": False}``
+      - ``{"action": "query", "prefix": ..., "query": ..., "deep": False}``
+      - ``None`` when transcript is not a web lookup command.
+    """
     tail = _strip_leading_wake(transcript, wake_word=wake_word)
     if not tail:
         return None
@@ -191,14 +344,60 @@ def extract_lookup_query(transcript: str, wake_word: str = "hey jarvis") -> tupl
     if not tail:
         return None
 
-    # 1. Check bare / "something" chime-wait phrasing first (handles "look something up for me please",
-    #    "google something real quick", "search for something", etc.)
-    trimmed_for_await = _strip_trailing_fillers(tail)
-    m_await = _AWAIT_QUERY_RE.match(trimmed_for_await)
-    if m_await:
-        return _canonical_prefix(m_await.group("prefix") or "look up"), ""
+    trimmed = _strip_trailing_fillers(tail)
 
-    # 2. Check inline query triggers ("look up ...", "google ...", "search ...", "ask gemini ...")
+    # 1. Explicit follow-up escalation ("Hey Jarvis, think harder", "dig deeper on that", "double check that")
+    if _DEEP_FOLLOWUP_RE.match(trimmed):
+        return {
+            "action": "deep_followup",
+            "prefix": "think harder",
+            "query": "",
+            "deep": True,
+        }
+
+    # 2. Bare / "something" Deep Search chime-wait triggers
+    m_await_deep = _AWAIT_DEEP_QUERY_RE.match(trimmed)
+    if m_await_deep:
+        return {
+            "action": "await_deep_query",
+            "prefix": "deep search",
+            "query": "",
+            "deep": True,
+        }
+
+    # 3. Inline Deep Search ("Hey Jarvis, deep search ...", "research ...", "think hard about ...")
+    m_deep = _DEEP_PREFIX_RE.match(tail)
+    if m_deep:
+        prefix = re.sub(r"\s+", " ", str(m_deep.group("prefix") or "deep search").strip().lower())
+        query = str(m_deep.group("query") or "").strip()
+        query = re.sub(r"^(?:um|uh|like)\b[\s,.:;!?-]+", "", query, flags=re.IGNORECASE).strip()
+        query = _strip_trailing_fillers(query)
+        query = re.sub(r"\s+", " ", query).strip()
+        if not re.sub(r"[^a-z0-9]+", "", query.lower()):
+            return {
+                "action": "await_deep_query",
+                "prefix": "deep search",
+                "query": "",
+                "deep": True,
+            }
+        return {
+            "action": "deep_query",
+            "prefix": prefix,
+            "query": query,
+            "deep": True,
+        }
+
+    # 4. Bare / "something" Fast Lookup chime-wait triggers
+    m_await = _AWAIT_QUERY_RE.match(trimmed)
+    if m_await:
+        return {
+            "action": "await_query",
+            "prefix": _canonical_prefix(m_await.group("prefix") or "look up"),
+            "query": "",
+            "deep": False,
+        }
+
+    # 5. Inline Fast Lookup ("look up ...", "google ...", "search ...", "ask gemini ...")
     m = _LOOKUP_PREFIX_RE.match(tail)
     if not m:
         return None
@@ -207,33 +406,18 @@ def extract_lookup_query(transcript: str, wake_word: str = "hey jarvis") -> tupl
     query = re.sub(r"^(?:um|uh|like)\b[\s,.:;!?-]+", "", query, flags=re.IGNORECASE).strip()
     query = _strip_trailing_fillers(query)
     query = re.sub(r"\s+", " ", query).strip()
-    return prefix, query
-
-
-def parse_lookup_voice_command(transcript: str, wake_word: str = "hey jarvis") -> dict[str, Any] | None:
-    """Parse an explicit Jarvis web lookup command.
-
-    Returns:
-      - ``{"action": "query", "prefix": ..., "query": ...}`` when a query follows the prefix.
-      - ``{"action": "await_query", "prefix": ..., "query": ""}`` for bare / "something" triggers
-        so the voice engine opens an extended run-on follow-up listening window.
-      - ``None`` when the transcript is not an explicit lookup command.
-    """
-    parsed = extract_lookup_query(transcript, wake_word=wake_word)
-    if parsed is None:
-        return None
-    prefix, query = parsed
-    alnum_q = re.sub(r"[^a-z0-9]+", "", query.lower())
-    if not alnum_q:
+    if not re.sub(r"[^a-z0-9]+", "", query.lower()):
         return {
             "action": "await_query",
             "prefix": _canonical_prefix(prefix),
             "query": "",
+            "deep": False,
         }
     return {
         "action": "query",
         "prefix": prefix,
         "query": query,
+        "deep": False,
     }
 
 
@@ -368,7 +552,37 @@ def _local_now(now_local: datetime | None = None, tz_name: str = DEFAULT_TIMEZON
     return datetime.now()
 
 
-def _format_user_query_text(query: str, alt_queries: Sequence[str] = ()) -> str:
+def _format_user_query_text(
+    query: str,
+    *,
+    alt_queries: Sequence[str] = (),
+    prior_turns: Sequence[dict[str, Any]] = (),
+    escalate_from: dict[str, Any] | None = None,
+) -> str:
+    blocks: list[str] = []
+    if escalate_from:
+        orig_q = str(escalate_from.get("query") or query).strip()
+        prev_a = str(escalate_from.get("answer") or "").strip()
+        blocks.append(
+            "The user asked this question a moment ago and requested a DEEPER, more carefully verified answer "
+            "('think harder' / 'dig deeper'):\n"
+            f"Original question: {orig_q}\n"
+            f"Quick answer already given: {prev_a}\n\n"
+            "Verify across multiple live sources, resolve any gaps or vagueness, include concrete confirmed "
+            "details (exact dates, venues, numbers, or nuances), and deliver a clear spoken answer."
+        )
+        return "\n\n".join(blocks)
+
+    if prior_turns:
+        ctx_lines = ["Recent conversation context (use only if the new question refers back to it):"]
+        for t in prior_turns[-2:]:
+            pq = str(t.get("query") or "").strip()
+            pa = str(t.get("answer") or "").strip()
+            if pq and pa:
+                ctx_lines.append(f"- User asked: {pq} | Jarvis answered: {pa}")
+        if len(ctx_lines) > 1:
+            blocks.append("\n".join(ctx_lines))
+
     dedup_alts: list[str] = []
     q_norm = re.sub(r"\s+", " ", query.strip().lower())
     for cand in alt_queries:
@@ -382,8 +596,10 @@ def _format_user_query_text(query: str, alt_queries: Sequence[str] = ()) -> str:
         ]
         for idx, alt in enumerate(dedup_alts[:2], start=2):
             lines.append(f"{idx}. {alt}")
-        return "\n".join(lines)
-    return query.strip()
+        blocks.append("\n".join(lines))
+    else:
+        blocks.append(query.strip())
+    return "\n\n".join(blocks)
 
 
 def _build_system_instruction(
@@ -391,19 +607,25 @@ def _build_system_instruction(
     *,
     location: str = DEFAULT_LOCATION,
     tz_name: str = DEFAULT_TIMEZONE,
+    deep: bool = False,
 ) -> str:
     stamp = now_dt.strftime("%A, %B %d, %Y at %I:%M %p").replace(" 0", " ")
+    length_guide = (
+        "Answer in 3 to 5 clear, thorough, well-verified spoken sentences (roughly 55 to 110 words) "
+        "cross-checking multiple live sources for exact dates, numbers, venues, or caveats."
+        if deep
+        else "Answer directly in 1 to 3 short, relaxed, conversational spoken sentences (roughly 20 to 55 words)."
+    )
     return (
         f"You are Jarvis, a concise, natural-sounding voice assistant in a home gym. "
         f"Current local date and time: {stamp} ({tz_name}). "
         f"Default user location if unspecified: {location}. "
         f"Use live Google Search whenever a question involves weather, dates, current events, sports, "
         f"release dates, prices, hours, or verifiable facts. "
-        f"Answer directly in 1 to 3 short, relaxed, conversational spoken sentences (roughly 20 to 55 words) "
-        f"ready to be heard over a room speaker. "
-        f"Use everyday contractions, Fahrenheit and US imperial units unless metric was asked, and "
-        f"plain spoken language. Never use markdown, bullet points, URLs, source citations, "
-        f"or robotic filler like 'Based on my search' or 'As an AI'. "
+        f"{length_guide} "
+        f"Your response will be read aloud on a room speaker: use everyday contractions, Fahrenheit and "
+        f"US imperial units unless metric was asked, and plain spoken language. Never use markdown, bullet "
+        f"points, asterisks, URLs, source citations, or robotic filler like 'Based on my search' or 'As an AI'. "
         f"If two speech-to-text candidates are provided, silently infer the intended question from "
         f"context without mentioning transcription errors. "
         f"If you genuinely cannot verify a current fact, say so plainly in one short sentence."
@@ -439,7 +661,7 @@ def _build_lookup_payload(
     tz_name: str = DEFAULT_TIMEZONE,
     include_thinking_zero: bool = True,
 ) -> dict[str, Any]:
-    sys_prompt = _build_system_instruction(now_dt, location=location, tz_name=tz_name)
+    sys_prompt = _build_system_instruction(now_dt, location=location, tz_name=tz_name, deep=False)
     user_text = _format_user_query_text(query, alt_queries=alt_queries)
     gen_cfg: dict[str, Any] = {
         "temperature": 0.2,
@@ -488,7 +710,7 @@ def run_voice_web_lookup(
     location: str = DEFAULT_LOCATION,
     voice: str = LOOKUP_TTS_VOICE,
 ) -> dict[str, Any]:
-    """Execute a 2-step grounded Gemini Flash text lookup (used as automatic fallback for Live)."""
+    """Execute a 2-step grounded Gemini Flash text lookup (non-streaming fallback)."""
     t0 = time.perf_counter()
     clean_q = re.sub(r"\s+", " ", str(query or "").strip())
     if not clean_q:
@@ -651,30 +873,53 @@ def run_voice_web_lookup(
     }
 
 
+def _extract_non_thought_chunk_text(chunk: Any) -> str:
+    """Extract ONLY visible (non-thought) text from a Gemini streaming response chunk."""
+    cands = getattr(chunk, "candidates", None) or []
+    if cands:
+        out: list[str] = []
+        for c in cands:
+            cnt = getattr(c, "content", None)
+            for p in (getattr(cnt, "parts", None) or []):
+                if getattr(p, "thought", False):
+                    continue
+                t = getattr(p, "text", None) or ""
+                if t:
+                    out.append(str(t))
+        return "".join(out)
+    return str(getattr(chunk, "text", None) or "")
+
+
 def run_voice_streaming_lookup(
     query: str,
     *,
     alt_queries: Sequence[str] = (),
     secrets_path: Path | None = None,
     on_sentence: Callable[[str], bool] | None = None,
+    on_before_first_sentence: Callable[[], None] | None = None,
     on_pcm_segment: Callable[[np.ndarray, int], None] | None = None,
-    timeout_sec: float = DEFAULT_TIMEOUT_SEC,
+    timeout_sec: float | None = None,
     now_local: datetime | None = None,
     location: str = DEFAULT_LOCATION,
     voice: str = "",
-    stream_chunks_fn: Callable[[str, str, float], Sequence[str]] | None = None,
+    deep: bool = False,
+    prior_turns: Sequence[dict[str, Any]] = (),
+    escalate_from: dict[str, Any] | None = None,
+    history: LookupHistory | None = None,
+    stream_chunks_fn: Callable[[str, str, str, bool, float], Sequence[str]] | None = None,
     live_fallback_fn: Callable[..., dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Stream `gemini-flash-latest` + Google Search sentence-by-sentence into unified TTS (ElevenLabs Brian).
+    """Stream Gemini + Google Search sentence-by-sentence into unified TTS (ElevenLabs Brian).
 
-    Fires `on_sentence(clean_sentence)` the instant each complete sentence finishes streaming
-    (skipping abbreviations like 'Vol. 28'), delivering ~3.8-4.5s Denon WAV start time in Jarvis's
-    native ElevenLabs Brian voice. If `on_sentence` returns False before any sentence plays (e.g.,
-    ElevenLabs quota exhausted), automatically falls back to `gemini-4-live` (`Umbriel`) so Jarvis
-    never goes silent.
+    - Fast mode (`deep=False`): `gemini-flash-latest` with `thinking_budget=0` (~3.8-4.5s Denon start).
+    - Deep mode (`deep=True`): `gemini-pro-latest` with full Thinking (`max_output_tokens=4096`,
+      thought parts filtered out) and automatic fallback to `gemini-flash-latest` (with Thinking) if
+      Pro errors before outputting any text. Calls `on_before_first_sentence()` right before Sentence 1
+      plays so `room_voice.py` can smoothly re-duck the Denon after playing music during Pro's think phase.
     """
     t0 = time.perf_counter()
-    clean_q = re.sub(r"\s+", " ", str(query or "").strip())
+    eff_query = str((escalate_from or {}).get("query") or query or "").strip()
+    clean_q = re.sub(r"\s+", " ", eff_query).strip()
     if not clean_q:
         return {
             "ok": False,
@@ -701,43 +946,62 @@ def run_voice_streaming_lookup(
             "error": "missing_api_key",
         }
 
+    eff_timeout = float(timeout_sec if timeout_sec is not None else (DEFAULT_DEEP_TIMEOUT_SEC if deep else DEFAULT_TIMEOUT_SEC))
+    primary_model = DEEP_LOOKUP_MODEL if deep else LOOKUP_MODEL
+    max_total_chars = MAX_DEEP_SPOKEN_CHARS if deep else MAX_SPOKEN_CHARS
     now_dt = _local_now(now_local)
-    sys_instruction = _build_system_instruction(now_dt, location=location)
-    user_text = _format_user_query_text(clean_q, alt_queries=alt_queries)
+    sys_instruction = _build_system_instruction(now_dt, location=location, deep=deep)
+    user_text = _format_user_query_text(
+        clean_q,
+        alt_queries=alt_queries,
+        prior_turns=prior_turns,
+        escalate_from=escalate_from,
+    )
 
-    def _iter_live_stream() -> Any:
+    def _iter_model_stream(model_id: str, use_thinking: bool) -> Any:
         from google import genai  # type: ignore[import-untyped]
         from google.genai import types  # type: ignore[import-untyped]
 
         client = genai.Client(api_key=api_key)
+        cfg_kwargs: dict[str, Any] = {
+            "system_instruction": sys_instruction,
+            "tools": [types.Tool(google_search=types.GoogleSearch())],
+            "temperature": 0.2,
+            # Thinking models count thought tokens toward max_output_tokens; 4096 prevents Pro starvation.
+            "max_output_tokens": 4096 if use_thinking else 240,
+        }
+        if not use_thinking:
+            cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
         for ch in client.models.generate_content_stream(
-            model=LOOKUP_MODEL,
+            model=model_id,
             contents=user_text,
-            config=types.GenerateContentConfig(
-                system_instruction=sys_instruction,
-                tools=[types.Tool(google_search=types.GoogleSearch())],
-                temperature=0.2,
-                max_output_tokens=240,
-                thinking_config=types.ThinkingConfig(thinking_budget=0),
-            ),
+            config=types.GenerateContentConfig(**cfg_kwargs),
         ):
-            txt = getattr(ch, "text", None) or ""
+            txt = _extract_non_thought_chunk_text(ch)
             if txt:
-                yield str(txt)
+                yield txt
 
     emitted_sents: list[str] = []
     full_parts: list[str] = []
     pending = ""
     s1_ms: int | None = None
     tts_failed_first = False
+    before_fired = False
+    used_model = primary_model
 
     def _emit_sentence(raw_piece: str) -> None:
-        nonlocal s1_ms, tts_failed_first
-        clean_s = sanitize_lookup_speech(raw_piece, max_chars=260)
+        nonlocal s1_ms, tts_failed_first, before_fired
+        clean_s = sanitize_lookup_speech(raw_piece, max_chars=300)
         if not clean_s:
             return
         if s1_ms is None:
             s1_ms = int(round((time.perf_counter() - t0) * 1000.0))
+        if not before_fired and callable(on_before_first_sentence):
+            before_fired = True
+            try:
+                on_before_first_sentence()
+            except Exception as exc:
+                LOG.debug("on_before_first_sentence error: %s", exc)
         if callable(on_sentence):
             ok_sent = False
             try:
@@ -750,11 +1014,13 @@ def run_voice_streaming_lookup(
             elif not emitted_sents:
                 tts_failed_first = True
 
-    try:
+    def _consume_stream(model_id: str, use_thinking: bool) -> None:
+        nonlocal pending, used_model
+        used_model = model_id
         chunk_iter = (
-            stream_chunks_fn(sys_instruction, user_text, float(timeout_sec))
+            stream_chunks_fn(model_id, sys_instruction, user_text, use_thinking, eff_timeout)
             if stream_chunks_fn is not None
-            else _iter_live_stream()
+            else _iter_model_stream(model_id, use_thinking)
         )
         for piece in chunk_iter:
             if not piece:
@@ -773,55 +1039,63 @@ def run_voice_streaming_lookup(
                 break
         if pending.strip() and callable(on_sentence) and not tts_failed_first:
             _emit_sentence(pending)
-    except Exception as exc:
-        dt_ms = int(round((time.perf_counter() - t0) * 1000.0))
-        LOG.warning("Voice streaming Flash lookup failed (%d ms) for %r: %s", dt_ms, clean_q, exc)
-        if emitted_sents:
-            full_clean = sanitize_lookup_speech(" ".join(emitted_sents))
-            preview = full_clean if len(full_clean) <= 110 else (full_clean[:107].rstrip() + "…")
-            return {
-                "ok": True,
-                "query": clean_q,
-                "speech": "",
-                "handledAudio": True,
-                "ackText": f"🌐 {preview}",
-                "latencyMs": dt_ms,
-                "model": LOOKUP_MODEL,
-            }
-        # Network/API error before speaking -> try Live fallback, else return honest spoken error
-        if live_fallback_fn is not None or callable(on_pcm_segment):
-            fb = (live_fallback_fn or run_voice_live_lookup)(
-                clean_q,
-                alt_queries=alt_queries,
-                secrets_path=secrets_path,
-                on_pcm_segment=on_pcm_segment,
-                now_local=now_local,
-                location=location,
-            )
-            if isinstance(fb, dict) and fb.get("ok"):
-                return fb
-        is_to = "timed out" in str(exc).lower()
-        return {
-            "ok": False,
-            "query": clean_q,
-            "speech": (
-                "That lookup timed out. Try asking again in a second."
-                if is_to
-                else "I couldn't reach the internet lookup right now."
-            ),
-            "ackText": "✗ Lookup error",
-            "voice": voice,
-            "rawNumbers": True,
-            "noCache": True,
-            "singleTake": True,
-            "latencyMs": dt_ms,
-            "error": "timeout" if is_to else str(exc)[:120],
-        }
+            pending = ""
 
-    # If ElevenLabs TTS failed on sentence 1 (e.g., quota exhausted), fall back smoothly to Gemini 4 Live Umbriel
+    try:
+        _consume_stream(primary_model, use_thinking=deep)
+        # If Pro returned zero visible text (e.g., transient safety/empty stop), retry once on Flash w/ Thinking
+        if deep and not emitted_sents and not "".join(full_parts).strip() and not tts_failed_first:
+            LOG.warning("Deep Search (%s) returned empty text for %r -> retrying with %s (thinking)", primary_model, clean_q, LOOKUP_MODEL)
+            pending = ""
+            full_parts.clear()
+            _consume_stream(LOOKUP_MODEL, use_thinking=True)
+    except Exception as exc:
+        if deep and not emitted_sents and not tts_failed_first:
+            LOG.warning("Deep Search (%s) error for %r (%s) -> retrying with %s (thinking)", primary_model, clean_q, exc, LOOKUP_MODEL)
+            try:
+                pending = ""
+                full_parts.clear()
+                _consume_stream(LOOKUP_MODEL, use_thinking=True)
+            except Exception as exc2:
+                exc = exc2
+        if not emitted_sents and not "".join(full_parts).strip():
+            dt_ms = int(round((time.perf_counter() - t0) * 1000.0))
+            LOG.warning("Voice streaming lookup failed (%d ms, deep=%s) for %r: %s", dt_ms, deep, clean_q, exc)
+            if not deep and (live_fallback_fn is not None or callable(on_pcm_segment)):
+                fb = (live_fallback_fn or run_voice_live_lookup)(
+                    clean_q,
+                    alt_queries=alt_queries,
+                    secrets_path=secrets_path,
+                    on_pcm_segment=on_pcm_segment,
+                    now_local=now_local,
+                    location=location,
+                )
+                if isinstance(fb, dict) and fb.get("ok"):
+                    if history is not None and fb.get("transcript"):
+                        history.record(clean_q, str(fb["transcript"]), model=str(fb.get("model") or ""), deep=False)
+                    return fb
+            is_to = "timed out" in str(exc).lower()
+            return {
+                "ok": False,
+                "query": clean_q,
+                "speech": (
+                    "That lookup timed out. Try asking again in a second."
+                    if is_to
+                    else "I couldn't reach the internet lookup right now."
+                ),
+                "ackText": "✗ Lookup error",
+                "voice": voice,
+                "rawNumbers": True,
+                "noCache": True,
+                "singleTake": True,
+                "latencyMs": dt_ms,
+                "error": "timeout" if is_to else str(exc)[:120],
+            }
+
+    # If ElevenLabs TTS failed on sentence 1 (e.g. quota exhausted), fall back smoothly to Gemini 4 Live Umbriel
     if tts_failed_first and not emitted_sents and (live_fallback_fn is not None or callable(on_pcm_segment)):
         LOG.warning("Voice streaming lookup TTS failed on sent-1 -> falling back to Gemini Live (Umbriel)")
-        return (live_fallback_fn or run_voice_live_lookup)(
+        fb_live = (live_fallback_fn or run_voice_live_lookup)(
             clean_q,
             alt_queries=alt_queries,
             secrets_path=secrets_path,
@@ -829,9 +1103,12 @@ def run_voice_streaming_lookup(
             now_local=now_local,
             location=location,
         )
+        if history is not None and isinstance(fb_live, dict) and fb_live.get("ok") and fb_live.get("transcript"):
+            history.record(clean_q, str(fb_live["transcript"]), model=str(fb_live.get("model") or ""), deep=deep)
+        return fb_live
 
     dt_ms = int(round((time.perf_counter() - t0) * 1000.0))
-    full_speech = sanitize_lookup_speech("".join(full_parts))
+    full_speech = sanitize_lookup_speech("".join(full_parts), max_chars=max_total_chars)
     if not full_speech and not emitted_sents:
         return {
             "ok": False,
@@ -847,9 +1124,15 @@ def run_voice_streaming_lookup(
         }
 
     final_txt = full_speech or " ".join(emitted_sents)
+    if history is not None and final_txt:
+        history.record(clean_q, final_txt, model=used_model, deep=deep)
+
+    icon = "🧠" if deep else "🌐"
     preview = final_txt if len(final_txt) <= 110 else (final_txt[:107].rstrip() + "…")
     LOG.info(
-        "Voice streaming Flash lookup OK (s1=%sms, total=%dms, sents=%d, q=%r) -> %r",
+        "Voice streaming lookup OK (deep=%s, model=%s, s1=%sms, total=%dms, sents=%d, q=%r) -> %r",
+        deep,
+        used_model,
         s1_ms if s1_ms is not None else dt_ms,
         dt_ms,
         len(emitted_sents),
@@ -858,11 +1141,12 @@ def run_voice_streaming_lookup(
     )
     return {
         "ok": True,
+        "deep": bool(deep),
         "query": clean_q,
         "speech": "" if emitted_sents else final_txt,
         "transcript": final_txt,
         "handledAudio": bool(emitted_sents),
-        "ackText": f"🌐 {preview}",
+        "ackText": f"{icon} {preview}",
         "voice": voice,
         "rawNumbers": True,
         "noCache": True,
@@ -870,7 +1154,7 @@ def run_voice_streaming_lookup(
         "splitSentences": True,
         "s1Ms": s1_ms if s1_ms is not None else dt_ms,
         "latencyMs": dt_ms,
-        "model": LOOKUP_MODEL,
+        "model": used_model,
     }
 
 
@@ -918,7 +1202,7 @@ def _run_gemini_live_once(
         transcript_parts: list[str] = []
         seg_text = ""
         web_queries: list[str] = []
-        min_seg_bytes = int(24_000 * 2 * 1.8)  # >= 1.8 s before sentence flush so clips never stutter
+        min_seg_bytes = int(24_000 * 2 * 1.8)
 
         def _flush_segment() -> None:
             nonlocal seg_buf, seg_text, segments_emitted
@@ -966,7 +1250,6 @@ def _run_gemini_live_once(
                             seg_buf.extend(data)
                             all_pcm.extend(data)
                             total_bytes += len(data)
-                # Flush sentence segment early so Cube/Denon starts speaking while next sentence streams
                 if (
                     callable(on_pcm_segment)
                     and len(seg_buf) >= min_seg_bytes
@@ -1010,13 +1293,7 @@ def run_voice_live_lookup(
     live_runner_fn: Callable[..., dict[str, Any]] | None = None,
     fallback_lookup_fn: Callable[..., dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Single-shot Gemini Live (`Umbriel` + Google Search) lookup with automatic Flash+TTS fallback.
-
-    When ``on_pcm_segment`` is supplied, streams sentence-aligned 24 kHz float32 PCM directly to the
-    room speaker queue and returns ``{"handledAudio": True, ...}`` so `room_voice.py` does not
-    re-synthesize text. If Live fails before emitting any audio, falls back cleanly to
-    `run_voice_web_lookup` (`gemini-flash-latest` + TTS).
-    """
+    """Single-shot Gemini Live (`Umbriel` + Google Search) lookup (automatic fallback if ElevenLabs fails)."""
     clean_q = re.sub(r"\s+", " ", str(query or "").strip())
     if not clean_q:
         return {
@@ -1041,7 +1318,7 @@ def run_voice_live_lookup(
         )
 
     now_dt = _local_now(now_local)
-    sys_instruction = _build_system_instruction(now_dt, location=location)
+    sys_instruction = _build_system_instruction(now_dt, location=location, deep=False)
     user_text = _format_user_query_text(clean_q, alt_queries=alt_queries)
     runner = live_runner_fn or _run_gemini_live_once
     model = resolve_best_live_model(api_key) if live_runner_fn is None else LIVE_MODEL_PREFERENCE[0]
@@ -1078,7 +1355,7 @@ def run_voice_live_lookup(
                 clean_q,
                 preview,
             )
-            out: dict[str, Any] = {
+            return {
                 "ok": True,
                 "query": clean_q,
                 "model": str(res.get("model") or model),
@@ -1096,13 +1373,11 @@ def run_voice_live_lookup(
                 "searchQueries": list(res.get("searchQueries") or []),
                 "ackText": f"🌐 {preview}" if preview else f"🌐 {clean_q[:72]}",
             }
-            return out
         LOG.warning("Voice Live lookup returned empty/non-ok (%s) -> falling back to Flash text", res)
     except Exception as exc:
         LOG.warning("Voice Live lookup (%s) failed for %r (%s) -> falling back to Flash text", model, clean_q, exc)
 
     if emitted_any:
-        # Partial audio already played; don't double-speak from fallback
         return {
             "ok": True,
             "query": clean_q,

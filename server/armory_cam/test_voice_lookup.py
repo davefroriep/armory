@@ -219,7 +219,9 @@ class TestVoiceLookupSanitizerAndApi(unittest.TestCase):
 
         sent_log: list[str] = []
 
-        def fake_stream(sys_p: str, usr_p: str, to: float):
+        def fake_stream(model_id: str, sys_p: str, usr_p: str, use_thinking: bool, to: float):
+            self.assertEqual(model_id, vl.LOOKUP_MODEL)
+            self.assertFalse(use_thinking)
             yield "Big Bootie Mix Vol. "
             yield "28 isn't dated yet. "
             yield "They usually premiere at Big Bootie Land in May."
@@ -317,6 +319,120 @@ class TestVoiceLookupSanitizerAndApi(unittest.TestCase):
         self.assertEqual(res["error"], "timeout")
         self.assertIn("timed out", res["speech"].lower())
 
+    def test_deep_search_parsing_rotation_history_and_pro_fallback(self) -> None:
+        # 1) Deep Search parsing: follow-up, bare chime, and inline deep queries
+        for raw in (
+            "Hey Jarvis, think harder",
+            "Hey Jarvis, think harder about that",
+            "Hey Jarvis, dig deeper",
+            "Hey Jarvis, dig deeper on that",
+            "Hey Jarvis, double check that",
+            "Hey Jarvis, do a deep search on that please",
+            "Hey Jarvis, verify that",
+        ):
+            with self.subTest(followup=raw):
+                res = vl.parse_lookup_voice_command(raw, wake_word="hey jarvis")
+                self.assertIsNotNone(res)
+                assert res is not None
+                self.assertEqual(res["action"], "deep_followup")
+                self.assertTrue(res["deep"])
+
+        for raw in (
+            "Hey Jarvis, deep search",
+            "Hey Jarvis, do a deep search",
+            "Hey Jarvis, deep search something for me please",
+            "Hey Jarvis, research something",
+            "Hey Jarvis, deep lookup",
+        ):
+            with self.subTest(await_deep=raw):
+                res = vl.parse_lookup_voice_command(raw, wake_word="hey jarvis")
+                self.assertIsNotNone(res)
+                assert res is not None
+                self.assertEqual(res["action"], "await_deep_query")
+                self.assertTrue(res["deep"])
+
+        for raw, exp_q in (
+            ("Hey Jarvis, deep search when is Big Bootie Mix 28 dropping", "when is Big Bootie Mix 28 dropping"),
+            ("Hey Jarvis, do a deep search on creatine monohydrate vs HCL", "creatine monohydrate vs HCL"),
+            ("Hey Jarvis, research Norwegian 4 by 4 heart rate targets", "Norwegian 4 by 4 heart rate targets"),
+            ("Hey Jarvis, think hard about RTX 5060 Ti 16 GB vs 4070", "RTX 5060 Ti 16 GB vs 4070"),
+        ):
+            with self.subTest(deep_q=raw):
+                res = vl.parse_lookup_voice_command(raw, wake_word="hey jarvis")
+                self.assertIsNotNone(res)
+                assert res is not None
+                self.assertEqual(res["action"], "deep_query")
+                self.assertTrue(res["deep"])
+                self.assertEqual(res["query"], exp_q)
+
+        # 2) Rotating Beat-1 acks never repeat back-to-back and cover full pools
+        fast_seq = [vl.pick_lookup_ack_phrase(deep=False) for _ in range(len(vl.LOOKUP_ACK_PHRASES) + 2)]
+        self.assertEqual(set(fast_seq[: len(vl.LOOKUP_ACK_PHRASES)]), set(vl.LOOKUP_ACK_PHRASES))
+        for a, b in zip(fast_seq, fast_seq[1:]):
+            self.assertNotEqual(a, b)
+
+        deep_seq = [vl.pick_lookup_ack_phrase(deep=True) for _ in range(len(vl.DEEP_LOOKUP_ACK_PHRASES) + 2)]
+        self.assertEqual(set(deep_seq[: len(vl.DEEP_LOOKUP_ACK_PHRASES)]), set(vl.DEEP_LOOKUP_ACK_PHRASES))
+        for a, b in zip(deep_seq, deep_seq[1:]):
+            self.assertNotEqual(a, b)
+
+        # 3) LookupHistory 5-minute TTL + recent_context
+        hist = vl.LookupHistory(ttl_sec=300.0, max_items=3)
+        self.assertIsNone(hist.latest(now_mono=100.0))
+        hist.record("weather tomorrow", "Sunny and 45 degrees.", model="gemini-flash-latest", deep=False, now_mono=100.0)
+        self.assertEqual(hist.latest(now_mono=250.0)["query"], "weather tomorrow")  # type: ignore[index]
+        self.assertIsNone(hist.latest(now_mono=405.0))  # expired after >300s
+
+        # 4) Thought-chunk stripper ignores part.thought == True
+        class _P:
+            def __init__(self, text: str, thought: bool = False) -> None:
+                self.text = text
+                self.thought = thought
+
+        class _C:
+            def __init__(self, parts: list[_P]) -> None:
+                self.content = type("Cnt", (), {"parts": parts})()
+
+        fake_chunk = type("Ch", (), {"candidates": [_C([_P("internal chain of thought", True), _P("Visible answer.", False)])]})()
+        self.assertEqual(vl._extract_non_thought_chunk_text(fake_chunk), "Visible answer.")
+
+        # 5) Deep Search uses gemini-pro-latest + thinking, fires on_before_first_sentence, and falls back to Flash if Pro errors
+        events: list[str] = []
+        seen_models: list[tuple[str, bool, str]] = []
+
+        def fake_deep_stream(model_id: str, sys_p: str, usr_p: str, use_thinking: bool, to: float):
+            seen_models.append((model_id, use_thinking, usr_p))
+            if model_id == vl.DEEP_LOOKUP_MODEL:
+                raise RuntimeError("pro transient 503")
+            yield "Big Bootie Mix Volume 28 premieres May 15, 2027. "
+            yield "It debuts live in Chicago."
+
+        with tempfile.TemporaryDirectory() as td:
+            sec = Path(td) / "tts_secrets.json"
+            sec.write_text(json.dumps({"geminiKey": "test-fake-key"}), encoding="utf-8")
+            hist2 = vl.LookupHistory()
+            res_deep = vl.run_voice_streaming_lookup(
+                "big bootie mix 28",
+                secrets_path=sec,
+                deep=True,
+                escalate_from={"query": "when does big bootie mix 28 drop", "answer": "Probably May."},
+                history=hist2,
+                on_before_first_sentence=lambda: events.append("reduck"),
+                on_sentence=lambda s: (events.append(f"tts:{s}") or True),
+                stream_chunks_fn=fake_deep_stream,
+            )
+            self.assertTrue(res_deep["ok"])
+            self.assertTrue(res_deep["deep"])
+            self.assertTrue(res_deep["handledAudio"])
+            self.assertEqual(seen_models[0][0], vl.DEEP_LOOKUP_MODEL)
+            self.assertTrue(seen_models[0][1])
+            self.assertIn("Quick answer already given: Probably May.", seen_models[0][2])
+            self.assertEqual(seen_models[1][0], vl.LOOKUP_MODEL)
+            self.assertTrue(seen_models[1][1])
+            self.assertEqual(events[0], "reduck")
+            self.assertTrue(events[1].startswith("tts:Big Bootie Mix Volume 28"))
+            self.assertEqual(hist2.latest()["query"], "when does big bootie mix 28 drop")  # type: ignore[index]
+
 
 class TestVoiceLookupRoomIntegration(unittest.TestCase):
     def test_one_breath_and_bare_await_lookup_flow(self) -> None:
@@ -385,7 +501,7 @@ class TestVoiceLookupRoomIntegration(unittest.TestCase):
                 self.assertEqual(seen_calls[0][0], "what's tomorrow's weather in Toms River")
                 self.assertEqual(seen_calls[0][1], ("what's tomorrow's weather in Tom's River",))
                 self.assertEqual(len(spoken), 2)
-                self.assertEqual(spoken[0][0], vl.LOOKUP_ACK_SPEECH)
+                self.assertIn(spoken[0][0], vl.LOOKUP_ACK_PHRASES)
                 self.assertEqual(spoken[1][0], "Tomorrow in Toms River will be 45 degrees and sunny.")
                 self.assertTrue(spoken[1][2])   # raw_numbers=True
                 self.assertFalse(spoken[1][3])  # cache=False
@@ -431,6 +547,93 @@ class TestVoiceLookupRoomIntegration(unittest.TestCase):
                     rescue_score=0.98,
                 )
                 self.assertFalse(ent_chatter["emitted"])
+
+                # 5) "Hey Jarvis, think harder" with empty history speaks clean fallback
+                spoken.clear()
+                svc._lookup_history.clear()
+                ent_no_hist = svc.voice._emit_transcript(
+                    "Hey Jarvis, think harder",
+                    latency_ms=210,
+                    from_oww=True,
+                    oww_score=0.95,
+                )
+                self.assertTrue(ent_no_hist["localHandled"])
+                self.assertEqual(len(spoken), 1)
+                self.assertEqual(spoken[0][0], vl.NO_RECENT_LOOKUP_SPEECH)
+
+                # 6) After a lookup is recorded, "Hey Jarvis, think harder" escalates to Pro Deep Search
+                #    with rotating Deep Beat-1, releaseDuckWhileWaiting, and reacquire_wake_duck callback
+                duck_log: list[str] = []
+                svc.voice._wake_duck_cbs = {
+                    "begin": lambda **kw: (duck_log.append("begin") or {"ducked": True}),
+                    "extend": lambda *a, **kw: duck_log.append("extend"),
+                    "end": lambda: (duck_log.append("end") or {"restored": True}),
+                }
+                svc.voice._wake_duck_held = True
+
+                deep_captured: list[dict] = []
+
+                def fake_deep_lookup(query: str, **kw):
+                    deep_captured.append({"query": query, **kw})
+                    # Simulate Beat-1 having finished and released the duck while Pro thought
+                    svc.voice._wake_duck_held = False
+                    if callable(kw.get("on_before_first_sentence")):
+                        kw["on_before_first_sentence"]()
+                    return {
+                        "ok": True,
+                        "deep": bool(kw.get("deep")),
+                        "query": query,
+                        "speech": "Verified deep answer with exact dates.",
+                        "ackText": "🧠 Verified deep answer with exact dates.",
+                        "rawNumbers": True,
+                        "noCache": True,
+                    }
+
+                acs.run_voice_streaming_lookup = fake_deep_lookup
+                svc._lookup_history.record(
+                    "when is Big Bootie Mix 28 dropping",
+                    "Not announced yet.",
+                    model=vl.LOOKUP_MODEL,
+                    deep=False,
+                )
+                spoken.clear()
+                ent_esc = svc.voice._emit_transcript(
+                    "Hey Jarvis, dig deeper on that",
+                    latency_ms=220,
+                    from_oww=True,
+                    oww_score=0.95,
+                )
+                self.assertTrue(ent_esc["localHandled"])
+                self.assertEqual(len(deep_captured), 1)
+                self.assertTrue(deep_captured[0]["deep"])
+                self.assertEqual(deep_captured[0]["query"], "when is Big Bootie Mix 28 dropping")
+                self.assertEqual(deep_captured[0]["escalate_from"]["answer"], "Not announced yet.")
+                self.assertIn(spoken[0][0], vl.DEEP_LOOKUP_ACK_PHRASES)
+                self.assertEqual(spoken[1][0], "Verified deep answer with exact dates.")
+                self.assertIn("begin", duck_log)  # reacquire_wake_duck re-ducked before speaking!
+
+                # 7) Bare "Hey Jarvis, deep search" chimes and prefixes follow-up as deep_query
+                deep_captured.clear()
+                chimes.clear()
+                ent_dw = svc.voice._emit_transcript(
+                    "Hey Jarvis, deep search",
+                    latency_ms=190,
+                    from_oww=True,
+                    oww_score=0.95,
+                )
+                self.assertTrue(ent_dw["localHandled"])
+                self.assertIn("ready", chimes)
+                self.assertEqual(svc.voice._awaiting_lookup_prefix, "deep search")
+                ent_dfu = svc.voice._emit_transcript(
+                    "best creatine form and daily dosage",
+                    latency_ms=340,
+                    from_oww=True,
+                    oww_followup=True,
+                )
+                self.assertTrue(ent_dfu["localHandled"])
+                self.assertEqual(len(deep_captured), 1)
+                self.assertTrue(deep_captured[0]["deep"])
+                self.assertEqual(deep_captured[0]["query"], "best creatine form and daily dosage")
             finally:
                 acs.run_voice_streaming_lookup = orig_lookup
 

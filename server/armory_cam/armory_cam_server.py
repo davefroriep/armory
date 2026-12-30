@@ -64,22 +64,34 @@ except ImportError:
 
 try:
     from .voice_lookup import (
+        DEEP_LOOKUP_ACK_PHRASES,
+        DEEP_LOOKUP_MODEL,
         LIVE_VOICE_NAME,
+        LOOKUP_ACK_PHRASES,
         LOOKUP_ACK_SPEECH,
         LOOKUP_TTS_VOICE,
+        NO_RECENT_LOOKUP_SPEECH,
+        LookupHistory,
         extract_lookup_query,
         parse_lookup_voice_command,
+        pick_lookup_ack_phrase,
         run_voice_live_lookup,
         run_voice_streaming_lookup,
         run_voice_web_lookup,
     )
 except ImportError:
     from voice_lookup import (
+        DEEP_LOOKUP_ACK_PHRASES,
+        DEEP_LOOKUP_MODEL,
         LIVE_VOICE_NAME,
+        LOOKUP_ACK_PHRASES,
         LOOKUP_ACK_SPEECH,
         LOOKUP_TTS_VOICE,
+        NO_RECENT_LOOKUP_SPEECH,
+        LookupHistory,
         extract_lookup_query,
         parse_lookup_voice_command,
+        pick_lookup_ack_phrase,
         run_voice_live_lookup,
         run_voice_streaming_lookup,
         run_voice_web_lookup,
@@ -4687,6 +4699,7 @@ class ArmoryCamService:
             pre_roll_sec=15.0,
         )
         self.voice_cfg = RoomVoiceConfig()
+        self._lookup_history = LookupHistory(ttl_sec=300.0, max_items=4)
         _is_split_voice = self.role == "voice"
         self.voice = RoomVoiceService(
             config=self.voice_cfg,
@@ -18001,29 +18014,55 @@ class ArmoryCamService:
             return None
         action = str(lookup_cmd.get("action") or "query")
         prefix = str(lookup_cmd.get("prefix") or "look up")
-        if action == "await_query":
+        is_deep = bool(lookup_cmd.get("deep")) or action in ("deep_query", "await_deep_query", "deep_followup")
+
+        if action in ("await_query", "await_deep_query"):
+            eff_prefix = "deep search" if is_deep else prefix
             return {
                 "handled": True,
                 "ok": True,
                 "target": "lookup",
-                "action": "await_query",
+                "action": action,
+                "deep": is_deep,
                 "awaitLookupQuery": True,
-                "prefix": prefix,
+                "prefix": eff_prefix,
                 "speech": "",
-                "ackText": "🌐 Listening for lookup…",
+                "ackText": "🧠 Listening for deep search…" if is_deep else "🌐 Listening for lookup…",
             }
-        query = str(lookup_cmd.get("query") or "").strip()
+
+        escalate_from: dict[str, Any] | None = None
+        if action == "deep_followup":
+            prev = self._lookup_history.latest()
+            if not prev:
+                return {
+                    "handled": True,
+                    "ok": False,
+                    "alwaysReadback": True,
+                    "allowRepeat": True,
+                    "target": "lookup",
+                    "action": "deep_followup",
+                    "deep": True,
+                    "speech": NO_RECENT_LOOKUP_SPEECH,
+                    "ackText": "🧠 No recent lookup",
+                }
+            escalate_from = prev
+            query = str(prev.get("query") or "").strip()
+        else:
+            query = str(lookup_cmd.get("query") or "").strip()
+
         if not query:
             return None
+
         last_meta = self.voice.last_local_meta() if hasattr(self.voice, "last_local_meta") else {}
         alt_raw = str(last_meta.get("altTranscript") or "").strip()
         alt_queries: list[str] = []
-        if alt_raw:
+        if alt_raw and action != "deep_followup":
             alt_parsed = extract_lookup_query(alt_raw, wake_word=wake_word)
             alt_q = alt_parsed[1] if alt_parsed and alt_parsed[1] else strip_wake_word(alt_raw, wake_word)
             alt_q = re.sub(r"\s+", " ", str(alt_q or "").strip())
             if alt_q and alt_q.lower() != query.lower():
                 alt_queries.append(alt_q)
+
         secrets_path = self.root / "tts_secrets.json"
         short_q = query if len(query) <= 68 else (query[:65].rstrip() + "…")
         started_live = bool(getattr(self.voice, "_started", False))
@@ -18041,24 +18080,50 @@ class ArmoryCamService:
             if started_live
             else None
         )
-        on_pcm = self.voice.enqueue_tts_pcm if started_live else None
+        on_before_first = (
+            (lambda: self.voice.reacquire_wake_duck(28.0))
+            if is_deep
+            else None
+        )
+        if started_live:
+            if is_deep:
+                def _deep_pcm(pcm: Any, sr: int = 24_000) -> bool:
+                    self.voice.reacquire_wake_duck(28.0)
+                    return self.voice.enqueue_tts_pcm(pcm, sr=sr)
+                on_pcm: Any = _deep_pcm
+            else:
+                on_pcm = self.voice.enqueue_tts_pcm
+        else:
+            on_pcm = None
+
+        ack_phrase = pick_lookup_ack_phrase(deep=is_deep)
+        prior_turns = () if escalate_from else tuple(self._lookup_history.recent_context(2))
+        icon = "🧠" if is_deep else "🌐"
+        verb = "Deep searching" if is_deep else "Looking up"
         return {
             "handled": True,
             "ok": True,
             "alwaysReadback": True,
             "allowRepeat": True,
+            "releaseDuckWhileWaiting": is_deep,
             "target": "lookup",
-            "action": "query",
+            "action": action,
+            "deep": is_deep,
             "query": query,
-            "speech": LOOKUP_ACK_SPEECH,
-            "ackText": f"🌐 Looking up: {short_q}",
-            "followUpFn": lambda q=query, alts=tuple(alt_queries), sp=secrets_path, s_cb=on_sentence, p_cb=on_pcm: run_voice_streaming_lookup(
+            "speech": ack_phrase,
+            "ackText": f"{icon} {verb}: {short_q}",
+            "followUpFn": lambda q=query, alts=tuple(alt_queries), sp=secrets_path, s_cb=on_sentence, b_cb=on_before_first, p_cb=on_pcm, dp=is_deep, pt=prior_turns, esc=escalate_from, hist=self._lookup_history: run_voice_streaming_lookup(
                 q,
                 alt_queries=alts,
                 secrets_path=sp,
                 on_sentence=s_cb,
+                on_before_first_sentence=b_cb,
                 on_pcm_segment=p_cb,
                 voice=self.voice.cfg.tts_voice,
+                deep=dp,
+                prior_turns=pt,
+                escalate_from=esc,
+                history=hist,
             ),
         }
 
