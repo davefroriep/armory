@@ -1,10 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   clampDenonVolAbs,
+  displaysFirstForModality,
   formatRoomVol,
   inferRoomModality,
+  isDisplayOn,
+  isGymActive,
   isRoomAvailable,
   recommendedPresetForModality,
+  resolveGymFanSlots,
   roomStore,
 } from '../src/room/api';
 import { gymCam } from '../src/lifts/gymCam';
@@ -241,6 +245,72 @@ describe('Room API helpers and store', () => {
       { domain: 'music', action: 'like' },
       { domain: 'music', action: 'dislike' },
     ]);
+    fetchMock.mockRestore();
+  });
+
+  it('resolves master 2-fan slots (greyed out when unpaired, live-bound when paired), modality ordering, and gym active state', async () => {
+    expect(displaysFirstForModality('treadmill')).toBe(true);
+    expect(displaysFirstForModality('ruck')).toBe(true);
+    expect(displaysFirstForModality('spin')).toBe(true);
+    expect(displaysFirstForModality('home')).toBe(true);
+    expect(displaysFirstForModality('strength')).toBe(false);
+    expect(displaysFirstForModality('airbike')).toBe(false);
+
+    expect(isDisplayOn('PowerOn')).toBe(true);
+    expect(isDisplayOn('PowerOff')).toBe(false);
+    expect(isDisplayOn('on')).toBe(true);
+    expect(isDisplayOn('off')).toBe(false);
+    expect(isDisplayOn('')).toBeNull();
+
+    const emptyFans = resolveGymFanSlots([]);
+    expect(emptyFans.slots.map((s) => [s.slot, s.paired, s.label])).toEqual([
+      ['tread', false, 'Tread Fan'],
+      ['bike', false, 'Spin / Air Fan'],
+    ]);
+    expect(emptyFans.extra).toEqual([]);
+
+    const mixedFans = resolveGymFanSlots([
+      { id: 'armory_treadmill_fan', label: 'Treadmill Fan', type: 'toggle', on: true, available: true },
+      { id: 'armory_floor_fan', label: 'Floor Fan', type: 'levels', on: false, available: true, levels: ['Off', 'High'] },
+    ]);
+    expect(mixedFans.slots[0]).toMatchObject({ slot: 'tread', id: 'armory_treadmill_fan', paired: true, on: true });
+    expect(mixedFans.slots[1]).toMatchObject({ slot: 'bike', paired: false, label: 'Spin / Air Fan' });
+    expect(mixedFans.extra.map((f) => f.id)).toEqual(['armory_floor_fan']);
+
+    expect(isGymActive({
+      ok: true,
+      audio: { ok: true, power: 'STANDBY' },
+      lights: [{ id: 'armory_lights', label: 'Gym Lights', type: 'toggle', on: false, available: true }],
+      fans: [],
+      displays: {
+        hdmiOut: '1',
+        mainTv: { label: 'Hisense', available: true, power: 'off' },
+        spinTv: { label: 'Spin TV', available: true, power: 'PowerOff' },
+        wallboard: { label: 'Wallboard', available: true, power: 'off' },
+      },
+    })).toBe(false);
+
+    expect(isGymActive({
+      ok: true,
+      audio: { ok: true, power: 'STANDBY' },
+      lights: [{ id: 'armory_lights', label: 'Gym Lights', type: 'toggle', on: false, available: true }],
+      fans: [],
+      displays: {
+        hdmiOut: '1',
+        mainTv: { label: 'Hisense', available: true, power: 'off' },
+        spinTv: { label: 'Spin TV', available: true, power: 'PowerOn' },
+        wallboard: { label: 'Wallboard', available: true, power: 'off' },
+      },
+    })).toBe(true);
+
+    const sent: unknown[] = [];
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation((_input, init) => {
+      sent.push(JSON.parse(String(init?.body || '{}')));
+      return Promise.resolve(new Response(JSON.stringify({ ok: true, message: 'Gym closed' }), { status: 200 }));
+    });
+    const res = await roomStore.send({ domain: 'gym', action: 'close' });
+    expect(res.ok).toBe(true);
+    expect(sent).toEqual([{ domain: 'gym', action: 'close' }]);
     fetchMock.mockRestore();
   });
 });

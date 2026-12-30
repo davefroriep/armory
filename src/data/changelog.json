@@ -1,5 +1,15 @@
 [
   {
+    "tag": "v0.274",
+    "date": "2026-12-29",
+    "title": "80/20 Room Control Redesign (Phone & Wallboard), Per-Display Power, 2 Fan Slots & Treadmill Auto Spin-TV Off",
+    "changes": [
+      "Redesigned the Room control sheet around 80/20 gym ergonomics across both Phone and a new text-only Room pill on the Wallboard top bar: Lights, contextual Open Gym / 2-tap Close Gym, and 2 pre-wired greyed-out fan slots (Tread Fan & Spin / Air Fan) sit right at the top, followed by Master Volume + a compact 1-row Sound Preset strip.",
+      "Added discrete On / Off power controls for every display (Hisense + PC/Cube/Home inputs, Spin TV, and Wallboard) with modality-smart ordering (Displays first on Treadmill, Indoor Ruck, Spin, and Standby/Remote; Music first on Strength and AirBike) and moved 20% hardware tools (Denon HDMI Out, standalone AVR Power, Wallboard Reload, and Full AVR/Music/Remote links) into a clean More drawer.",
+      "Starting a Treadmill or Indoor Ruck workout now automatically turns off the Spin TV (once per session) so it stays dark while you run or ruck on the Hisense, while Wallboard Music also gains YTM-style clickable art + title play rows, a single-row Home/Recent bar, and bottom Now Playing pill clearance."
+    ]
+  },
+  {
     "tag": "v0.273",
     "date": "2026-12-29",
     "title": "Consistent Modality History Navigation, Instant Clip Streaming & System-Wide Reliability Hardening",

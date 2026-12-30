@@ -1412,6 +1412,7 @@ class GymDisplayController:
         self.last_denon_monitor_out: str = ""
         self._denon_monitor_confirmed_mono: float = 0.0
         self.last_primary_input: str = ""
+        self.last_primary_power: str = ""
         self._adb_pool: AdbDevicePool = getattr(adb_controller, "pool", None) or AdbDevicePool()
         self._last_music_station_id: str = ""
         self._state_dir = Path(state_dir) if state_dir is not None else None
@@ -2162,6 +2163,7 @@ class GymDisplayController:
                     with self._lock:
                         self._primary_idle_since_ms = None
                         self._primary_idle_polls = 0
+                        self.last_primary_power = "off"
                     return {
                         "ok": True,
                         "target": "tv",
@@ -2184,6 +2186,7 @@ class GymDisplayController:
                     with self._lock:
                         self._primary_idle_since_ms = None
                         self._primary_idle_polls = 0
+                        self.last_primary_power = "off"
                     self._sleep(0.15)
                 return {
                     "ok": rc == 0,
@@ -2215,6 +2218,7 @@ class GymDisplayController:
                         self._primary_last_cmd_ms = int(time.time() * 1000)
                         self._primary_idle_since_ms = None
                         self._primary_idle_polls = 0
+                        self.last_primary_power = "on"
                 return {
                     "ok": rc == 0,
                     "target": "tv",
@@ -2257,6 +2261,7 @@ class GymDisplayController:
                         self._primary_idle_since_ms = None
                         self._primary_idle_polls = 0
                         self.last_primary_input = "home"
+                        self.last_primary_power = "on"
                 return {
                     "ok": rc == 0,
                     "target": "tv",
@@ -2299,6 +2304,7 @@ class GymDisplayController:
                         self._primary_idle_since_ms = None
                         self._primary_idle_polls = 0
                         self.last_primary_input = "hdmi1" if is_hdmi1 else "hdmi2"
+                        self.last_primary_power = "on"
                 denon_res = self._sync_denon_monitor_for_spin_async() if (rc == 0 and not is_hdmi1) else None
                 return {
                     "ok": rc == 0,
@@ -3279,6 +3285,7 @@ class GymDisplayController:
                     self._spin_idle_since_ms = None
                     self._spin_last_sig = None
                     self._spin_last_power_on = True
+                    self.last_spin_info = {**(self.last_spin_info or {}), "ok": True, "powerMode": "PowerOn"}
                     if sync_denon:
                         self._spin_last_sync_mono = time.monotonic()
                 denon_res = (
@@ -3310,6 +3317,7 @@ class GymDisplayController:
                     self._spin_idle_since_ms = None
                     self._spin_last_sig = None
                     self._spin_last_power_on = False
+                    self.last_spin_info = {**(self.last_spin_info or {}), "ok": True, "powerMode": "PowerOff"}
                     self._spin_last_sync_mono = time.monotonic()
                 denon_res = (
                     self._sync_denon_monitor_for_spin_async(spin_expected_on=False)
@@ -3841,6 +3849,8 @@ class GymDisplayController:
             with self._lock:
                 self._close_gym_until_mono = now_m + 30.0
                 self._spin_last_power_on = False
+                self.last_spin_info = {**(self.last_spin_info or {}), "powerMode": "PowerOff"}
+                self.last_primary_power = "off"
                 self._spin_last_sync_mono = now_m
                 self.last_denon_monitor_out = ""
             results = {}

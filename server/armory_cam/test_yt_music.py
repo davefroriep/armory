@@ -1827,6 +1827,75 @@ class TestTrackAMusicEngineAndVoice(unittest.TestCase):
         self.assertIn("mu-scrolling", html)
         self.assertIn("updateSuggestActive", html)
         self.assertIn("body.mu-fs-open #app, body.mu-fs-open #recHalo", html)
+        self.assertIn("wbRoomBg", html)
+        self.assertIn("data-wb-room-open", html)
+
+    def test_room_gym_macros_display_power_and_treadmill_spin_auto_off(self) -> None:
+        svc = ac.ArmoryCamService(root_dir=self.tmp, voice_autostart=False)
+        disp_calls: list[tuple[str, str]] = []
+
+        def fake_disp_exec(target: str, action: str) -> dict[str, Any]:
+            disp_calls.append((target, action))
+            if target == "spin":
+                svc.displays.last_spin_info = {"ok": True, "powerMode": "PowerOn" if action == "on" else "PowerOff"}
+                svc.displays._spin_last_power_on = (action == "on")
+                return {"ok": True, "target": "spin", "action": action, "message": f"Spin {action}"}
+            if target == "tv":
+                if action in ("on", "off"):
+                    svc.displays.last_primary_power = action
+                else:
+                    svc.displays.last_primary_power = "on"
+                    svc.displays.last_primary_input = action
+                return {"ok": True, "target": "tv", "action": action, "message": f"TV {action}"}
+            if target == "open_gym":
+                svc.displays.last_primary_power = "on"
+                svc.displays.last_spin_info = {"ok": True, "powerMode": "PowerOn"}
+                return {"ok": True, "target": "open_gym", "action": "run", "message": "Gym opened"}
+            if target == "close_gym":
+                svc.displays.last_primary_power = "off"
+                svc.displays.last_spin_info = {"ok": True, "powerMode": "PowerOff"}
+                return {"ok": True, "target": "close_gym", "action": "run", "message": "Gym closed"}
+            return {"ok": True, "target": target, "action": action}
+
+        svc.displays.execute = fake_disp_exec  # type: ignore[method-assign]
+        svc.displays.cfg.spin.enabled = True
+        svc.displays.cfg.spin.host = "192.168.1.220"
+        svc.displays.cfg.primary.enabled = True
+        svc.displays.cfg.primary.host = "192.168.1.230"
+        svc.house_audio.denon.get_live_remote_state = lambda force=False: {"ok": True, "power": "ON", "volumeAbs": 40.0, "activePreset": "music_5ch"}  # type: ignore[method-assign]
+        svc.house_audio.denon.apply_audio_preset = lambda preset, blast_guard=True: {"ok": True, "preset": preset}  # type: ignore[method-assign]
+        app = ac.create_app(svc)
+        client = app.test_client()
+
+        # 1) Room gym open / close macros + live display power reflection
+        r_open = client.post("/api/room/action", json={"domain": "gym", "action": "open"})
+        self.assertEqual(r_open.status_code, 200)
+        d_open = r_open.get_json()
+        self.assertTrue(d_open["ok"])
+        self.assertEqual(d_open["room"]["displays"]["mainTv"]["power"], "on")
+        self.assertEqual(d_open["room"]["displays"]["spinTv"]["power"], "PowerOn")
+
+        r_spin_off = client.post("/api/room/action", json={"domain": "displays", "action": "spin_off"})
+        self.assertEqual(r_spin_off.status_code, 200)
+        self.assertEqual(r_spin_off.get_json()["room"]["displays"]["spinTv"]["power"], "PowerOff")
+
+        r_tv_off = client.post("/api/room/action", json={"domain": "displays", "action": "tv_off"})
+        self.assertEqual(r_tv_off.status_code, 200)
+        self.assertEqual(r_tv_off.get_json()["room"]["displays"]["mainTv"]["power"], "off")
+
+        r_close = client.post("/api/room/action", json={"domain": "gym", "action": "close"})
+        self.assertEqual(r_close.status_code, 200)
+        self.assertTrue(r_close.get_json()["ok"])
+        self.assertIn(("close_gym", "run"), disp_calls)
+
+        # 2) Starting a Treadmill workout auto-powers OFF Spin TV (deduped once per session)
+        disp_calls.clear()
+        svc._ensure_denon_workout_preset_sync("cardio:treadmill:galloway", "treadmill")
+        self.assertIn(("spin", "off"), disp_calls)
+        spin_off_count = sum(1 for c in disp_calls if c == ("spin", "off"))
+        self.assertEqual(spin_off_count, 1)
+        svc._ensure_denon_workout_preset_sync("cardio:treadmill:galloway", "treadmill")
+        self.assertEqual(sum(1 for c in disp_calls if c == ("spin", "off")), 1)
 
 
 if __name__ == "__main__":

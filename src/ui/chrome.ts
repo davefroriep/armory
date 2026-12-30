@@ -11,7 +11,7 @@ import { isSessionPaused, isSessionStarted } from '../lifts/logic';
 import { matchRoutineByTitle } from '../lifts/seed';
 import { lifts } from '../lifts/store';
 import { REV, REV_STAMP } from '../rev';
-import { inferRoomModality, isRoomAvailable, roomStore } from '../room/api';
+import { inferRoomModality, isGymActive, isRoomAvailable, roomStore } from '../room/api';
 import { activePlan, getSettings } from '../store/settings';
 import { EQUIPMENT_LABEL, type Equipment } from '../types';
 import { wallboard } from '../wallboard/sync';
@@ -272,8 +272,9 @@ export function wireChips(root: HTMLElement, opts?: { resume?: boolean }): () =>
     const mod = inferRoomModality();
     const avail = isRoomAvailable(mod);
     const a = roomStore.state?.audio;
-    const roomOn = Boolean(a?.ok && a.power === 'ON');
-    const volStr = roomOn && a?.volumeAbs != null ? String(Math.round(Number(a.volumeAbs))) : '';
+    const avrOn = Boolean(a?.ok && a.power === 'ON');
+    const roomOn = avrOn || isGymActive(roomStore.state);
+    const volStr = avrOn && a?.volumeAbs != null ? String(Math.round(Number(a.volumeAbs))) : '';
     root.querySelectorAll<HTMLElement>('[data-room-chip]').forEach((el) => {
       el.hidden = !avail;
       el.classList.toggle('on', roomOn);

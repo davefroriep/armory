@@ -1,9 +1,13 @@
 import {
   DEFAULT_ROOM_PRESETS,
   clampDenonVolAbs,
+  displaysFirstForModality,
   formatRoomVol,
+  isDisplayOn,
+  isGymActive,
   modalityLabel,
   recommendedPresetForModality,
+  resolveGymFanSlots,
   roomBaseUrl,
   roomStore,
   type RoomAudioPresetId,
@@ -20,8 +24,16 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
   const modality: RoomModality = opts?.modality ?? 'home';
   const recPreset = recommendedPresetForModality(modality);
   const modLbl = modalityLabel(modality);
+  const dispFirst = displaysFirstForModality(modality);
+  const recFanSlot: 'tread' | 'bike' | null =
+    modality === 'treadmill' || modality === 'ruck'
+      ? 'tread'
+      : modality === 'spin' || modality === 'airbike'
+        ? 'bike'
+        : null;
 
   let dead = false;
+  let advOpen = false;
   let editingUntil = 0;
   let curVolAbs: number | null =
     roomStore.state?.audio?.volumeAbs != null && Number.isFinite(Number(roomStore.state.audio.volumeAbs))
@@ -36,6 +48,9 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
   let pendingVolDelta = 0;
   let pwrArmTimer: ReturnType<typeof setTimeout> | null = null;
   let pwrArmed = false;
+  let closeGymArmTimer: ReturnType<typeof setTimeout> | null = null;
+  let closeGymArmed = false;
+  let gymBusy = false;
 
   const pumpVolumeQueue = (): void => {
     if (volInFlight) return;
@@ -66,7 +81,6 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
                   curVolAbs = confirmed;
                   paintVol(curVolAbs, false);
                 } else if (curVolAbs === null && pendingVolDelta !== 0) {
-                  // Server gave us real baseline while extra deltas queued — convert cleanly to absolute target!
                   curVolAbs = clampDenonVolAbs(confirmed + pendingVolDelta, curMaxAbs);
                   pendingVolTarget = curVolAbs;
                   pendingVolDelta = 0;
@@ -92,6 +106,12 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
     pwrArmed = false;
   };
 
+  const clearCloseGymArm = (): void => {
+    if (closeGymArmTimer) clearTimeout(closeGymArmTimer);
+    closeGymArmTimer = null;
+    closeGymArmed = false;
+  };
+
   let pollTimer: ReturnType<typeof setInterval> | null = null;
   let followUpRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   let musicRefreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -99,10 +119,10 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
 
   const sh = openSheet('<div id="roomBody"></div>', {
     onClose: () => {
-      // Flush any queued volume change even if the user closes the sheet immediately after tapping!
       pumpVolumeQueue();
       dead = true;
       clearPwrArm();
+      clearCloseGymArm();
       if (pollTimer) clearInterval(pollTimer);
       if (followUpRefreshTimer) clearTimeout(followUpRefreshTimer);
       if (musicRefreshTimer) clearTimeout(musicRefreshTimer);
@@ -114,7 +134,10 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
   activeRoomSheet = sh;
 
   const host = sh.body.querySelector<HTMLElement>('#roomBody')!;
-  const fullUrl = `${roomBaseUrl()}/denon`;
+  const baseUrl = roomBaseUrl();
+  const fullUrl = `${baseUrl}/denon`;
+  const musicUrl = `${baseUrl}/music`;
+  const remoteUrl = `${baseUrl}/remote`;
   const presets = roomStore.state?.audio?.presets?.length ? roomStore.state.audio.presets : DEFAULT_ROOM_PRESETS;
 
   host.innerHTML = `
@@ -124,8 +147,7 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
         <div class="rm-sub" id="rmSub">Syncing room…</div>
       </div>
       <div class="rm-head-acts">
-        <button class="rm-pwr" id="rmPwrBtn" type="button" disabled>…</button>
-        <a class="rm-full" href="${esc(fullUrl)}" target="_blank" rel="noopener">Full AVR ↗</a>
+        <button class="rm-more-btn" id="rmMoreBtn" type="button" aria-expanded="false">More ▸</button>
         <button class="rm-x" id="rmCloseBtn" type="button" aria-label="Close">✕</button>
       </div>
     </div>
@@ -135,79 +157,130 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
       <button class="btn sm" id="rmRetryBtn" type="button">Retry</button>
     </div>
 
-    <section class="rm-sec">
-      <div class="rm-sec-h"><span>AUDIO PRESET</span><b id="rmSurrLbl">--</b></div>
-      <div class="rm-presets" id="rmPresets">
-        ${presets.map((p) => {
-          const isRec = recPreset === p.id;
-          return `<button class="rm-pbtn${isRec ? ' rec' : ''}" type="button" data-preset="${esc(p.id)}">
-            <b>${esc(p.label)}</b>${isRec ? '<em>SUGGESTED</em>' : ''}
-          </button>`;
-        }).join('')}
-      </div>
-    </section>
-
-    <section class="rm-sec">
-      <div class="rm-sec-h"><span>MASTER VOLUME</span><button class="rm-mute" id="rmMuteBtn" type="button">🔇 Mute</button></div>
-      <div class="rm-vol-row">
-        <button class="rm-vstep" type="button" data-vstep="-3">−3</button>
-        <button class="rm-vstep" type="button" data-vstep="-1">−1</button>
-        <div class="rm-vread"><b id="rmVolAbs">--</b><small id="rmVolDb">-- dB</small></div>
-        <button class="rm-vstep" type="button" data-vstep="1">+1</button>
-        <button class="rm-vstep" type="button" data-vstep="3">+3</button>
-      </div>
-      <div class="rm-vbar-row" aria-hidden="true">
-        <span>20</span>
-        <div class="rm-vbar"><i id="rmVolFill" style="width:0%"></i></div>
-        <span id="rmVolMax">80</span>
-      </div>
-    </section>
-
-    <section class="rm-sec" id="rmMusicSec">
-      <div class="rm-sec-h"><span>MUSIC</span><b id="rmMusicLbl">YouTube</b></div>
-      <div class="rm-music-now" id="rmMusicNow"><span class="rm-m-idle">Idle — tap ▶ or Mix to start</span></div>
-      <div class="rm-music-row" id="rmMusicRow">
-        <button class="rm-mbtn" type="button" data-music="previous" aria-label="Previous track">⏮</button>
-        <button class="rm-mbtn" id="rmMusicToggle" type="button" data-music="toggle" aria-label="Play or pause">▶</button>
-        <button class="rm-mbtn" type="button" data-music="next" aria-label="Next track">⏭</button>
-        <button class="rm-mbtn rm-mbtn-mix" type="button" data-music="quick_mix">🔥 Mix</button>
-        <button class="rm-mbtn" id="rmMusicLike" type="button" data-music="like" aria-label="Like track">👍</button>
-        <button class="rm-mbtn" type="button" data-music="dislike" aria-label="Dislike track">👎</button>
-      </div>
-    </section>
-
-    <section class="rm-sec">
-      <div class="rm-sec-h"><span>DISPLAYS &amp; WALLBOARD</span><b id="rmHdmiLbl">--</b></div>
-      <div class="rm-sub-row" id="rmTvRow">
-        <span class="rm-row-lbl">Hisense</span>
-        <div class="rm-seg">
-          <button class="rm-dbtn" type="button" data-disp="tv_hdmi1">OptiPlex</button>
-          <button class="rm-dbtn" type="button" data-disp="tv_hdmi2">Fire TV Cube</button>
-          <button class="rm-dbtn" type="button" data-disp="tv_home">Hisense</button>
+    <div id="rmMainView" class="rm-stack">
+      <!-- 1. Gym & Environment (Always Top, Zero Scrolling) -->
+      <section class="rm-sec rm-sec-tight">
+        <div class="rm-top-grid">
+          <button class="rm-ebtn" id="rmLightBtn" type="button" data-light="toggle">
+            <span>💡 Lights</span><em id="rmLightState">--</em>
+          </button>
+          <button class="rm-gym-btn" id="rmGymBtn" type="button">
+            <span id="rmGymLbl">Close Gym</span><em id="rmGymSub">2-tap</em>
+          </button>
         </div>
-      </div>
-      <div class="rm-sub-row">
-        <span class="rm-row-lbl">Denon Out</span>
-        <div class="rm-seg">
-          <button class="rm-dbtn" type="button" data-disp="monitor1">Main TV</button>
-          <button class="rm-dbtn" type="button" data-disp="monitor2">Spin TV</button>
-          <button class="rm-dbtn" type="button" data-disp="monitor_auto">Both</button>
-        </div>
-      </div>
-      <div class="rm-wb-row" id="rmWbRow">
-        <button class="rm-dbtn" type="button" data-disp="wallboard_on">📺 Wake / Relaunch</button>
-        <button class="rm-dbtn" type="button" data-disp="wallboard_reload">↻ Reload</button>
-        <button class="rm-dbtn" type="button" data-disp="wallboard_off">🌙 Sleep</button>
-      </div>
-    </section>
+        <div class="rm-fan-slots" id="rmFanSlots"></div>
+        <div id="rmExtraFans"></div>
+      </section>
 
-    <section class="rm-sec">
-      <div class="rm-sec-h"><span>ENVIRONMENT</span><b id="rmEnvLbl">Lights</b></div>
-      <div class="rm-env-row" id="rmEnvRow">
-        <button class="rm-ebtn" id="rmLightBtn" type="button" data-light="toggle">💡 Gym Lights</button>
+      <!-- 2. Master Volume & Compact 1-Line Audio Preset Strip -->
+      <section class="rm-sec">
+        <div class="rm-sec-h"><span>VOLUME &amp; SOUND</span><button class="rm-mute" id="rmMuteBtn" type="button">🔇 Mute</button></div>
+        <div class="rm-vol-row">
+          <button class="rm-vstep" type="button" data-vstep="-3">−3</button>
+          <button class="rm-vstep" type="button" data-vstep="-1">−1</button>
+          <div class="rm-vread"><b id="rmVolAbs">--</b><small id="rmVolDb">-- dB</small></div>
+          <button class="rm-vstep" type="button" data-vstep="1">+1</button>
+          <button class="rm-vstep" type="button" data-vstep="3">+3</button>
+        </div>
+        <div class="rm-vbar-row" aria-hidden="true">
+          <span>20</span>
+          <div class="rm-vbar"><i id="rmVolFill" style="width:0%"></i></div>
+          <span id="rmVolMax">80</span>
+        </div>
+        <div class="rm-presets-row" id="rmPresets">
+          ${presets.map((p) => {
+            const isRec = recPreset === p.id;
+            return `<button class="rm-pchip${isRec ? ' rec' : ''}" type="button" data-preset="${esc(p.id)}" title="${esc(p.label)}">${esc(p.label)}</button>`;
+          }).join('')}
+        </div>
+      </section>
+
+      <!-- 3. Modality-Smart Priority Stack (Displays vs Music) -->
+      <div class="rm-stack" id="rmSmartStack">
+        <section class="rm-sec" id="rmDispSec" style="order:${dispFirst ? 1 : 2}">
+          <div class="rm-sec-h"><span>DISPLAYS</span><b id="rmDispLbl">--</b></div>
+          <div class="rm-tv-block" id="rmTvBlock">
+            <div class="rm-disp-line">
+              <span class="rm-disp-name">Hisense</span>
+              <div class="rm-pwr-pair">
+                <button class="rm-dbtn sm" type="button" data-disp="tv_on">On</button>
+                <button class="rm-dbtn sm" type="button" data-disp="tv_off">Off</button>
+              </div>
+              <div class="rm-seg-mini">
+                <button class="rm-dbtn sm" type="button" data-disp="tv_hdmi1">PC</button>
+                <button class="rm-dbtn sm" type="button" data-disp="tv_hdmi2">Cube</button>
+                <button class="rm-dbtn sm" type="button" data-disp="tv_home">Home</button>
+              </div>
+            </div>
+          </div>
+          <div class="rm-disp-pair">
+            <div class="rm-disp-card" id="rmSpinRow">
+              <span class="rm-disp-name">Spin TV</span>
+              <div class="rm-pwr-pair">
+                <button class="rm-dbtn sm" type="button" data-disp="spin_on">On</button>
+                <button class="rm-dbtn sm" type="button" data-disp="spin_off">Off</button>
+              </div>
+            </div>
+            <div class="rm-disp-card" id="rmWbRow">
+              <span class="rm-disp-name">Wallboard</span>
+              <div class="rm-pwr-pair">
+                <button class="rm-dbtn sm" type="button" data-disp="wallboard_on">On</button>
+                <button class="rm-dbtn sm" type="button" data-disp="wallboard_off">Sleep</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="rm-sec" id="rmMusicSec" style="order:${dispFirst ? 2 : 1}">
+          <div class="rm-sec-h"><span>MUSIC</span><b id="rmMusicLbl">YouTube</b></div>
+          <div class="rm-music-now" id="rmMusicNow"><span class="rm-m-idle">Idle — tap ▶ or Mix to start</span></div>
+          <div class="rm-music-row" id="rmMusicRow">
+            <button class="rm-mbtn" type="button" data-music="previous" aria-label="Previous track">⏮</button>
+            <button class="rm-mbtn" id="rmMusicToggle" type="button" data-music="toggle" aria-label="Play or pause">▶</button>
+            <button class="rm-mbtn" type="button" data-music="next" aria-label="Next track">⏭</button>
+            <button class="rm-mbtn rm-mbtn-mix" type="button" data-music="quick_mix">🔥 Mix</button>
+            <button class="rm-mbtn" id="rmMusicLike" type="button" data-music="like" aria-label="Like track">👍</button>
+            <button class="rm-mbtn" type="button" data-music="dislike" aria-label="Dislike track">👎</button>
+          </div>
+        </section>
       </div>
-      <div id="rmFansHost"></div>
-    </section>`;
+    </div>
+
+    <!-- 20% Advanced / Troubleshooting Drawer -->
+    <div id="rmAdvView" class="rm-stack" hidden>
+      <section class="rm-sec">
+        <div class="rm-sec-h"><span>GYM MACROS</span><b>All Hardware</b></div>
+        <div class="rm-adv-2">
+          <button class="rm-dbtn ok" type="button" data-gym="open">Open Gym</button>
+          <button class="rm-dbtn dng" type="button" data-gym="close">Close Gym</button>
+        </div>
+      </section>
+
+      <section class="rm-sec">
+        <div class="rm-sec-h"><span>AVR &amp; HDMI ROUTING</span><b id="rmHdmiLbl">--</b></div>
+        <div class="rm-sub-row">
+          <span class="rm-row-lbl">Denon Out</span>
+          <div class="rm-seg">
+            <button class="rm-dbtn" type="button" data-disp="monitor1">Main TV</button>
+            <button class="rm-dbtn" type="button" data-disp="monitor2">Spin TV</button>
+            <button class="rm-dbtn" type="button" data-disp="monitor_auto">Both</button>
+          </div>
+        </div>
+        <div class="rm-adv-2">
+          <button class="rm-pwr" id="rmPwrBtn" type="button" disabled>Denon …</button>
+          <button class="rm-dbtn" type="button" data-disp="wallboard_reload">↻ Reload Wallboard</button>
+        </div>
+      </section>
+
+      <section class="rm-sec">
+        <div class="rm-sec-h"><span>FULL PAGES</span><b>OptiPlex Web</b></div>
+        <div class="rm-adv-3">
+          <a class="rm-full-card" href="${esc(fullUrl)}" target="_blank" rel="noopener">Full AVR ↗</a>
+          <a class="rm-full-card" href="${esc(musicUrl)}" target="_blank" rel="noopener">Music Deck ↗</a>
+          <a class="rm-full-card" href="${esc(remoteUrl)}" target="_blank" rel="noopener">Remote ↗</a>
+        </div>
+      </section>
+    </div>`;
 
   const q = <T extends HTMLElement = HTMLElement>(id: string): T => host.querySelector<T>(`#${id}`)!;
 
@@ -239,16 +312,59 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
     if (a.power === 'ON') {
       if (pwrArmed) {
         btn.className = 'rm-pwr armed';
-        btn.textContent = 'Tap: Standby';
+        btn.textContent = 'Tap: AVR Standby';
       } else {
         btn.className = 'rm-pwr on';
-        btn.textContent = `⏻ ON${a.input ? ` · ${a.input}` : ''}`;
+        btn.textContent = `AVR ON${a.input ? ` · ${a.input}` : ''}`;
       }
     } else {
       clearPwrArm();
       btn.className = 'rm-pwr standby';
-      btn.textContent = '⏻ Power ON';
+      btn.textContent = 'AVR Power ON';
     }
+  };
+
+  const paintGymBtn = (st: RoomState | null): void => {
+    const btn = q<HTMLButtonElement>('rmGymBtn');
+    const lbl = q('rmGymLbl');
+    const sub = q('rmGymSub');
+    if (gymBusy) {
+      btn.disabled = true;
+      btn.className = 'rm-gym-btn busy';
+      lbl.textContent = 'Working…';
+      sub.textContent = '';
+      return;
+    }
+    btn.disabled = !roomStore.online && !st;
+    const active = isGymActive(st);
+    if (!active) {
+      clearCloseGymArm();
+      btn.className = 'rm-gym-btn open';
+      lbl.textContent = 'Open Gym';
+      sub.textContent = '1-tap';
+    } else if (closeGymArmed) {
+      btn.className = 'rm-gym-btn armed';
+      lbl.textContent = 'Confirm Close?';
+      sub.textContent = 'Tap';
+    } else {
+      btn.className = 'rm-gym-btn close';
+      lbl.textContent = 'Close Gym';
+      sub.textContent = '2-tap';
+    }
+  };
+
+  const runGymMacro = (action: 'open' | 'close'): void => {
+    if (gymBusy) return;
+    clearCloseGymArm();
+    gymBusy = true;
+    paintGymBtn(roomStore.state);
+    toast(action === 'open' ? 'Opening gym (Lights, Denon, Cube & TVs)…' : 'Closing gym (Denon, Cube & TVs)…');
+    void roomStore.send({ domain: 'gym', action }).then((r) => {
+      toast(r.ok ? (r.message || (action === 'open' ? 'Gym opened' : 'Gym closed')) : (r.error || 'Gym action failed'));
+    }).finally(() => {
+      gymBusy = false;
+      if (!dead) paint();
+    });
   };
 
   const paint = (): void => {
@@ -262,9 +378,23 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
       errBox.hidden = true;
     }
 
+    q('rmMainView').hidden = advOpen;
+    q('rmAdvView').hidden = !advOpen;
+    const moreBtn = q<HTMLButtonElement>('rmMoreBtn');
+    moreBtn.textContent = advOpen ? '◂ Back' : 'More ▸';
+    moreBtn.setAttribute('aria-expanded', advOpen ? 'true' : 'false');
+    moreBtn.classList.toggle('on', advOpen);
+
     paintPower(st);
+    paintGymBtn(st);
+
     if (!st) {
       q('rmSub').textContent = roomStore.loading ? 'Querying OptiPlex…' : (roomStore.error || 'Waiting for OptiPlex');
+      // Still render the 2 greyed-out master fan slots cleanly before first sync
+      const { slots } = resolveGymFanSlots([]);
+      q('rmFanSlots').innerHTML = slots.map((s) =>
+        `<button class="rm-fan-slot unpaired" type="button" disabled title="Pair smart plug on Matter Bridge to enable"><span>${esc(s.label)}</span><em>Not paired</em></button>`,
+      ).join('');
       return;
     }
 
@@ -273,18 +403,28 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
       curMaxAbs = Math.max(40, Math.min(98, Number(a.volumeMaxAbs)));
     }
 
+    const light = st.lights?.[0];
+    const mainOn = isDisplayOn(st.displays?.mainTv?.power);
+    const spinOn = isDisplayOn(st.displays?.spinTv?.power);
+    const wbOn = isDisplayOn(st.displays?.wallboard?.power);
+    const tvOnCount = (mainOn === true ? 1 : 0) + (spinOn === true ? 1 : 0) + (wbOn === true ? 1 : 0);
+
     if (!a.ok) {
       q('rmSub').textContent = a.error || 'Denon unreachable';
-      q('rmSurrLbl').textContent = '--';
     } else {
-      const pTxt = a.power === 'ON' ? (a.activePreset ? a.activePreset.replace('_', ' ') : 'ON') : 'Standby';
-      q('rmSub').textContent = `Denon ${pTxt}${a.surround ? ` · ${a.surround}` : ''}`;
-      q('rmSurrLbl').textContent = a.surround || '--';
+      const parts: string[] = [];
+      if (light?.on === true) parts.push('Lights ON');
+      if (tvOnCount > 0) parts.push(`${tvOnCount} TV${tvOnCount === 1 ? '' : 's'} ON`);
+      if (a.power === 'ON') {
+        const volPart = a.volumeAbs != null ? ` ${Math.round(Number(a.volumeAbs))}` : '';
+        parts.push(`Denon${volPart}`);
+      }
+      q('rmSub').textContent = parts.length ? parts.join(' · ') : 'All Off · Standby';
     }
 
     const actPreset = String(a.activePreset || '').toLowerCase();
     host.querySelectorAll<HTMLElement>('[data-preset]').forEach((b) => {
-      b.classList.toggle('on', b.dataset.preset === actPreset);
+      b.classList.toggle('on', a.power === 'ON' && b.dataset.preset === actPreset);
     });
 
     const editingActive = volInFlight || pendingVolTarget !== null || pendingVolDelta !== 0 || Date.now() < editingUntil;
@@ -328,49 +468,70 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
 
     const hdmi = String(st.displays?.hdmiOut || '').toUpperCase();
     const tvInput = String(st.displays?.mainTv?.input || '').toLowerCase();
-    const tvLbl = tvInput === 'hdmi1' ? 'OptiPlex' : tvInput === 'hdmi2' ? 'Cube' : tvInput === 'home' ? 'Hisense' : '';
+    const tvLbl = tvInput === 'hdmi1' ? 'PC' : tvInput === 'hdmi2' ? 'Cube' : tvInput === 'home' ? 'Home' : '';
     const monLbl = hdmi === 'AUTO' ? 'Dual' : hdmi ? `Mon ${hdmi}` : '--';
-    q('rmHdmiLbl').textContent = tvLbl ? `${tvLbl} · ${monLbl}` : (hdmi === 'AUTO' ? 'Dual' : hdmi ? `Monitor ${hdmi}` : '--');
+    q('rmHdmiLbl').textContent = monLbl;
+    const dispSummary: string[] = [];
+    if (mainOn === true) dispSummary.push(tvLbl ? `Hisense (${tvLbl})` : 'Hisense ON');
+    if (spinOn === true) dispSummary.push('Spin ON');
+    if (wbOn === true) dispSummary.push('WB ON');
+    q('rmDispLbl').textContent = dispSummary.length ? dispSummary.join(' · ') : (tvLbl || 'Tap On / Off');
+
     host.querySelectorAll<HTMLElement>('[data-disp]').forEach((b) => {
       const act = b.dataset.disp;
-      const isHdmi =
+      const isActive =
         (act === 'monitor1' && hdmi === '1')
         || (act === 'monitor2' && hdmi === '2')
         || (act === 'monitor_auto' && hdmi === 'AUTO')
-        || (act === 'tv_hdmi1' && tvInput === 'hdmi1')
-        || (act === 'tv_hdmi2' && tvInput === 'hdmi2')
-        || (act === 'tv_home' && tvInput === 'home');
-      b.classList.toggle('on', isHdmi);
+        || (act === 'tv_hdmi1' && mainOn !== false && tvInput === 'hdmi1')
+        || (act === 'tv_hdmi2' && mainOn !== false && tvInput === 'hdmi2')
+        || (act === 'tv_home' && mainOn !== false && tvInput === 'home')
+        || (act === 'tv_on' && mainOn === true)
+        || (act === 'tv_off' && mainOn === false)
+        || (act === 'spin_on' && spinOn === true)
+        || (act === 'spin_off' && spinOn === false)
+        || (act === 'wallboard_on' && wbOn === true)
+        || (act === 'wallboard_off' && wbOn === false);
+      b.classList.toggle('on', isActive);
     });
-    q('rmTvRow').hidden = st.displays?.mainTv?.available === false;
+    q('rmTvBlock').hidden = st.displays?.mainTv?.available === false;
+    q('rmSpinRow').hidden = st.displays?.spinTv?.available === false;
     q('rmWbRow').hidden = st.displays?.wallboard?.available === false;
 
-    const light = st.lights?.[0];
     const lightBtn = q<HTMLButtonElement>('rmLightBtn');
+    const lightState = q('rmLightState');
     if (light) {
       lightBtn.disabled = !light.available;
       lightBtn.classList.toggle('on', light.on === true);
-      lightBtn.textContent = light.on === true ? '💡 Gym Lights · ON' : light.on === false ? '💡 Gym Lights · OFF' : '💡 Gym Lights';
+      lightState.textContent = light.on === true ? 'ON' : light.on === false ? 'OFF' : '--';
     }
 
-    const fans = st.fans || [];
-    const fansHost = q('rmFansHost');
-    q('rmEnvLbl').textContent = fans.length ? 'Lights & Fans' : 'Lights';
-    if (!fans.length) {
-      fansHost.innerHTML = '';
+    const { slots, extra } = resolveGymFanSlots(st.fans);
+    q('rmFanSlots').innerHTML = slots.map((s) => {
+      const isRec = recFanSlot === s.slot;
+      if (!s.paired) {
+        return `<button class="rm-fan-slot unpaired${isRec ? ' rec' : ''}" type="button" disabled title="Pair ${esc(s.label)} on Matter Bridge to enable"><span>${esc(s.label)}</span><em>Not paired</em></button>`;
+      }
+      const isOn = s.on === true;
+      return `<button class="rm-fan-slot${isOn ? ' on' : ''}${isRec ? ' rec' : ''}" type="button" data-fan-id="${esc(s.id)}" data-fan-next="${isOn ? 'off' : 'on'}"><span>🌀 ${esc(s.label)}</span><em>${isOn ? 'ON' : 'OFF'}</em></button>`;
+    }).join('');
+
+    const extraHost = q('rmExtraFans');
+    if (!extra.length) {
+      extraHost.innerHTML = '';
     } else {
-      fansHost.innerHTML = fans.map((f) => {
+      extraHost.innerHTML = extra.map((f) => {
         if (f.type === 'levels' && f.levels?.length) {
           const curLvl = String(f.level || '');
           return `<div class="rm-fan-row">
             <span>🌀 ${esc(f.label)}</span>
             <div class="rm-fan-lvls">
-              ${f.levels.map((lv) => `<button class="rm-dbtn${lv === curLvl ? ' on' : ''}" type="button" data-fan-id="${esc(f.id)}" data-fan-level="${esc(lv)}">${esc(lv)}</button>`).join('')}
+              ${f.levels.map((lv) => `<button class="rm-dbtn sm${lv === curLvl ? ' on' : ''}" type="button" data-fan-id="${esc(f.id)}" data-fan-level="${esc(lv)}">${esc(lv)}</button>`).join('')}
             </div>
           </div>`;
         }
         const isOn = f.on === true;
-        return `<div class="rm-env-row"><button class="rm-ebtn${isOn ? ' on' : ''}" type="button" data-fan-id="${esc(f.id)}" data-fan-next="${isOn ? 'off' : 'on'}">🌀 ${esc(f.label)} · ${isOn ? 'ON' : 'OFF'}</button></div>`;
+        return `<div class="rm-env-row"><button class="rm-ebtn${isOn ? ' on' : ''}" type="button" data-fan-id="${esc(f.id)}" data-fan-next="${isOn ? 'off' : 'on'}"><span>🌀 ${esc(f.label)}</span><em>${isOn ? 'ON' : 'OFF'}</em></button></div>`;
       }).join('');
     }
   };
@@ -379,6 +540,40 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
     const t = e.target as HTMLElement;
     if (t.closest('#rmCloseBtn')) { sh.close(); return; }
     if (t.closest('#rmRetryBtn')) { void roomStore.refresh(true); return; }
+    if (t.closest('#rmMoreBtn')) {
+      advOpen = !advOpen;
+      paint();
+      return;
+    }
+
+    if (t.closest('#rmGymBtn')) {
+      const active = isGymActive(roomStore.state);
+      if (!active) {
+        runGymMacro('open');
+        return;
+      }
+      if (!closeGymArmed) {
+        closeGymArmed = true;
+        paintGymBtn(roomStore.state);
+        toast('Tap Confirm Close? within 4s to shut down gym AV & TVs');
+        closeGymArmTimer = setTimeout(() => {
+          clearCloseGymArm();
+          paintGymBtn(roomStore.state);
+        }, 4000);
+        return;
+      }
+      runGymMacro('close');
+      return;
+    }
+
+    const advGymBtn = t.closest<HTMLElement>('[data-gym]');
+    if (advGymBtn) {
+      const act = advGymBtn.dataset.gym as 'open' | 'close';
+      if (act === 'open' || act === 'close') {
+        runGymMacro(act);
+      }
+      return;
+    }
 
     if (t.closest('#rmPwrBtn')) {
       const a = roomStore.state?.audio;
@@ -395,7 +590,7 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
       if (!pwrArmed) {
         pwrArmed = true;
         paintPower(roomStore.state);
-        toast('Tap again within 3s for Standby');
+        toast('Tap again within 3s for Denon Standby');
         pwrArmTimer = setTimeout(() => {
           clearPwrArm();
           paintPower(roomStore.state);
@@ -442,7 +637,6 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
         pendingVolDelta = 0;
         paintVol(curVolAbs, false);
       } else {
-        // Real AVR volume not synced yet — send relative step instead of guessing 60!
         pendingVolDelta += delta;
       }
       pumpVolumeQueue();
@@ -522,26 +716,43 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
         | 'monitor1'
         | 'monitor2'
         | 'monitor_auto'
+        | 'tv_on'
+        | 'tv_off'
         | 'tv_hdmi1'
         | 'tv_hdmi2'
         | 'tv_home'
+        | 'spin_on'
+        | 'spin_off'
         | 'wallboard_on'
         | 'wallboard_off'
         | 'wallboard_reload';
-      const prevHdmi = roomStore.state?.displays?.hdmiOut;
-      const prevTvInput = roomStore.state?.displays?.mainTv?.input;
-      if (act === 'monitor1' || act === 'monitor2' || act === 'monitor_auto') {
-        if (roomStore.state?.displays) {
-          roomStore.state.displays.hdmiOut = act === 'monitor1' ? '1' : act === 'monitor2' ? '2' : 'AUTO';
-        }
-        paint();
-      } else if (act === 'tv_hdmi1' || act === 'tv_hdmi2' || act === 'tv_home') {
-        if (roomStore.state?.displays?.mainTv) {
-          roomStore.state.displays.mainTv.input = act === 'tv_hdmi1' ? 'hdmi1' : act === 'tv_hdmi2' ? 'hdmi2' : 'home';
+      const disp = roomStore.state?.displays;
+      const prevHdmi = disp?.hdmiOut;
+      const prevTvInput = disp?.mainTv?.input;
+      const prevTvPower = disp?.mainTv?.power;
+      const prevSpinPower = disp?.spinTv?.power;
+      const prevWbPower = disp?.wallboard?.power;
+
+      if (disp) {
+        if (act === 'monitor1' || act === 'monitor2' || act === 'monitor_auto') {
+          disp.hdmiOut = act === 'monitor1' ? '1' : act === 'monitor2' ? '2' : 'AUTO';
+        } else if (act === 'tv_hdmi1' || act === 'tv_hdmi2' || act === 'tv_home') {
+          disp.mainTv.input = act === 'tv_hdmi1' ? 'hdmi1' : act === 'tv_hdmi2' ? 'hdmi2' : 'home';
+          disp.mainTv.power = 'on';
+        } else if (act === 'tv_on' || act === 'tv_off') {
+          disp.mainTv.power = act === 'tv_on' ? 'on' : 'off';
+        } else if (act === 'spin_on' || act === 'spin_off') {
+          disp.spinTv.power = act === 'spin_on' ? 'PowerOn' : 'PowerOff';
+        } else if (act === 'wallboard_on' || act === 'wallboard_off') {
+          disp.wallboard.power = act === 'wallboard_on' ? 'on' : 'off';
         }
         paint();
       }
       const dispFallback: Partial<Record<typeof act, string>> = {
+        tv_on: 'Hisense ON',
+        tv_off: 'Hisense OFF',
+        spin_on: 'Spin TV ON',
+        spin_off: 'Spin TV OFF',
         wallboard_on: 'Wallboard waking / relaunching',
         wallboard_reload: 'Reloading wallboard',
         wallboard_off: 'Wallboard sleeping',
@@ -549,9 +760,10 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
       void roomStore.send({ domain: 'displays', action: act }).then((r) => {
         if (!r.ok && !r.room && roomStore.state?.displays) {
           if (prevHdmi !== undefined) roomStore.state.displays.hdmiOut = prevHdmi;
-          if (roomStore.state.displays.mainTv && prevTvInput !== undefined) {
-            roomStore.state.displays.mainTv.input = prevTvInput;
-          }
+          if (prevTvInput !== undefined) roomStore.state.displays.mainTv.input = prevTvInput;
+          if (prevTvPower !== undefined) roomStore.state.displays.mainTv.power = prevTvPower;
+          if (prevSpinPower !== undefined) roomStore.state.displays.spinTv.power = prevSpinPower;
+          if (prevWbPower !== undefined) roomStore.state.displays.wallboard.power = prevWbPower;
           paint();
         }
         toast(r.ok ? (r.message || dispFallback[act] || act) : (r.error || 'Display action failed'));
@@ -571,7 +783,7 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
     }
 
     const fBtn = t.closest<HTMLElement>('[data-fan-id]');
-    if (fBtn) {
+    if (fBtn && !(fBtn as HTMLButtonElement).disabled) {
       const fid = fBtn.dataset.fanId!;
       const lvl = fBtn.dataset.fanLevel;
       const nxt = fBtn.dataset.fanNext as 'on' | 'off' | undefined;

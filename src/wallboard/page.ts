@@ -507,7 +507,7 @@ export const WALLBOARD_HTML = `<!doctype html>
   .mu-backdrop { position:fixed; inset:0; z-index:60; background:#070b12; }
   .mu-panel { position:fixed; inset:0; width:100vw; height:100dvh; z-index:61; background:#0b1220; display:flex; flex-direction:column; color:var(--txt); contain:layout style paint; }
   .mu-panel[hidden], .mu-backdrop[hidden] { display:none !important; }
-  body.mu-fs-open #app, body.mu-fs-open #recHalo, body.mu-fs-open #clipLayer, body.mu-fs-open #wbNpPill, body.mu-fs-open #wbFinPill, body.mu-fs-open #muBackdrop { display:none !important; }
+  body.mu-fs-open #app, body.mu-fs-open #recHalo, body.mu-fs-open #clipLayer, body.mu-fs-open #wbNpPill, body.mu-fs-open #wbFinPill, body.mu-fs-open #wbRoomBg, body.mu-fs-open #muBackdrop { display:none !important; }
   .mu-hdr { display:flex; align-items:center; gap:10px; padding:10px 16px; border-bottom:1px solid var(--line); background:var(--card); flex-shrink:0; flex-wrap:nowrap; position:relative; z-index:40; contain:layout style; }
   .mu-hdr-l { display:flex; align-items:center; gap:8px; flex-shrink:0; }
   .mu-hdr-l b { font-size:15px; letter-spacing:.09em; white-space:nowrap; }
@@ -604,6 +604,53 @@ export const WALLBOARD_HTML = `<!doctype html>
   .wb-fin b { color:#4ade80; font-weight:800; flex-shrink:0; }
   .wb-fin.ready { border-color:rgba(74,222,128,.85); background:rgba(20,83,45,.92); color:#ecfdf5; box-shadow:0 0 0 1px rgba(34,197,94,.3); }
   .wb-fin.ready b { color:#86efac; }
+  .wb-room-pill { display:inline-flex; align-items:center; justify-content:center; padding:5px 12px; border-radius:999px; border:1px solid rgba(148,163,184,.4); background:var(--card2); color:#e2e8f0; font-size:clamp(13px,1.3vw,17px); font-weight:800; letter-spacing:.04em; cursor:pointer; white-space:nowrap; transition:transform .07s ease, border-color .1s ease, background .1s ease; }
+  .wb-room-pill:hover { border-color:var(--blue); color:#fff; background:rgba(56,189,248,.16); }
+  .wb-room-pill:active, .wb-room-pill.mu-clicked { transform:translateY(1.5px) scale(.95); background:rgba(56,189,248,.3); border-color:#7dd3fc; color:#fff; }
+  .wb-rm-bg { position:fixed; inset:0; z-index:73; background:rgba(3,6,12,.84); display:flex; align-items:center; justify-content:center; padding:12px; }
+  .wb-rm-bg[hidden] { display:none !important; }
+  .wb-rm-box { width:min(780px,96vw); max-height:92dvh; overflow-y:auto; background:#0b1220; border:1.5px solid #2c4366; border-radius:16px; padding:12px 14px; display:flex; flex-direction:column; gap:9px; color:var(--txt); }
+  .wb-rm-hdr { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+  .wb-rm-hdr-l { min-width:0; flex:1; }
+  .wb-rm-hdr-l b { display:block; font-size:15px; font-weight:900; letter-spacing:.08em; color:var(--blue); }
+  .wb-rm-hdr-l span { display:block; font-size:12px; font-weight:700; color:var(--mut); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .wb-rm-hdr-r { display:flex; align-items:center; gap:6px; flex-shrink:0; }
+  .wb-rm-grid { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:9px; }
+  .wb-rm-col { display:flex; flex-direction:column; gap:9px; min-width:0; }
+  .wb-rm-sec { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:9px 10px; display:flex; flex-direction:column; gap:7px; }
+  .wb-rm-sec-h { display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:10.5px; font-weight:900; letter-spacing:.09em; color:var(--mut); text-transform:uppercase; }
+  .wb-rm-sec-h b { color:#cbd5e1; text-transform:none; letter-spacing:.02em; font-size:11.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .wb-rm-2 { display:grid; grid-template-columns:1fr 1fr; gap:7px; }
+  .wb-rm-3 { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; }
+  .wb-rm-4 { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:5px; }
+  .wb-rm-big { min-height:38px; padding:7px 10px; border-radius:10px; border:1px solid var(--line); background:var(--card2); color:#e2e8f0; font-size:13px; font-weight:800; cursor:pointer; display:flex; align-items:center; justify-content:space-between; gap:6px; transition:transform .07s ease, background .1s ease, border-color .1s ease; }
+  .wb-rm-big:hover:not(:disabled) { border-color:var(--blue); color:#fff; }
+  .wb-rm-big:active:not(:disabled), .wb-rm-big.mu-clicked:not(:disabled) { transform:translateY(1.5px) scale(.96); }
+  .wb-rm-big em { font-style:normal; font-size:11px; font-weight:900; opacity:.9; }
+  .wb-rm-big.lit { background:rgba(245,158,11,.2); border-color:rgba(245,158,11,.6); color:#fde68a; }
+  .wb-rm-big.open { background:rgba(34,197,94,.18); border-color:rgba(34,197,94,.58); color:#bbf7d0; }
+  .wb-rm-big.close { background:rgba(239,68,68,.15); border-color:rgba(239,68,68,.5); color:#fecaca; }
+  .wb-rm-big.armed { background:rgba(239,68,68,.88); border-color:#fca5a5; color:#fff; }
+  .wb-rm-fan { min-height:32px; padding:5px 9px; border-radius:9px; border:1px solid var(--line); background:var(--card2); color:#e2e8f0; font-size:12px; font-weight:800; cursor:pointer; display:flex; align-items:center; justify-content:space-between; gap:6px; transition:transform .07s ease; }
+  .wb-rm-fan em { font-style:normal; font-size:11px; color:var(--mut); font-weight:800; }
+  .wb-rm-fan.on { background:rgba(56,189,248,.22); border-color:var(--blue); color:#e0f2fe; }
+  .wb-rm-fan.on em { color:#7dd3fc; }
+  .wb-rm-fan.unpaired { opacity:.46; border-style:dashed; cursor:default; color:var(--mut); }
+  .wb-rm-vrow { display:flex; align-items:center; gap:5px; }
+  .wb-rm-vread { flex:1; text-align:center; background:#080e1a; border:1px solid var(--line); border-radius:9px; padding:4px 6px; font-variant-numeric:tabular-nums; }
+  .wb-rm-vread b { display:block; font-size:17px; font-weight:900; line-height:1.1; }
+  .wb-rm-vread small { display:block; font-size:10.5px; color:var(--mut); font-weight:700; }
+  .wb-rm-disp-row { display:flex; flex-wrap:wrap; align-items:center; gap:6px; background:#080e1a; border:1px solid var(--line); border-radius:9px; padding:6px 8px; }
+  .wb-rm-disp-row b { font-size:12.5px; font-weight:800; margin-right:auto; }
+  .wb-rm-disp-pair { display:inline-flex; gap:4px; }
+  .wb-rm-disp-seg { width:100%; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:5px; }
+  .wb-rm-mnow { font-size:12px; font-weight:700; background:#080e1a; border:1px solid var(--line); border-radius:8px; padding:5px 8px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:#e2e8f0; }
+  .wb-rm-mrow { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)) minmax(0,1.4fr) repeat(2,minmax(0,1fr)); gap:4px; }
+  .wb-rm-toast { font-size:12px; font-weight:700; color:#bae6fd; background:rgba(56,189,248,.12); border:1px solid rgba(56,189,248,.35); border-radius:8px; padding:5px 9px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .wb-rm-toast.err { color:#fecaca; background:rgba(239,68,68,.16); border-color:rgba(239,68,68,.45); }
+  .wb-rm-toast[hidden] { display:none !important; }
+  .wb-rm-btn-on { background:rgba(56,189,248,.24) !important; border-color:var(--blue) !important; color:#fff !important; }
+  @media (max-width:640px) { .wb-rm-grid { grid-template-columns:1fr; } }
   .fin-bg { position:fixed; inset:0; z-index:72; background:rgba(3,6,12,.84); display:flex; align-items:center; justify-content:center; padding:14px; }
   .fin-bg[hidden] { display:none !important; }
   .fin-box { width:min(620px,96vw); max-height:90dvh; overflow-y:auto; background:#0b1220; border:1.5px solid #2c4366; border-radius:16px; padding:16px 18px; display:flex; flex-direction:column; gap:12px; color:var(--txt); }
@@ -796,7 +843,7 @@ export const WALLBOARD_HTML = `<!doctype html>
   .calc-key.clr { background:rgba(239,68,68,.15); border-color:rgba(239,68,68,.42); color:#fecaca; }
 
   body.mu-solo { background:#070b12; }
-  body.mu-solo #app, body.mu-solo #recHalo, body.mu-solo #clipLayer, body.mu-solo #wbReplay, body.mu-solo #ptt, body.mu-solo #wbNpPill, body.mu-solo #wbFinPill, body.mu-solo #wbFinBg, body.mu-solo #muEdge, body.mu-solo #muTab, body.mu-solo #muBackdrop, body.mu-solo #muPinBtn, body.mu-solo #wbExMenu, body.mu-solo #wbExModalBg { display:none !important; }
+  body.mu-solo #app, body.mu-solo #recHalo, body.mu-solo #clipLayer, body.mu-solo #wbReplay, body.mu-solo #ptt, body.mu-solo #wbNpPill, body.mu-solo #wbFinPill, body.mu-solo #wbFinBg, body.mu-solo #wbRoomBg, body.mu-solo #muEdge, body.mu-solo #muTab, body.mu-solo #muBackdrop, body.mu-solo #muPinBtn, body.mu-solo #wbExMenu, body.mu-solo #wbExModalBg { display:none !important; }
   body.mu-solo .mu-panel { position:fixed; inset:0; width:100vw; max-width:1360px; margin:0 auto; border-left:1px solid var(--line); border-right:1px solid var(--line); }
   @media (min-width:1080px) {
     .mu-now { flex-wrap:nowrap; }
@@ -865,7 +912,7 @@ export const WALLBOARD_HTML = `<!doctype html>
 </head>
 <body>
 <div class="wrap" id="app">
-  <div class="top"><div class="brand"><b>ARMORY FIT</b><span class="pill">Connecting…</span></div><div class="top-mid"></div><div class="top-r"><div class="clk" id="clk">--:--</div></div></div>
+  <div class="top"><div class="brand"><b>ARMORY FIT</b><span class="pill">Connecting…</span></div><div class="top-mid"></div><div class="top-r"><button class="wb-room-pill" type="button" data-wb-room-open="1" title="Room Controls">Room</button><div class="clk" id="clk">--:--</div></div></div>
   <div class="stale-banner" id="staleBanner"></div>
 </div>
 <div class="rec-halo" id="recHalo" aria-hidden="true"></div>
@@ -1011,6 +1058,129 @@ export const WALLBOARD_HTML = `<!doctype html>
         <button class="calc-key" type="button" data-ck="0" style="grid-column:span 2">0</button>
         <button class="calc-key" type="button" data-ck=".">.</button>
         <button class="calc-key eq" type="button" data-ck="=">=</button>
+      </div>
+    </div>
+  </div>
+</div>
+<div class="wb-rm-bg" id="wbRoomBg" hidden>
+  <div class="wb-rm-box" role="dialog" aria-modal="true" aria-label="Armory Room Control">
+    <div class="wb-rm-hdr">
+      <div class="wb-rm-hdr-l">
+        <b>THE ARMORY · ROOM</b>
+        <span id="wbRmSub">Syncing room…</span>
+      </div>
+      <div class="wb-rm-hdr-r">
+        <button class="mu-btn sm" id="wbRmMoreBtn" type="button">More ▸</button>
+        <button class="mu-btn sm" id="wbRmCloseBtn" type="button" title="Close (Esc)">✕</button>
+      </div>
+    </div>
+    <div class="wb-rm-toast" id="wbRmToast" hidden></div>
+
+    <div id="wbRmMain" class="wb-rm-grid">
+      <div class="wb-rm-col">
+        <div class="wb-rm-sec">
+          <div class="wb-rm-sec-h"><span>GYM &amp; ENVIRONMENT</span><b id="wbRmEnvLbl">Lights &amp; Fans</b></div>
+          <div class="wb-rm-2">
+            <button class="wb-rm-big" id="wbRmLightBtn" type="button"><span>💡 Lights</span><em id="wbRmLightSt">--</em></button>
+            <button class="wb-rm-big close" id="wbRmGymBtn" type="button"><span id="wbRmGymLbl">Close Gym</span><em id="wbRmGymSub">2-tap</em></button>
+          </div>
+          <div class="wb-rm-2" id="wbRmFanSlots"></div>
+          <div id="wbRmExtraFans"></div>
+        </div>
+
+        <div class="wb-rm-sec">
+          <div class="wb-rm-sec-h"><span>VOLUME &amp; SOUND</span><button class="mu-btn sm" id="wbRmMuteBtn" type="button">🔇 Mute</button></div>
+          <div class="wb-rm-vrow">
+            <button class="mu-btn sm" type="button" data-wbrm-vstep="-3">−3</button>
+            <button class="mu-btn sm" type="button" data-wbrm-vstep="-1">−1</button>
+            <div class="wb-rm-vread"><b id="wbRmVolAbs">--</b><small id="wbRmVolDb">-- dB</small></div>
+            <button class="mu-btn sm" type="button" data-wbrm-vstep="1">+1</button>
+            <button class="mu-btn sm" type="button" data-wbrm-vstep="3">+3</button>
+          </div>
+          <div class="wb-rm-4" id="wbRmPresets">
+            <button class="mu-btn sm" type="button" data-wbrm-preset="music_5ch">Music 5ch</button>
+            <button class="mu-btn sm" type="button" data-wbrm-preset="tv_movie">TV / Movie</button>
+            <button class="mu-btn sm" type="button" data-wbrm-preset="treadmill">Treadmill</button>
+            <button class="mu-btn sm" type="button" data-wbrm-preset="night">Night</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="wb-rm-col">
+        <div class="wb-rm-sec">
+          <div class="wb-rm-sec-h"><span>DISPLAYS</span><b id="wbRmDispLbl">--</b></div>
+          <div class="wb-rm-disp-row" id="wbRmHisRow">
+            <b>Hisense</b>
+            <div class="wb-rm-disp-pair">
+              <button class="mu-btn sm" type="button" data-wbrm-disp="tv_on">On</button>
+              <button class="mu-btn sm" type="button" data-wbrm-disp="tv_off">Off</button>
+            </div>
+            <div class="wb-rm-disp-seg">
+              <button class="mu-btn sm" type="button" data-wbrm-disp="tv_hdmi1">PC</button>
+              <button class="mu-btn sm" type="button" data-wbrm-disp="tv_hdmi2">Cube</button>
+              <button class="mu-btn sm" type="button" data-wbrm-disp="tv_home">Home</button>
+            </div>
+          </div>
+          <div class="wb-rm-2">
+            <div class="wb-rm-disp-row" id="wbRmSpinRow">
+              <b>Spin TV</b>
+              <div class="wb-rm-disp-pair" style="width:100%;display:grid;grid-template-columns:1fr 1fr">
+                <button class="mu-btn sm" type="button" data-wbrm-disp="spin_on">On</button>
+                <button class="mu-btn sm" type="button" data-wbrm-disp="spin_off">Off</button>
+              </div>
+            </div>
+            <div class="wb-rm-disp-row" id="wbRmWbRow">
+              <b>Wallboard</b>
+              <div class="wb-rm-disp-pair" style="width:100%;display:grid;grid-template-columns:1fr 1fr">
+                <button class="mu-btn sm" type="button" data-wbrm-disp="wallboard_on">On</button>
+                <button class="mu-btn sm" type="button" data-wbrm-disp="wallboard_off">Sleep</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="wb-rm-sec" id="wbRmMusicSec">
+          <div class="wb-rm-sec-h"><span>MUSIC</span><b id="wbRmMusicLbl">YouTube</b></div>
+          <div class="wb-rm-mnow" id="wbRmMusicNow">Idle — tap ▶ or Mix to start</div>
+          <div class="wb-rm-mrow">
+            <button class="mu-btn sm" type="button" data-wbrm-mu="previous" title="Previous">⏮</button>
+            <button class="mu-btn sm" id="wbRmMuToggle" type="button" data-wbrm-mu="toggle" title="Play / Pause">▶</button>
+            <button class="mu-btn sm" type="button" data-wbrm-mu="next" title="Next">⏭</button>
+            <button class="mu-btn sm mix" type="button" data-wbrm-mu="quick_mix" title="Surprise Mix">🔥 Mix</button>
+            <button class="mu-btn sm" id="wbRmMuLike" type="button" data-wbrm-mu="like" title="Like">👍</button>
+            <button class="mu-btn sm" type="button" data-wbrm-mu="dislike" title="Dislike &amp; Skip">👎</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="wbRmAdv" class="wb-rm-col" hidden>
+      <div class="wb-rm-sec">
+        <div class="wb-rm-sec-h"><span>GYM MACROS</span><b>All Hardware</b></div>
+        <div class="wb-rm-2">
+          <button class="mu-btn sm grn" type="button" data-wbrm-gym="open">Open Gym</button>
+          <button class="mu-btn sm dng" type="button" data-wbrm-gym="close">Close Gym</button>
+        </div>
+      </div>
+      <div class="wb-rm-sec">
+        <div class="wb-rm-sec-h"><span>AVR &amp; HDMI ROUTING</span><b id="wbRmHdmiLbl">--</b></div>
+        <div class="wb-rm-3">
+          <button class="mu-btn sm" type="button" data-wbrm-disp="monitor1">HDMI: Main TV</button>
+          <button class="mu-btn sm" type="button" data-wbrm-disp="monitor2">HDMI: Spin TV</button>
+          <button class="mu-btn sm" type="button" data-wbrm-disp="monitor_auto">HDMI: Both</button>
+        </div>
+        <div class="wb-rm-2">
+          <button class="mu-btn sm" id="wbRmAvrPwr" type="button">AVR Power</button>
+          <button class="mu-btn sm" type="button" data-wbrm-disp="wallboard_reload">↻ Reload Wallboard</button>
+        </div>
+      </div>
+      <div class="wb-rm-sec">
+        <div class="wb-rm-sec-h"><span>FULL PAGES</span><b>OptiPlex Web</b></div>
+        <div class="wb-rm-3">
+          <a class="mu-btn sm" href="/denon" target="_blank" rel="noopener" style="text-decoration:none">Full AVR ↗</a>
+          <a class="mu-btn sm" href="/music" target="_blank" rel="noopener" style="text-decoration:none">Music Deck ↗</a>
+          <a class="mu-btn sm" href="/remote" target="_blank" rel="noopener" style="text-decoration:none">Remote ↗</a>
+        </div>
       </div>
     </div>
   </div>
@@ -1814,7 +1984,7 @@ function mountCardioShell(app) {
   app.innerHTML = '<div class="top">'
     + '<div class="brand"><b>ARMORY FIT</b><span class="pill cardio" id="cwModePill">LIVE · CARDIO</span></div>'
     + '<div class="top-mid"></div>'
-    + '<div class="top-r"><span id="cwBadges" style="display:contents"></span><div class="clk" id="cwClk">--:--</div></div>'
+    + '<div class="top-r"><span id="cwBadges" style="display:contents"></span><button class="wb-room-pill" type="button" data-wb-room-open="1" title="Room Controls">Room</button><div class="clk" id="cwClk">--:--</div></div>'
     + '</div>'
     + '<div class="stale-banner" id="staleBanner"></div>'
     + '<div class="cw-wrap">'
@@ -2495,7 +2665,7 @@ function render(st) {
       + '<div class="col">' + hrHtml + '<section class="card" style="flex:1;display:flex;flex-direction:column;gap:10px"><div class="kicker' + (allDoneToday ? ' done' : '') + '">' + schedKicker + '</div>' + items + '</section></div></div>';
   }
 
-  app.innerHTML = '<div class="top"><div class="brand"><b>ARMORY FIT</b>' + modePill + sincePill + '</div><div class="top-mid">' + banner + '</div><div class="top-r">' + recBadge + clickerBadge + micBadge + '<div class="clk">' + esc(nowStr) + '</div></div></div><div class="stale-banner" id="staleBanner"></div>' + main;
+  app.innerHTML = '<div class="top"><div class="brand"><b>ARMORY FIT</b>' + modePill + sincePill + '</div><div class="top-mid">' + banner + '</div><div class="top-r">' + recBadge + clickerBadge + micBadge + '<button class="wb-room-pill" type="button" data-wb-room-open="1" title="Room Controls">Room</button><div class="clk">' + esc(nowStr) + '</div></div></div><div class="stale-banner" id="staleBanner"></div>' + main;
   syncClips();
   requestAnimationFrame(syncClips);
   if (typeof window.__wbRepaintKb === 'function') window.__wbRepaintKb();
@@ -3761,6 +3931,481 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
       if (/^[3-9]$/.test(ev.key)) { ev.preventDefault(); void pickRpe(Number(ev.key)); }
       else if (ev.key === '0') { ev.preventDefault(); void pickRpe(10); }
     }
+  });
+})();
+
+/* ---- Wallboard 80/20 Room Control modal (parity with Phone Room sheet) ---- */
+(() => {
+  const isLocalPreview = location.protocol === 'about:' || location.protocol === 'blob:';
+  const rmBg = document.getElementById('wbRoomBg');
+  if (!rmBg) return;
+  const q = (id) => document.getElementById(id);
+  const rmSub = q('wbRmSub');
+  const rmMoreBtn = q('wbRmMoreBtn');
+  const rmCloseBtn = q('wbRmCloseBtn');
+  const rmToast = q('wbRmToast');
+  const rmMain = q('wbRmMain');
+  const rmAdv = q('wbRmAdv');
+  const rmLightBtn = q('wbRmLightBtn');
+  const rmLightSt = q('wbRmLightSt');
+  const rmGymBtn = q('wbRmGymBtn');
+  const rmGymLbl = q('wbRmGymLbl');
+  const rmGymSub = q('wbRmGymSub');
+  const rmFanSlots = q('wbRmFanSlots');
+  const rmExtraFans = q('wbRmExtraFans');
+  const rmMuteBtn = q('wbRmMuteBtn');
+  const rmVolAbs = q('wbRmVolAbs');
+  const rmVolDb = q('wbRmVolDb');
+  const rmDispLbl = q('wbRmDispLbl');
+  const rmHdmiLbl = q('wbRmHdmiLbl');
+  const rmAvrPwr = q('wbRmAvrPwr');
+  const rmMusicSec = q('wbRmMusicSec');
+  const rmMusicLbl = q('wbRmMusicLbl');
+  const rmMusicNow = q('wbRmMusicNow');
+  const rmMuToggle = q('wbRmMuToggle');
+  const rmMuLike = q('wbRmMuLike');
+
+  let rmState = null;
+  let rmAdvOpen = false;
+  let rmPoll = null;
+  let rmToastTimer = null;
+  let rmCloseArmed = false;
+  let rmCloseTimer = null;
+  let rmAvrArmed = false;
+  let rmAvrTimer = null;
+  let rmGymBusy = false;
+  let rmVolAbsNum = null;
+  let rmVolMax = 80;
+  let rmVolInFlight = false;
+  let rmVolTarget = null;
+  let rmVolDelta = 0;
+  let rmEditUntil = 0;
+
+  const showRmToast = (msg, isErr) => {
+    if (!rmToast) return;
+    if (!msg) { rmToast.hidden = true; return; }
+    rmToast.textContent = msg;
+    rmToast.className = 'wb-rm-toast' + (isErr ? ' err' : '');
+    rmToast.hidden = false;
+    if (rmToastTimer) clearTimeout(rmToastTimer);
+    rmToastTimer = setTimeout(() => { rmToast.hidden = true; }, 3400);
+  };
+
+  const dispOn = (p) => {
+    const s = String(p || '').trim().toLowerCase();
+    if (!s) return null;
+    if (s === 'on' || s === 'poweron' || s === 'awake' || s === 'active') return true;
+    if (s === 'off' || s === 'poweroff' || s === 'asleep' || s === 'standby' || s === 'displayoff') return false;
+    return null;
+  };
+
+  const gymActive = (st) => {
+    if (!st) return false;
+    if (st.audio && st.audio.ok && String(st.audio.power || '').toUpperCase() === 'ON') return true;
+    if (Array.isArray(st.lights) && st.lights.some((l) => l && l.on === true)) return true;
+    if (Array.isArray(st.fans) && st.fans.some((f) => f && f.on === true)) return true;
+    const d = st.displays || {};
+    if (dispOn(d.mainTv && d.mainTv.power) === true) return true;
+    if (dispOn(d.spinTv && d.spinTv.power) === true) return true;
+    if (dispOn(d.wallboard && d.wallboard.power) === true) return true;
+    return false;
+  };
+
+  const resolveFans = (fans) => {
+    const list = Array.isArray(fans) ? fans : [];
+    const used = {};
+    const pick = (rx) => list.find((f) => f && !used[f.id] && (rx.test(String(f.id || '')) || rx.test(String(f.label || ''))));
+    const tr = pick(/tread|run/i);
+    if (tr) used[tr.id] = true;
+    const bk = pick(/spin|bike|air/i);
+    if (bk) used[bk.id] = true;
+    const mk = (slot, fid, flbl, live) => (live && live.available)
+      ? { slot: slot, id: live.id, label: live.label || flbl, paired: true, on: live.on, type: live.type, level: live.level, levels: live.levels }
+      : { slot: slot, id: fid, label: flbl, paired: false, on: null, type: 'toggle' };
+    return {
+      slots: [mk('tread', 'tread_fan', 'Tread Fan', tr), mk('bike', 'bike_fan', 'Spin / Air Fan', bk)],
+      extra: list.filter((f) => f && !used[f.id]),
+    };
+  };
+
+  const clampVol = (v) => {
+    const hi = Math.max(40, Math.min(98, Number.isFinite(rmVolMax) ? rmVolMax : 80));
+    return Math.round(Math.max(20, Math.min(hi, v)) * 2) / 2;
+  };
+
+  const paintVol = (v, standby) => {
+    if (v == null || !Number.isFinite(Number(v))) {
+      if (rmVolAbs) rmVolAbs.textContent = '--';
+      if (rmVolDb) rmVolDb.textContent = standby ? 'Standby' : '-- dB';
+      return;
+    }
+    const n = Math.round(Number(v) * 2) / 2;
+    const db = Math.round((n - 80) * 10) / 10;
+    if (rmVolAbs) rmVolAbs.textContent = Number.isInteger(n) ? String(n) : n.toFixed(1);
+    if (rmVolDb) rmVolDb.textContent = (db > 0 ? '+' : '') + (Number.isInteger(db) ? String(db) : db.toFixed(1)) + ' dB';
+  };
+
+  const paintRoom = () => {
+    if (rmMain) rmMain.hidden = rmAdvOpen;
+    if (rmAdv) rmAdv.hidden = !rmAdvOpen;
+    if (rmMoreBtn) {
+      rmMoreBtn.textContent = rmAdvOpen ? '◂ Back' : 'More ▸';
+      rmMoreBtn.classList.toggle('pri', rmAdvOpen);
+    }
+
+    const st = rmState;
+    const fansInfo = resolveFans(st && st.fans);
+    if (rmFanSlots) {
+      rmFanSlots.innerHTML = fansInfo.slots.map((s) => {
+        if (!s.paired) {
+          return '<button class="wb-rm-fan unpaired" type="button" disabled title="Pair ' + esc(s.label) + ' on Matter Bridge to enable"><span>' + esc(s.label) + '</span><em>Not paired</em></button>';
+        }
+        const on = s.on === true;
+        return '<button class="wb-rm-fan' + (on ? ' on' : '') + '" type="button" data-wbrm-fan="' + esc(s.id) + '" data-wbrm-fnext="' + (on ? 'off' : 'on') + '"><span>🌀 ' + esc(s.label) + '</span><em>' + (on ? 'ON' : 'OFF') + '</em></button>';
+      }).join('');
+    }
+    if (rmExtraFans) {
+      rmExtraFans.innerHTML = fansInfo.extra.map((f) => {
+        const on = f.on === true;
+        return '<button class="wb-rm-fan' + (on ? ' on' : '') + '" style="width:100%;margin-top:5px" type="button" data-wbrm-fan="' + esc(f.id) + '" data-wbrm-fnext="' + (on ? 'off' : 'on') + '"><span>🌀 ' + esc(f.label || f.id) + '</span><em>' + (on ? 'ON' : 'OFF') + '</em></button>';
+      }).join('');
+    }
+
+    if (!st) {
+      if (rmSub) rmSub.textContent = 'Syncing room…';
+      return;
+    }
+
+    const a = st.audio || {};
+    if (a.volumeMaxAbs != null && Number.isFinite(Number(a.volumeMaxAbs))) rmVolMax = Number(a.volumeMaxAbs);
+    const l = (st.lights && st.lights[0]) || null;
+    const d = st.displays || {};
+    const mainOn = dispOn(d.mainTv && d.mainTv.power);
+    const spinOn = dispOn(d.spinTv && d.spinTv.power);
+    const wbOn = dispOn(d.wallboard && d.wallboard.power);
+    const tvCnt = (mainOn === true ? 1 : 0) + (spinOn === true ? 1 : 0) + (wbOn === true ? 1 : 0);
+
+    const parts = [];
+    if (l && l.on === true) parts.push('Lights ON');
+    if (tvCnt > 0) parts.push(tvCnt + ' TV' + (tvCnt === 1 ? '' : 's') + ' ON');
+    if (a.ok && a.power === 'ON') parts.push('Denon' + (a.volumeAbs != null ? (' ' + Math.round(Number(a.volumeAbs))) : ''));
+    if (rmSub) rmSub.textContent = !a.ok ? (a.error || 'Denon unreachable') : (parts.length ? parts.join(' · ') : 'All Off · Standby');
+
+    if (rmLightBtn && l) {
+      rmLightBtn.disabled = !l.available;
+      rmLightBtn.classList.toggle('lit', l.on === true);
+      if (rmLightSt) rmLightSt.textContent = l.on === true ? 'ON' : (l.on === false ? 'OFF' : '--');
+    }
+
+    const active = gymActive(st);
+    if (rmGymBtn) {
+      rmGymBtn.disabled = rmGymBusy;
+      if (rmGymBusy) {
+        rmGymBtn.className = 'wb-rm-big';
+        if (rmGymLbl) rmGymLbl.textContent = 'Working…';
+        if (rmGymSub) rmGymSub.textContent = '';
+      } else if (!active) {
+        rmCloseArmed = false;
+        rmGymBtn.className = 'wb-rm-big open';
+        if (rmGymLbl) rmGymLbl.textContent = 'Open Gym';
+        if (rmGymSub) rmGymSub.textContent = '1-tap';
+      } else if (rmCloseArmed) {
+        rmGymBtn.className = 'wb-rm-big armed';
+        if (rmGymLbl) rmGymLbl.textContent = 'Confirm Close?';
+        if (rmGymSub) rmGymSub.textContent = 'Tap';
+      } else {
+        rmGymBtn.className = 'wb-rm-big close';
+        if (rmGymLbl) rmGymLbl.textContent = 'Close Gym';
+        if (rmGymSub) rmGymSub.textContent = '2-tap';
+      }
+    }
+
+    if (!rmVolInFlight && rmVolTarget === null && rmVolDelta === 0 && Date.now() >= rmEditUntil) {
+      if (a.volumeAbs != null && Number.isFinite(Number(a.volumeAbs))) {
+        rmVolAbsNum = clampVol(Number(a.volumeAbs));
+        paintVol(rmVolAbsNum, false);
+      } else {
+        rmVolAbsNum = null;
+        paintVol(null, a.power !== 'ON');
+      }
+    }
+    if (rmMuteBtn) {
+      rmMuteBtn.classList.toggle('dng', !!a.muted);
+      rmMuteBtn.textContent = a.muted ? '🔊 Unmute' : '🔇 Mute';
+    }
+    const actPr = String(a.activePreset || '').toLowerCase();
+    rmBg.querySelectorAll('[data-wbrm-preset]').forEach((b) => {
+      b.classList.toggle('wb-rm-btn-on', a.power === 'ON' && b.getAttribute('data-wbrm-preset') === actPr);
+    });
+
+    const hdmi = String(d.hdmiOut || '').toUpperCase();
+    const tvInp = String((d.mainTv && d.mainTv.input) || '').toLowerCase();
+    const tvLbl = tvInp === 'hdmi1' ? 'PC' : (tvInp === 'hdmi2' ? 'Cube' : (tvInp === 'home' ? 'Home' : ''));
+    if (rmHdmiLbl) rmHdmiLbl.textContent = hdmi === 'AUTO' ? 'Dual' : (hdmi ? ('Mon ' + hdmi) : '--');
+    const ds = [];
+    if (mainOn === true) ds.push(tvLbl ? ('Hisense (' + tvLbl + ')') : 'Hisense ON');
+    if (spinOn === true) ds.push('Spin ON');
+    if (wbOn === true) ds.push('WB ON');
+    if (rmDispLbl) rmDispLbl.textContent = ds.length ? ds.join(' · ') : (tvLbl || 'Tap On / Off');
+
+    rmBg.querySelectorAll('[data-wbrm-disp]').forEach((b) => {
+      const act = b.getAttribute('data-wbrm-disp');
+      const on = (act === 'monitor1' && hdmi === '1')
+        || (act === 'monitor2' && hdmi === '2')
+        || (act === 'monitor_auto' && hdmi === 'AUTO')
+        || (act === 'tv_hdmi1' && mainOn !== false && tvInp === 'hdmi1')
+        || (act === 'tv_hdmi2' && mainOn !== false && tvInp === 'hdmi2')
+        || (act === 'tv_home' && mainOn !== false && tvInp === 'home')
+        || (act === 'tv_on' && mainOn === true)
+        || (act === 'tv_off' && mainOn === false)
+        || (act === 'spin_on' && spinOn === true)
+        || (act === 'spin_off' && spinOn === false)
+        || (act === 'wallboard_on' && wbOn === true)
+        || (act === 'wallboard_off' && wbOn === false);
+      b.classList.toggle('wb-rm-btn-on', on);
+    });
+    const hisRow = q('wbRmHisRow'); if (hisRow) hisRow.hidden = d.mainTv && d.mainTv.available === false;
+    const spRow = q('wbRmSpinRow'); if (spRow) spRow.hidden = d.spinTv && d.spinTv.available === false;
+    const wbRow = q('wbRmWbRow'); if (wbRow) wbRow.hidden = d.wallboard && d.wallboard.available === false;
+
+    if (rmAvrPwr) {
+      if (!a.ok) { rmAvrPwr.textContent = 'AVR Offline'; rmAvrPwr.disabled = true; rmAvrPwr.className = 'mu-btn sm dng'; }
+      else {
+        rmAvrPwr.disabled = false;
+        if (a.power === 'ON') {
+          rmAvrPwr.textContent = rmAvrArmed ? 'Tap: AVR Standby' : ('AVR ON' + (a.input ? (' · ' + a.input) : ''));
+          rmAvrPwr.className = 'mu-btn sm ' + (rmAvrArmed ? 'pin' : 'grn');
+        } else {
+          rmAvrArmed = false;
+          rmAvrPwr.textContent = 'AVR Power ON';
+          rmAvrPwr.className = 'mu-btn sm';
+        }
+      }
+    }
+
+    const m = st.music || {};
+    if (rmMusicSec) rmMusicSec.hidden = m.available === false;
+    const tgt = m.target === 'pc' ? 'PC' : (m.target === 'cube' ? 'Cube' : 'YouTube');
+    const ttl = String(m.title || '').trim();
+    const art = String(m.artist || '').trim();
+    if (rmMusicLbl) rmMusicLbl.textContent = ttl ? (m.isPaused ? (tgt + ' · Paused') : tgt) : (tgt + ' · Idle');
+    if (rmMusicNow) rmMusicNow.textContent = ttl ? ('♫ ' + ttl + (art ? (' · ' + art) : '')) : 'Idle — tap ▶ or Mix to start';
+    const playing = !!(ttl && !m.isPaused);
+    if (rmMuToggle) { rmMuToggle.textContent = playing ? '⏸' : '▶'; rmMuToggle.classList.toggle('pri', playing); }
+    if (rmMuLike) rmMuLike.classList.toggle('pri', !!m.liked);
+  };
+
+  async function refreshRoom(force) {
+    if (isLocalPreview) return;
+    try {
+      const r = await fetch('/api/room/state' + (force ? '?force=1' : ''), { cache: 'no-store' });
+      const d = await r.json().catch(() => null);
+      if (r.ok && d && d.ok) { rmState = d; paintRoom(); }
+    } catch {}
+  }
+
+  async function sendRoom(payload, fallbackMsg) {
+    try {
+      const r = await fetch('/api/room/action', {
+        method: 'POST',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (d && d.room) { rmState = d.room; paintRoom(); }
+      if (r.ok && d.ok !== false) {
+        if (d.message || fallbackMsg) showRmToast(d.message || fallbackMsg, false);
+      } else {
+        showRmToast((d && (d.error || d.message)) || ('Action failed (HTTP ' + r.status + ')'), true);
+      }
+      return d;
+    } catch (e) {
+      showRmToast('Room error: ' + String(e), true);
+      return { ok: false, error: String(e) };
+    }
+  }
+
+  const pumpRmVol = () => {
+    if (rmVolInFlight || (rmVolTarget === null && rmVolDelta === 0)) return;
+    rmVolInFlight = true;
+    (async () => {
+      try {
+        while (rmVolTarget !== null || rmVolDelta !== 0) {
+          const payload = rmVolTarget !== null
+            ? { domain: 'audio', action: 'volume_set', value: rmVolTarget }
+            : { domain: 'audio', action: 'volume_step', delta: rmVolDelta };
+          rmVolTarget = null;
+          rmVolDelta = 0;
+          rmEditUntil = Date.now() + 2000;
+          const d = await sendRoom(payload, '');
+          if (d && d.room && d.room.audio && d.room.audio.volumeAbs != null && rmVolTarget === null && rmVolDelta === 0) {
+            rmVolAbsNum = clampVol(Number(d.room.audio.volumeAbs));
+            paintVol(rmVolAbsNum, false);
+          }
+        }
+      } finally {
+        rmVolInFlight = false;
+        rmEditUntil = Date.now() + 800;
+      }
+    })();
+  };
+
+  const runWbGym = async (act) => {
+    if (rmGymBusy) return;
+    rmGymBusy = true;
+    rmCloseArmed = false;
+    if (rmCloseTimer) { clearTimeout(rmCloseTimer); rmCloseTimer = null; }
+    paintRoom();
+    showRmToast(act === 'open' ? 'Opening gym (Lights, Denon, Cube & TVs)…' : 'Closing gym (Denon, Cube & TVs)…', false);
+    try {
+      await sendRoom({ domain: 'gym', action: act }, act === 'open' ? 'Gym opened' : 'Gym closed');
+    } finally {
+      rmGymBusy = false;
+      paintRoom();
+    }
+  };
+
+  const openRoomModal = () => {
+    if (isLocalPreview) return;
+    if (typeof window.__armoryCloseCalc === 'function') window.__armoryCloseCalc();
+    rmAdvOpen = false;
+    rmCloseArmed = false;
+    rmAvrArmed = false;
+    rmBg.hidden = false;
+    paintRoom();
+    void refreshRoom(true);
+    if (rmPoll) clearInterval(rmPoll);
+    rmPoll = setInterval(() => { if (!rmBg.hidden && !document.hidden) void refreshRoom(false); }, 8000);
+  };
+
+  const closeRoomModal = () => {
+    if (rmBg.hidden) return false;
+    pumpRmVol();
+    rmBg.hidden = true;
+    rmCloseArmed = false;
+    rmAvrArmed = false;
+    if (rmPoll) { clearInterval(rmPoll); rmPoll = null; }
+    if (rmCloseTimer) { clearTimeout(rmCloseTimer); rmCloseTimer = null; }
+    if (rmAvrTimer) { clearTimeout(rmAvrTimer); rmAvrTimer = null; }
+    return true;
+  };
+  window.__armoryOpenRoom = openRoomModal;
+  window.__armoryCloseRoom = closeRoomModal;
+
+  document.addEventListener('click', (ev) => {
+    const btn = ev.target && ev.target.closest ? ev.target.closest('[data-wb-room-open]') : null;
+    if (btn) {
+      btn.classList.add('mu-clicked');
+      setTimeout(() => { try { btn.classList.remove('mu-clicked'); } catch {} }, 180);
+      openRoomModal();
+    }
+  });
+
+  if (rmCloseBtn) rmCloseBtn.addEventListener('click', closeRoomModal);
+  if (rmMoreBtn) rmMoreBtn.addEventListener('click', () => { rmAdvOpen = !rmAdvOpen; paintRoom(); });
+  rmBg.addEventListener('click', (ev) => {
+    if (ev.target === rmBg) { closeRoomModal(); return; }
+    const clickTarget = ev.target && ev.target.closest ? ev.target.closest('button') : null;
+    if (clickTarget && !clickTarget.disabled) {
+      clickTarget.classList.add('mu-clicked');
+      setTimeout(() => { try { clickTarget.classList.remove('mu-clicked'); } catch {} }, 180);
+    }
+    if (ev.target.closest('#wbRmLightBtn')) {
+      const l = rmState && rmState.lights && rmState.lights[0];
+      const nextOn = !(l && l.on === true);
+      if (l) { l.on = nextOn; paintRoom(); }
+      void sendRoom({ domain: 'lights', action: nextOn ? 'on' : 'off', id: (l && l.id) || 'armory_lights' }, nextOn ? 'Lights ON' : 'Lights OFF');
+      return;
+    }
+    if (ev.target.closest('#wbRmGymBtn')) {
+      if (!gymActive(rmState)) { void runWbGym('open'); return; }
+      if (!rmCloseArmed) {
+        rmCloseArmed = true;
+        paintRoom();
+        showRmToast('Tap Confirm Close? within 4s to shut down gym AV & TVs', false);
+        if (rmCloseTimer) clearTimeout(rmCloseTimer);
+        rmCloseTimer = setTimeout(() => { rmCloseArmed = false; paintRoom(); }, 4000);
+        return;
+      }
+      void runWbGym('close');
+      return;
+    }
+    const gBtn = ev.target.closest('[data-wbrm-gym]');
+    if (gBtn) {
+      const act = gBtn.getAttribute('data-wbrm-gym');
+      if (act === 'open' || act === 'close') void runWbGym(act);
+      return;
+    }
+    const vBtn = ev.target.closest('[data-wbrm-vstep]');
+    if (vBtn) {
+      const d = Number(vBtn.getAttribute('data-wbrm-vstep') || 0);
+      if (!d) return;
+      rmEditUntil = Date.now() + 2500;
+      if (rmVolAbsNum !== null) {
+        rmVolAbsNum = clampVol(rmVolAbsNum + d);
+        rmVolTarget = rmVolAbsNum;
+        rmVolDelta = 0;
+        paintVol(rmVolAbsNum, false);
+      } else {
+        rmVolDelta += d;
+      }
+      pumpRmVol();
+      return;
+    }
+    if (ev.target.closest('#wbRmMuteBtn')) {
+      const muted = !(rmState && rmState.audio && rmState.audio.muted);
+      if (rmState && rmState.audio) { rmState.audio.muted = muted; paintRoom(); }
+      void sendRoom({ domain: 'audio', action: 'mute', muted: muted }, muted ? 'Muted' : 'Unmuted');
+      return;
+    }
+    const pBtn = ev.target.closest('[data-wbrm-preset]');
+    if (pBtn) {
+      const pid = pBtn.getAttribute('data-wbrm-preset');
+      if (rmState && rmState.audio) { rmState.audio.activePreset = pid; rmState.audio.power = 'ON'; paintRoom(); }
+      void sendRoom({ domain: 'audio', action: 'preset', preset: pid, blastGuard: true }, pid);
+      return;
+    }
+    const dBtn = ev.target.closest('[data-wbrm-disp]');
+    if (dBtn) {
+      const act = dBtn.getAttribute('data-wbrm-disp');
+      void sendRoom({ domain: 'displays', action: act }, act);
+      return;
+    }
+    if (ev.target.closest('#wbRmAvrPwr')) {
+      const a = rmState && rmState.audio;
+      if (!a || !a.ok) return;
+      if (a.power !== 'ON') {
+        void sendRoom({ domain: 'audio', action: 'power', on: true }, 'Denon Power ON');
+        return;
+      }
+      if (!rmAvrArmed) {
+        rmAvrArmed = true;
+        paintRoom();
+        showRmToast('Tap again within 3s for Denon Standby', false);
+        if (rmAvrTimer) clearTimeout(rmAvrTimer);
+        rmAvrTimer = setTimeout(() => { rmAvrArmed = false; paintRoom(); }, 3000);
+        return;
+      }
+      rmAvrArmed = false;
+      void sendRoom({ domain: 'audio', action: 'power', on: false }, 'Denon Standby');
+      return;
+    }
+    const mBtn = ev.target.closest('[data-wbrm-mu]');
+    if (mBtn) {
+      const act = mBtn.getAttribute('data-wbrm-mu');
+      const payload = act === 'quick_mix' ? { domain: 'music', action: 'quick_mix', mixId: 'surprise' } : { domain: 'music', action: act };
+      void sendRoom(payload, act);
+      return;
+    }
+    const fBtn = ev.target.closest('[data-wbrm-fan]');
+    if (fBtn && !fBtn.disabled) {
+      void sendRoom({ domain: 'fans', action: fBtn.getAttribute('data-wbrm-fnext') || 'on', id: fBtn.getAttribute('data-wbrm-fan') }, 'Fan updated');
+    }
+  });
+
+  document.addEventListener('keydown', (ev) => {
+    if (!rmBg.hidden && ev.key === 'Escape') { ev.preventDefault(); closeRoomModal(); }
   });
 })();
 
@@ -6008,6 +6653,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     if (muState) updateWallboardNpPill(muState);
   };
   window.__armoryCloseOverlays = () => {
+    if (typeof window.__armoryCloseRoom === 'function' && window.__armoryCloseRoom()) return true;
     if (typeof window.__armoryCloseCalc === 'function' && window.__armoryCloseCalc()) return true;
     if (muOpen) {
       if (muBrowseStack.length) { muBrowseStack.pop(); renderBrowseView(); return true; }

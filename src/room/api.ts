@@ -55,9 +55,20 @@ export interface RoomFanState {
 
 export interface RoomDisplayState {
   hdmiOut: string;
-  mainTv: { label: string; available: boolean; input?: MainTvInput };
+  mainTv: { label: string; available: boolean; input?: MainTvInput; power?: string };
   spinTv: { label: string; available: boolean; power?: string };
-  wallboard: { label: string; available: boolean };
+  wallboard: { label: string; available: boolean; power?: string };
+}
+
+export interface GymFanSlot {
+  slot: 'tread' | 'bike';
+  id: string;
+  label: string;
+  paired: boolean;
+  on: boolean | null;
+  type: 'toggle' | 'levels';
+  level?: string;
+  levels?: string[];
 }
 
 export interface RoomMusicState {
@@ -82,6 +93,7 @@ export interface RoomState {
 }
 
 export type RoomActionPayload =
+  | { domain: 'gym'; action: 'open' | 'close' }
   | { domain: 'audio'; action: 'preset'; preset: RoomAudioPresetId; blastGuard?: boolean }
   | { domain: 'audio'; action: 'volume_set'; value: number }
   | { domain: 'audio'; action: 'volume_step'; delta: number; baseAbs?: number }
@@ -155,6 +167,78 @@ export function modalityLabel(modality: RoomModality): string {
 export function isRoomAvailable(modality: RoomModality = inferRoomModality()): boolean {
   if (modality === 'outdoor_ruck' || modality === 'outdoor_run') return false;
   return Boolean(gymCam.online || wallboard.relayOnline || roomStore.online);
+}
+
+/** Displays belong ahead of Music when watching TV or checking Standby/Remote; Music belongs ahead on Strength/AirBike. */
+export function displaysFirstForModality(modality: RoomModality): boolean {
+  return modality === 'treadmill' || modality === 'ruck' || modality === 'spin' || modality === 'home';
+}
+
+export function isDisplayOn(power: string | undefined | null): boolean | null {
+  const p = String(power || '').trim().toLowerCase();
+  if (!p) return null;
+  if (p === 'on' || p === 'poweron' || p === 'awake' || p === 'active') return true;
+  if (p === 'off' || p === 'poweroff' || p === 'asleep' || p === 'standby' || p === 'displayoff') return false;
+  return null;
+}
+
+export function isGymActive(st: RoomState | null | undefined): boolean {
+  if (!st) return false;
+  if (st.audio?.ok && String(st.audio.power || '').toUpperCase() === 'ON') return true;
+  if ((st.lights || []).some((l) => l.on === true)) return true;
+  if ((st.fans || []).some((f) => f.on === true)) return true;
+  if (isDisplayOn(st.displays?.mainTv?.power) === true) return true;
+  if (isDisplayOn(st.displays?.spinTv?.power) === true) return true;
+  if (isDisplayOn(st.displays?.wallboard?.power) === true) return true;
+  return false;
+}
+
+/**
+ * Maps live Matter Bridge fans into the 2 permanent master gym fan slots (`Tread Fan` & `Spin / Air Fan`)
+ * so both slots live cleanly in the layout (greyed out when unpaired) and bind automatically once paired.
+ */
+export function resolveGymFanSlots(fans: RoomFanState[] | undefined): {
+  slots: [GymFanSlot, GymFanSlot];
+  extra: RoomFanState[];
+} {
+  const list = Array.isArray(fans) ? fans : [];
+  const used = new Set<string>();
+  const match = (rx: RegExp): RoomFanState | undefined =>
+    list.find((f) => !used.has(f.id) && (rx.test(f.id) || rx.test(f.label)));
+
+  const tread = match(/tread|run/i);
+  if (tread) used.add(tread.id);
+  const bike = match(/spin|bike|air/i);
+  if (bike) used.add(bike.id);
+
+  const toSlot = (slot: 'tread' | 'bike', fallbackId: string, fallbackLbl: string, live?: RoomFanState): GymFanSlot =>
+    live && live.available
+      ? {
+          slot,
+          id: live.id,
+          label: live.label || fallbackLbl,
+          paired: true,
+          on: live.on,
+          type: live.type,
+          level: live.level,
+          levels: live.levels,
+        }
+      : {
+          slot,
+          id: fallbackId,
+          label: fallbackLbl,
+          paired: false,
+          on: null,
+          type: 'toggle',
+        };
+
+  return {
+    slots: [
+      toSlot('tread', 'tread_fan', 'Tread Fan', tread),
+      toSlot('bike', 'bike_fan', 'Spin / Air Fan', bike),
+    ],
+    extra: list.filter((f) => !used.has(f.id)),
+  };
 }
 
 export function clampDenonVolAbs(absVal: number, maxAbs = 80): number {
@@ -259,7 +343,8 @@ class RoomStore {
     const myGen = ++this.gen;
     this.inFlightCmds++;
     try {
-      const res = await requestJson<RoomActionResult>('/api/room/action', 'POST', payload, 6500);
+      const timeoutMs = payload.domain === 'gym' ? 18000 : 6500;
+      const res = await requestJson<RoomActionResult>('/api/room/action', 'POST', payload, timeoutMs);
       if (res.data && res.data.room && myGen === this.gen) {
         this.state = res.data.room;
         this.online = true;

@@ -4581,6 +4581,7 @@ class ArmoryCamService:
         self._idle_sleep_lock = threading.Lock()
         self._gym_macro_lock = threading.Lock()
         self._gym_macro_inflight: dict[str, concurrent.futures.Future[Any]] = {}
+        self._wallboard_power_hint: str = ""
         self._status_mesh_pool_lock = threading.Lock()
         self._status_mesh_pool: ThreadPoolExecutor | None = None
         self._matter_fetch_fn: Callable[[str, float], dict[str, Any]] | None = None
@@ -7742,6 +7743,19 @@ class ArmoryCamService:
             self.log.debug("Workout-start Spin TV power-on skipped: %s", exc)
             return {"ok": False, "error": str(exc)}
 
+    def _sync_spin_tv_off_sync(self) -> dict[str, Any]:
+        """Power OFF Spin TV and return Denon HDMI Monitor Out to Main TV on Treadmill/Indoor Ruck start."""
+        if self.shows.is_armed() or self.shows.is_active():
+            return {"ok": True, "skipped": True, "reason": "show_active"}
+        cfg = self.displays.get_config().spin
+        if not cfg.enabled or not str(cfg.host or "").strip():
+            return {"ok": True, "skipped": True, "reason": "spin_unconfigured"}
+        try:
+            return self.displays.execute("spin", "off")
+        except Exception as exc:
+            self.log.debug("Workout-start Spin TV power-off skipped: %s", exc)
+            return {"ok": False, "error": str(exc)}
+
     def _sync_hisense_for_music_mode_async(self) -> None:
         if self.shows.is_armed() or self.shows.is_active() or not self.displays._has_usable_adb():
             return
@@ -7851,6 +7865,7 @@ class ArmoryCamService:
                             self._last_treadmill_hisense_key = clean_key
                 if should_push_hisense:
                     display_jobs.append(self._sync_hisense_for_treadmill_start_sync)
+                    display_jobs.append(self._sync_spin_tv_off_sync)
             elif is_lift:
                 display_jobs.append(lambda: self._sync_hisense_for_music_mode_sync(wake_if_asleep=True))
                 display_jobs.append(self._sync_spin_tv_on_sync)
@@ -17440,6 +17455,25 @@ class ArmoryCamService:
                 "liked": False,
             }
 
+        primary_idle = str((getattr(self.displays, "_primary_idle_state", None) or {}).get("state") or "").lower()
+        primary_power = str(getattr(self.displays, "last_primary_power", "") or "").strip().lower()
+        if not primary_power:
+            if primary_idle == "asleep":
+                primary_power = "off"
+            elif primary_idle == "active":
+                primary_power = "on"
+
+        spin_power = str((self.displays.last_spin_info or {}).get("powerMode") or "").strip()
+        if not spin_power:
+            spin_hint = getattr(self.displays, "_spin_last_power_on", None)
+            if spin_hint is True:
+                spin_power = "PowerOn"
+            elif spin_hint is False:
+                spin_power = "PowerOff"
+
+        wb_sse = int(getattr(self.wallboard, "sse_clients", 0) or 0)
+        wb_power = "on" if wb_sse > 0 else (self._wallboard_power_hint or "")
+
         return {
             "ok": True,
             "audio": audio,
@@ -17460,15 +17494,17 @@ class ArmoryCamService:
                     "label": "Hisense",
                     "available": bool(d_cfg.primary.enabled and d_cfg.primary.host),
                     "input": str(getattr(self.displays, "last_primary_input", "") or ""),
+                    "power": primary_power,
                 },
                 "spinTv": {
                     "label": "Spin TV",
                     "available": bool(d_cfg.spin.host),
-                    "power": str((self.displays.last_spin_info or {}).get("powerMode") or ""),
+                    "power": spin_power,
                 },
                 "wallboard": {
                     "label": "Wallboard",
                     "available": bool(wb_cfg.enabled and wb_cfg.fire_tv_host),
+                    "power": wb_power,
                 },
             },
             "fullRemotePath": "/denon",
@@ -17576,6 +17612,8 @@ class ArmoryCamService:
             elif action in ("wallboard_on", "wallboard_off"):
                 sub = "on" if action == "wallboard_on" else "off"
                 res = self.displays.execute("wallboard", sub)
+                if res.get("ok"):
+                    self._wallboard_power_hint = "on" if sub == "on" else "off"
                 res["message"] = ("Wallboard waking" if sub == "on" else "Wallboard sleeping") if res.get("ok") else res.get("error")
                 code = 200 if res.get("ok") else 502
             elif action == "wallboard_reload":
@@ -17585,10 +17623,14 @@ class ArmoryCamService:
             elif action in ("spin_on", "spin_off"):
                 sub = "on" if action == "spin_on" else "off"
                 res = self.displays.execute("spin", sub)
+                if res.get("ok") and not res.get("message"):
+                    res["message"] = "Spin TV ON" if sub == "on" else "Spin TV OFF"
                 code = 200 if res.get("ok") else 502
             elif action in ("tv_on", "tv_off"):
                 sub = "on" if action == "tv_on" else "off"
                 res = self.displays.execute("tv", sub)
+                if res.get("ok") and not res.get("message"):
+                    res["message"] = "Hisense ON" if sub == "on" else "Hisense OFF"
                 code = 200 if res.get("ok") else 502
             elif action in ("tv_hdmi1", "tv_hdmi2", "tv_home"):
                 sub_map = {"tv_hdmi1": "hdmi1", "tv_hdmi2": "hdmi2", "tv_home": "home"}
@@ -17629,6 +17671,20 @@ class ArmoryCamService:
                 err_low = str(res.get("error") or "").lower()
                 code = 400 if any(k in err_low for k in ("unknown", "invalid", "no song", "unsupported", "empty")) else 502
 
+        elif domain == "gym":
+            if action in ("open", "close"):
+                if action == "close":
+                    self.shows.disarm_show(restore_wallboard=False)
+                macro = "open_gym" if action == "open" else "close_gym"
+                res = self.displays.execute(macro, "run")
+                self.house_audio.invalidate_probe_cache()
+                with self._matter_bridge_lock:
+                    self._matter_bridge_mono = 0.0
+                    self._matter_bridge_fail_mono = 0.0
+                if res.get("ok"):
+                    self._wallboard_power_hint = "on" if action == "open" else "off"
+                code = 200 if res.get("ok") else 502
+
         elif domain == "fans":
             fan_id = str(body.get("id") or "").strip()
             room_snap = self.get_room_state()
@@ -17663,8 +17719,8 @@ class ArmoryCamService:
                     code = 502
 
         room_state = self.get_room_state(
-            force_matter=(domain in ("lights", "fans")),
-            force_denon=False,
+            force_matter=(domain in ("lights", "fans", "gym")),
+            force_denon=(domain == "gym"),
             matter_max_age=(15.0 if domain in ("audio", "music") else 2.0),
         )
         out = {
