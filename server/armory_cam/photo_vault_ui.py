@@ -2945,7 +2945,11 @@ async function runSearch(opts={}){
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload), signal: SEARCH_ABORT.signal,
     });
-    d = await resp.json();
+    const rawTxt = await resp.text();
+    try { d = rawTxt ? JSON.parse(rawTxt) : {}; } catch(_) { d = {}; }
+    if (!resp.ok){
+      throw new Error(`HTTP ${resp.status}${d && d.error ? ' (' + d.error + ')' : ''}`);
+    }
   } catch(err){
     LOADING_MORE = false;
     if (err && err.name === 'AbortError') return;

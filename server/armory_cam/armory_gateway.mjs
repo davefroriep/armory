@@ -207,14 +207,28 @@ function isAllowedOrigin(origin) {
   }
   if ((u.protocol !== "http:" && u.protocol !== "https:") || !u.hostname) return false;
   const host = u.hostname.toLowerCase().replace(/\.$/, "");
-  if (host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]" || host.endsWith(".local")) {
+  const hostBare = host.replace(/^\[|\]$/g, "");
+  if (
+    hostBare === "localhost" ||
+    hostBare === "127.0.0.1" ||
+    hostBare === "::1" ||
+    hostBare.endsWith(".local") ||
+    hostBare.endsWith(".home.arpa") ||
+    hostBare.endsWith(".ts.net") ||
+    hostBare.startsWith("fd7a:115c:a1e0:")
+  ) {
     return true;
   }
-  const parts = host.split(".");
+  const parts = hostBare.split(".");
   if (parts.length === 4 && parts.every((p) => /^\d+$/.test(p))) {
     const a = Number(parts[0]);
     const b = Number(parts[1]);
-    if (a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31)) {
+    if (
+      a === 10 ||
+      (a === 192 && b === 168) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 100 && b >= 64 && b <= 127)
+    ) {
       return true;
     }
   }

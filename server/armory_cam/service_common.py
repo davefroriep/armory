@@ -144,12 +144,20 @@ def is_allowed_origin(origin: str) -> bool:
     if u.scheme not in ("http", "https") or not u.hostname:
         return False
     host = u.hostname.lower().rstrip(".")
-    if host in ("localhost", "127.0.0.1", "::1") or host.endswith(".local"):
+    host_bare = host.strip("[]")
+    if host_bare in ("localhost", "127.0.0.1", "::1") or host_bare.endswith((".local", ".home.arpa", ".ts.net")):
         return True
-    parts = host.split(".")
+    if host_bare.startswith("fd7a:115c:a1e0:"):
+        return True
+    parts = host_bare.split(".")
     if len(parts) == 4 and all(p.isdigit() for p in parts):
         a, b = int(parts[0]), int(parts[1])
-        if a == 10 or (a == 192 and b == 168) or (a == 172 and 16 <= b <= 31):
+        if (
+            a == 10
+            or (a == 192 and b == 168)
+            or (a == 172 and 16 <= b <= 31)
+            or (a == 100 and 64 <= b <= 127)
+        ):
             return True
     return False
 

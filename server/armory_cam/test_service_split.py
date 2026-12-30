@@ -489,7 +489,7 @@ class TestDiscreteSupervisorCluster(unittest.TestCase):
         self.assertEqual(post_code, 403)
         self.assertNotIn("access-control-allow-origin", post_hdrs)
 
-        # Capacitor APK & LAN origin allowed
+        # Capacitor APK, Tailscale CGNAT (100.64/10), *.ts.net, and *.home.arpa origins allowed
         cap_code, cap_hdrs, _ = _http_req(
             gw,
             "GET",
@@ -498,6 +498,21 @@ class TestDiscreteSupervisorCluster(unittest.TestCase):
         )
         self.assertEqual(cap_code, 200)
         self.assertEqual(cap_hdrs.get("access-control-allow-origin"), "capacitor://localhost")
+
+        for allowed_origin in (
+            "http://100.77.163.101:8766",
+            "https://optiplex.tail985e99.ts.net",
+            "http://photos.home.arpa",
+        ):
+            ts_code, ts_hdrs, _ = _http_req(
+                gw,
+                "POST",
+                "/api/photo-vault/search",
+                body={"smart": "", "limit": 1},
+                headers={"Origin": allowed_origin},
+            )
+            self.assertNotEqual(ts_code, 403, f"Tailscale/LAN origin rejected: {allowed_origin}")
+            self.assertEqual(ts_hdrs.get("access-control-allow-origin"), allowed_origin)
 
     def test_03_cross_service_workout_wallboard_clicker_and_sse(self) -> None:
         gw = self.ports["gateway"]
