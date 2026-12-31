@@ -62,6 +62,76 @@ export const PHASE1_ROUTINES: Routine[] = [
   },
 ];
 
+/**
+ * Dave's 4 Phase 2 lifting days ("Armory Hybrid: Phase 2 → Tough Ruck Boston").
+ * Single heavy crisp top set on Low Bar Squat, Barbell Bench Press, and Deadlift paired with
+ * high-stimulus hypertrophy volume (RPE 8.5–9.5) and tendon-safe/nerve-smart arm progression.
+ */
+export const PHASE2_ROUTINES: Routine[] = [
+  {
+    id: 'day-p2-lower-1',
+    name: 'P2 Lower 1',
+    createdMs: 101,
+    order: 4,
+    items: [
+      { exId: 'low-bar-squat', sets: 1, rx: { reps: '3–5', rpe: '7.5–8' } },
+      { exId: 'barbell-back-squat', sets: 2, rx: { reps: '8–10', rpe: '8–8.5' } },
+      { exId: 'lying-leg-curl', sets: 3, rx: { reps: '10–12', rpe: '9–9.5' } },
+      { exId: 'leg-extension', sets: 3, rx: { reps: '12–15', rpe: '9–9.5' } },
+      { exId: 'standing-calf-raise', sets: 2, ss: true, rx: { reps: '12–15', rpe: 9 } },
+      { exId: 'cable-crunch', sets: 2, rx: { reps: '12–15', rpe: 9 } },
+    ],
+  },
+  {
+    id: 'day-p2-upper-1',
+    name: 'P2 Upper 1',
+    createdMs: 102,
+    order: 5,
+    items: [
+      { exId: 'triceps-isometric-hold', sets: 2, rx: { reps: '45s', rpe: 5 } },
+      { exId: 'barbell-bench-press', sets: 1, rx: { reps: '3–5', rpe: '7.5–8' } },
+      { exId: 'smith-machine-incline-press', sets: 3, ss: true, rx: { reps: '8–10', rpe: '8.5–9' } },
+      { exId: 'smith-machine-row', sets: 3, rx: { reps: '8–12', rpe: '8.5–9' } },
+      { exId: 'chest-fly-machine', sets: 3, ss: true, rx: { reps: '12–15', rpe: '9–9.5' } },
+      { exId: 'pull-up', sets: 2, rx: { reps: '8–12', rpe: '8.5–9' } },
+      { exId: 'cable-lateral-raise', sets: 3, rx: { reps: '12–15', rpe: '9–9.5' } },
+      { exId: 'cable-triceps-pushdown', sets: 2, ss: true, rx: { reps: '12–15', rpe: '7–7.5' } },
+      { exId: 'cable-curl', sets: 2, rx: { reps: '10–12', rpe: '7.5–8' } },
+    ],
+  },
+  {
+    id: 'day-p2-lower-2',
+    name: 'P2 Lower 2',
+    createdMs: 103,
+    order: 6,
+    items: [
+      { exId: 'deadlift', sets: 1, rx: { reps: '3–5', rpe: '7.5–8' } },
+      { exId: 'smith-machine-romanian-deadlift', sets: 3, rx: { reps: '8–10', rpe: '8.5–9' } },
+      { exId: 'smith-machine-bulgarian-split-squat', sets: 3, rx: { reps: '8–12', rpe: '8.5–9' } },
+      { exId: 'lying-leg-curl', sets: 2, rx: { reps: '10–12', rpe: '9–9.5' } },
+      { exId: 'standing-calf-raise', sets: 2, ss: true, rx: { reps: '12–15', rpe: 9 } },
+      { exId: 'cable-crunch', sets: 2, rx: { reps: '12–15', rpe: 9 } },
+    ],
+  },
+  {
+    id: 'day-p2-upper-2',
+    name: 'P2 Upper 2',
+    createdMs: 104,
+    order: 7,
+    items: [
+      { exId: 'triceps-isometric-hold', sets: 2, rx: { reps: '45s', rpe: 5 } },
+      { exId: 'smith-machine-overhead-press', sets: 2, ss: true, rx: { reps: '8–10', rpe: 8.5 } },
+      { exId: 'lat-pulldown', sets: 2, rx: { reps: '10–12', rpe: '8.5–9' } },
+      { exId: 'chest-fly-machine', sets: 3, ss: true, rx: { reps: '12–15', rpe: '9–9.5' } },
+      { exId: 'seated-cable-row', sets: 2, rx: { reps: '10–12', rpe: '8.5–9' } },
+      { exId: 'dumbbell-lateral-raise', sets: 3, ss: true, rx: { reps: '12–15', rpe: '9–9.5' } },
+      { exId: 'rear-delt-fly', sets: 2, rx: { reps: '12–15', rpe: '9–9.5' } },
+      { exId: 'dumbbell-curl', sets: 2, ss: true, rx: { reps: '10–12', rpe: '7.5–8' } },
+      { exId: 'cable-triceps-pushdown', sets: 2, rx: { reps: '12–15', rpe: '7–7.5' } },
+    ],
+  },
+];
+
 /** Dave's verified camera assignments across all 19 Phase 1 exercises (equal views, Rack Cam fallback). */
 export const PHASE1_EXERCISE_CAMS: Record<string, string[]> = {
   'low-bar-squat': ['Rack Cam'],
@@ -86,7 +156,21 @@ export const PHASE1_EXERCISE_CAMS: Record<string, string[]> = {
   'dumbbell-curl': ['Rack Cam'],
 };
 
-export const SEED_EX_ROWS: ExRow[] = Object.entries(PHASE1_EXERCISE_CAMS).map(([id, cams]) => ({
+/** Dave's verified camera assignments for newly added Phase 2 exercises. */
+export const PHASE2_EXERCISE_CAMS: Record<string, string[]> = {
+  'barbell-back-squat': ['Rack Cam'],
+  'smith-machine-incline-press': ['Smith Cam'],
+  'lying-leg-curl': ['Leg Machine Cam'],
+  'leg-extension': ['Leg Machine Cam'],
+  'cable-lateral-raise': ['Rack Cam'],
+  'cable-curl': ['Rack Cam'],
+  'seated-cable-row': ['Rack Cam'],
+};
+
+export const SEED_EX_ROWS: ExRow[] = Object.entries({
+  ...PHASE1_EXERCISE_CAMS,
+  ...PHASE2_EXERCISE_CAMS,
+}).map(([id, cams]) => ({
   id,
   ...(id === 'triceps-isometric-hold' ? { restSec: 45 } : {}),
   cams: [...cams],

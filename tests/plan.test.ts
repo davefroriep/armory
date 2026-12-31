@@ -1,13 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
-  PHASE1_DISNEY_10K_PLAN, PHASE1_PLAN, UPPER1_FINISH_ITEMS, activityMatchesSlot, applyPlanOverrides,
-  buildWeekGlimpse, defaultQueueState, fmtWeekSpan, isLiftItem, modalityOf, planById, projectPlan,
+  PHASE1_DISNEY_10K_PLAN, PHASE1_PLAN, PHASE2_TOUGH_RUCK_PLAN, UPPER1_FINISH_ITEMS, activityMatchesSlot, applyPlanOverrides,
+  buildWeekGlimpse, defaultQueueState, fmtWeekLabel, fmtWeekSpan, isLiftItem, modalityOf, planById, projectPlan,
   reconcileQueue, shiftYmd, slotKey, sortStripModalities, todayItemsFromQueue,
   type ExtraWorkout, type PlanStepOverride, type StripModality, type WeekDayCell,
 } from '../src/domain/plan';
 import { programById } from '../src/domain/programs';
 import { build20261221Disney10kMigration } from '../src/intervals/calendar';
-import { PHASE1_ROUTINES, matchRoutineByTitle } from '../src/lifts/seed';
+import { LIBRARY_BY_ID } from '../src/lifts/library';
+import { PHASE1_ROUTINES, PHASE2_EXERCISE_CAMS, PHASE2_ROUTINES, SEED_EX_ROWS, matchRoutineByTitle } from '../src/lifts/seed';
 import { EQUIPMENT_LABEL, type Equipment, type WorkoutMeta } from '../src/types';
 import { groupDayLogs, renderCompletedCardioSlot, renderDayZoomCard, resolveDayZoom, todayCompletedItems } from '../src/ui/dayZoom';
 import { weekStripCard } from '../src/ui/chrome';
@@ -1147,5 +1148,80 @@ describe('local rolling schedule & queue reconciliation', () => {
     expect(completedByDate['2027-01-07']).toEqual(['Free Run / Walk (15m)']);
     expect(completedByDate['2027-01-08']).toEqual(['Disney 10K Race (3:1)']);
     expect((q.scheduleLog ?? []).filter((e) => e.action === 'missed_rollover')).toEqual([]);
+  });
+
+  it('PHASE2_TOUGH_RUCK_PLAN chains seamlessly after Fri Jan 8 Disney 10K, runs 14 Mon–Sat weeks, and lands Tough Ruck Boston on Sun Apr 18, 2027', () => {
+    const plan = planById('phase2-toughruck');
+    expect(plan).toBe(PHASE2_TOUGH_RUCK_PLAN);
+    expect(plan.steps).toHaveLength(128);
+
+    const state = {
+      ...defaultQueueState(),
+      planId: plan.id,
+      stepIndex: 33,
+      stagedDate: '2026-12-30',
+    };
+    const proj = projectPlan(plan, state, '2026-12-30', 0);
+
+    // Disney 10K taper (Steps 33–41) stays 1:1 intact
+    expect(proj[33].date).toBe('2026-12-30');
+    expect(proj[34].date).toBe('2026-12-31');
+    expect(proj[41].date).toBe('2027-01-08');
+    expect(proj[41].step.slots[0].programId).toBe('tread-disney-10k');
+
+    // Sat Jan 9 Post-Disney Recovery -> Sun Jan 10 REST -> Mon Jan 11 Phase 2 Wk 1 Day 1
+    expect(proj[42].date).toBe('2027-01-09');
+    expect(proj[43].date).toBe('2027-01-11');
+    expect(proj[43].step.title).toContain('P2 Wk 1 · Day 1 — P2 Lower 1');
+    expect(proj[44].date).toBe('2027-01-12');
+    expect(proj[44].step.slots).toHaveLength(2); // P2 Upper 1 + AirBike Z5
+    expect(proj[45].date).toBe('2027-01-13'); // Midweek Z2 Incline Ruck
+    expect(proj[45].step.slots[0].programId).toBe('ruck');
+    expect(proj[48].date).toBe('2027-01-16'); // Sat Wk 1 Long Ruck 4 mi @ 25 lb
+    expect(proj[48].step.slots[0].name).toContain('4 mi @ 25 lb');
+
+    // Block 2 Wk 5 (Mon Feb 8): Race Weight 35 lb
+    const p2Wk5Sat = proj.find((p) => p.step.title.includes('P2 Wk 5 · Day 6'));
+    expect(p2Wk5Sat?.date).toBe('2027-02-13');
+    expect(p2Wk5Sat?.step.slots[0].name).toContain('7 mi @ 35 lb');
+
+    // Block 3 Wk 11 PEAK (Sat Mar 27): 18 mi Dress Rehearsal, Z5 dropped
+    const p2Wk11Tue = proj.find((p) => p.step.title.includes('P2 Wk 11 · Day 2'));
+    expect(p2Wk11Tue?.step.slots).toHaveLength(1); // Z5 dropped in Wk 11
+    const p2Wk11Sat = proj.find((p) => p.step.title.includes('P2 Wk 11 · Day 6'));
+    expect(p2Wk11Sat?.date).toBe('2027-03-27');
+    expect(p2Wk11Sat?.step.slots[0].name).toContain('18 mi @ 35 lb');
+
+    // Block 4 Wk 14 Race Week -> pinned Sunday Apr 18, 2027 Tough Ruck Boston!
+    expect(proj[126].date).toBe('2027-04-17');
+    expect(proj[127].date).toBe('2027-04-18');
+    expect(proj[127].step.slots[0].name).toContain('Tough Ruck Boston');
+    expect(proj[127].step.slots[0].programId).toBe('ruck');
+    expect(fmtWeekLabel(8)).toBe('Wk 8');
+    expect(fmtWeekLabel(9)).toBe('P2 Wk 1');
+    expect(fmtWeekLabel(22)).toBe('P2 Wk 14');
+
+    // Routine matching prefers P2 routines over Phase 1 substrings & every P2 exercise has library + camera coverage
+    const allRoutines = [...PHASE1_ROUTINES, ...PHASE2_ROUTINES];
+    expect(matchRoutineByTitle(proj[43].step.slots[0].name, allRoutines)?.id).toBe('day-p2-lower-1');
+    expect(matchRoutineByTitle(proj[44].step.slots[0].name, allRoutines)?.id).toBe('day-p2-upper-1');
+    expect(matchRoutineByTitle(proj[46].step.slots[0].name, allRoutines)?.id).toBe('day-p2-lower-2');
+    expect(matchRoutineByTitle(proj[47].step.slots[0].name, allRoutines)?.id).toBe('day-p2-upper-2');
+    expect(matchRoutineByTitle(proj[35].step.slots[0].name, allRoutines)?.id).toBe('day-upper-1');
+
+    const camMap = new Map(SEED_EX_ROWS.map((r) => [r.id, r.cams]));
+    for (const rt of PHASE2_ROUTINES) {
+      for (const it of rt.items) {
+        expect(LIBRARY_BY_ID.has(it.exId)).toBe(true);
+        expect(it.rx).toBeDefined();
+        expect((camMap.get(it.exId) ?? []).length).toBeGreaterThanOrEqual(1);
+      }
+    }
+    expect(PHASE2_EXERCISE_CAMS['barbell-back-squat']).toEqual(['Rack Cam']);
+    expect(PHASE2_EXERCISE_CAMS['smith-machine-incline-press']).toEqual(['Smith Cam']);
+    expect(PHASE2_EXERCISE_CAMS['lying-leg-curl']).toEqual(['Leg Machine Cam']);
+    expect(PHASE2_EXERCISE_CAMS['leg-extension']).toEqual(['Leg Machine Cam']);
+    expect(PHASE2_EXERCISE_CAMS['cable-lateral-raise']).toEqual(['Rack Cam']);
+    expect(PHASE2_EXERCISE_CAMS['cable-curl']).toEqual(['Rack Cam']);
   });
 });

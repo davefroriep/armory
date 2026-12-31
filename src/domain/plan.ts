@@ -39,6 +39,8 @@ export interface PlanStep {
   day: number;
   title: string;
   slots: PlanSlot[];
+  /** Optional pinned YYYY-MM-DD date (e.g. a Sunday Race Day that must land even when Sunday is restDay). */
+  fixedDate?: string;
 }
 
 export interface RollingPlan {
@@ -214,8 +216,32 @@ export const WEEK_THEMES: Record<number, string> = {
   5: 'Disney Bridge Wk 1 · 2:1 Galloway (2m/1m) · 40m Long',
   6: 'Disney Bridge Wk 2 (Peak) · 3:1 Galloway (3m/1m) · 48m Peak',
   7: 'Taper & Dress Rehearsal · 4:1 Test · Drop Z5',
-  8: 'Disney 10K Race Day (Fri Jan 8)',
+  8: 'Disney 10K Race Day (Fri Jan 8) & Post-Race Recovery',
+  9: 'P2 Wk 1 · 25 lb Pack Intro · 4 mi Sat · 1× Z5 · Full P2 Hypertrophy',
+  10: 'P2 Wk 2 · 25 lb Pack Build · 5 mi Sat · 1× Z5 · Full P2 Hypertrophy',
+  11: 'P2 Wk 3 · 30 lb Pack Step-Up · 6 mi Sat · 1× Z5 · Full P2 Hypertrophy',
+  12: 'P2 Wk 4 (Cutback) · 30 lb · 4 mi Sat · 1× Z5 · Absorb Block 1',
+  13: 'P2 Wk 5 · Race Weight 35 lb · 7 mi Sat · 1× Z5 · Full P2 Hypertrophy',
+  14: 'P2 Wk 6 · 35 lb Distance Build · 9 mi Sat · 1× Z5 · Full P2 Hypertrophy',
+  15: 'P2 Wk 7 · 35 lb Endurance Push · 11 mi Sat · 1× Z5 · Full P2 Hypertrophy',
+  16: 'P2 Wk 8 (Cutback) · 35 lb · 6 mi Sat · Crisp Z5 · Absorb 11-mi Jump',
+  17: 'P2 Wk 9 · 35 lb Kit & Fuel Test · 13 mi Sat · 1× Z5 · Full Upper + Lower',
+  18: 'P2 Wk 10 · 35 lb Long Build · 15 mi Sat · 1× Z5 · Full Upper + Lower Maint',
+  19: 'P2 Wk 11 (PEAK) · 18 mi Dress Rehearsal @ 35 lb · Drop Z5 · Skip Thu DL',
+  20: 'P2 Wk 12 · Absorb Peak · 12 mi @ 35 lb · No Z5 · Full Upper + Lower Maint',
+  21: 'P2 Wk 13 (Taper Wk 1) · 8 mi Final Loaded Ruck · Final Lower Thu Apr 8',
+  22: 'P2 Wk 14 · Race Week Taper → Tough Ruck Boston (Sun Apr 18 · 26.2 mi)',
 };
+
+/** Human-friendly week label (`Wk 1..8` for Phase 1, `P2 Wk 1..14` for Phase 2 weeks 9–22). */
+export function fmtWeekLabel(week: number): string {
+  return week > 8 ? `P2 Wk ${week - 8}` : `Wk ${week}`;
+}
+
+/** Compact week tab label (`Wk 1..8` or `W1..W14` inside the Phase 2 tab strip). */
+export function fmtWeekTab(week: number): string {
+  return week > 8 ? `W${week - 8}` : `Wk ${week}`;
+}
 
 export function ymdOf(y: number, m: number, d: number): string {
   const dt = new Date(y, m - 1, d);
@@ -243,11 +269,23 @@ export function nextTrainingDate(ymd: string, restDay: number | null): string {
   return restDay != null && dayOfWeek(ymd) === restDay ? shiftYmd(ymd, 1) : ymd;
 }
 
-type RoutineTag = 'lower 1' | 'upper 1' | 'lower 2' | 'upper 2';
+type RoutineTag =
+  | 'p2 lower 1'
+  | 'p2 upper 1'
+  | 'p2 lower 2'
+  | 'p2 upper 2'
+  | 'lower 1'
+  | 'upper 1'
+  | 'lower 2'
+  | 'upper 2';
 type CardioTag = 'z2' | 'z5';
 
 function routineTag(name?: string): RoutineTag | null {
   const n = (name ?? '').toLowerCase();
+  if (n.includes('p2 lower 1')) return 'p2 lower 1';
+  if (n.includes('p2 upper 1')) return 'p2 upper 1';
+  if (n.includes('p2 lower 2')) return 'p2 lower 2';
+  if (n.includes('p2 upper 2')) return 'p2 upper 2';
   if (n.includes('lower 1')) return 'lower 1';
   if (n.includes('upper 1')) return 'upper 1';
   if (n.includes('lower 2')) return 'lower 2';
@@ -365,13 +403,21 @@ const z2Slot = (mins: number, desc: string): PlanSlot => ({
 });
 
 /** Weekly ruck slot. Duration / distance / pack weight / indoor-outdoor are edited on the ruck screen (`#/strength/hr`). */
-const ruckSlot = (): PlanSlot => ({
+const ruckSlot = (name = 'Ruck', mins = 30, desc = 'Weekly ruck. Set time or distance, pack weight and indoor/outdoor on the ruck screen.'): PlanSlot => ({
   equipment: 'strength',
   programId: 'ruck',
   intervalsType: 'Walk',
-  name: 'Ruck',
-  description: 'Weekly ruck. Set time or distance, pack weight and indoor/outdoor on the ruck screen.',
-  seconds: 30 * 60,
+  name,
+  description: desc,
+  seconds: mins * 60,
+});
+
+const p2StrengthSlot = (p2Week: number, day: number, label: string, desc: string, mins = 50): PlanSlot => ({
+  equipment: 'strength',
+  intervalsType: 'WeightTraining',
+  name: `Strength Train — P2 Wk ${p2Week} · Day ${day} ${label}`,
+  description: desc,
+  seconds: mins * 60,
 });
 
 const runSlot = (programId: string, name: string, mins: number, desc: string): PlanSlot => ({
@@ -627,9 +673,201 @@ export const PHASE1_DISNEY_10K_PLAN: RollingPlan = {
   steps: buildPhase1Disney10kSteps(),
 };
 
+/**
+ * Unified Phase 1 (Disney 10K) + 14-week Phase 2 (Tough Ruck Boston, Sun Apr 18, 2027) rolling block:
+ * preserves Steps 0–41 identically (with the live Dec 28 peak taper baked into Steps 33–41 so switching
+ * from `phase1-disney10k` keeps active stepIndex & completed history 1:1 intact), adds Sat Jan 9 post-Disney
+ * recovery (Step 42), then runs 14 Mon–Sat weeks (Steps 43–126, Wk 9–22) into pinned Sunday Race Day (Step 127).
+ */
+function buildPhase2ToughRuckSteps(): PlanStep[] {
+  const steps: PlanStep[] = PHASE1_DISNEY_10K_PLAN.steps.slice(0, 33).map((st) => ({
+    ...st,
+    slots: st.slots.map((sl) => ({ ...sl })),
+  }));
+  const pushStep = (week: number, day: number, title: string, slots: PlanSlot[], fixedDate?: string) => {
+    steps.push({
+      index: steps.length,
+      week,
+      day,
+      title,
+      slots,
+      ...(fixedDate ? { fixedDate } : {}),
+    });
+  };
+
+  // Steps 33–41: live Dec 28 Disney 10K peak taper baked in cleanly (Dec 30 – Fri Jan 8, 2027)
+  pushStep(6, 3, 'Wk 6 · Day 3 — Final Lower (Lower 2 Trimmed)', [
+    strengthSlot(6, 3, 'Lower 2', 'FINAL LOWER LIFT (9d out) · Deadlift 2×5 @ 275–295 (RPE 6.5–7) · skip Split Squats · light 2×10 calves · 2×10 Cable Crunch (~30m).', 30),
+  ]);
+  pushStep(6, 4, 'Wk 6 · Day 4 — Taper Run #1 · Galloway 3:1 (30m)', [
+    runSlot('tread-galloway-3-1-30', 'Galloway 3:1 (30m)', 30, 'Taper Run #1 (Treadmill) · 6 × (3:00/1:00) · cap HR < 158 (5.0–5.2 mph on 3:1 or 2:1 @ 5.5).'),
+  ]);
+  pushStep(7, 1, 'Wk 7 · Day 1 — Upper 1 (Taper)', [
+    strengthSlot(7, 1, 'Upper 1', 'Holiday taper · 2 crisp working sets/ex @ RPE 7 (275×5, 5 bench · zero AMRAP grind · ~30m).', 30),
+  ]);
+  pushStep(7, 2, 'Wk 7 · Day 2 — Taper Run #2 · Dress Rehearsal (35m)', [
+    runSlot('tread-galloway-3-1-35', 'Galloway 3:1 Dress (35m)', 35, 'Taper Run #2 · Outdoor GPS in daylight (swap w/ Sun if needed) · 8 × (3:00/1:00) · race shoes, kit & sodium · cap HR < 160.'),
+  ]);
+  pushStep(7, 3, 'Wk 7 · Day 3 — Full Rest (Optional 15m Walk)', [
+    runSlot('tread-free', 'Rest Day (Optional 15m Walk)', 15, 'Absorb Dress Rehearsal · tap ⋯ → Remove workout for full rest (keeps Tue–Fri locked) or log an easy 15m walk.'),
+  ]);
+  pushStep(7, 4, 'Wk 7 · Day 4 — Upper 2 (Light Taper)', [
+    strengthSlot(7, 4, 'Upper 2', 'Light taper · 2 crisp sets/ex @ RPE 6.5 (~25m, zero grind or soreness).', 25),
+  ]);
+  pushStep(7, 5, 'Wk 7 · Day 5 — Taper Run #3 · Shakeout (20m)', [
+    runSlot('tread-galloway-3-1-20', 'Galloway 3:1 Shakeout (20m)', 20, 'Taper Run #3 · 4 × (3:00/1:00) easy (~5.0–5.2 mph, HR < 148) · start carb + sodium top-off · bank 8h sleep.'),
+  ]);
+  pushStep(8, 1, 'Wk 8 · Day 1 — Travel / Expo (Optional 15m Walk)', [
+    runSlot('tread-free', 'Travel / Expo (Optional 15m Walk)', 15, 'Skip if flying/doing Expo · stay off feet, electrolytes + carbs, low-fiber dinner by 6 PM, early bed.'),
+  ]);
+  pushStep(8, 2, 'Wk 8 · Day 2 — Disney 10K Race Day (6.2 mi)', [
+    runSlot('tread-disney-10k', 'Disney 10K Race (3:1)', 100, 'Race day 6.2 mi · Outdoor GPS · start easy (2:1 or 3:1 @ ~5.1–5.3 mph, HR < 160 Miles 1–3), open up after Mile 4 if fresh.'),
+  ]);
+
+  // Step 42 (Sat Jan 9, 2027): Post-Disney Recovery (Sun Jan 10 = automatic Rest → Mon Jan 11 Phase 2 Wk 1)
+  pushStep(8, 3, 'Wk 8 · Day 3 — Post-Disney Recovery (Optional 15m Walk)', [
+    runSlot('tread-free', 'Post-Disney Flush Walk (15m)', 15, 'Absorb Disney 10K · tap ⋯ → Remove workout for a full weekend off before Phase 2 starts Mon Jan 11.'),
+  ]);
+
+  // Phase 2 Weeks 1–13 (Calendar Weeks 9–21 · Mon Jan 11 – Sat Apr 10, 2027)
+  type Z5Choice = 'v5x3' | 'n4x4' | 'b6030' | 'v5x3_short' | null;
+  interface P2WeekCfg {
+    p2: number;
+    packLb: number;
+    midMin: number;
+    midGrade: string;
+    satMiles: number;
+    satMin: number;
+    satTag?: string;
+    z5: Z5Choice;
+    lowerMode: 'full' | 'cutback' | 'maint' | 'peak' | 'taper';
+  }
+
+  const p2Weeks: P2WeekCfg[] = [
+    { p2: 1, packLb: 25, midMin: 30, midGrade: '5–6%', satMiles: 4, satMin: 65, z5: 'v5x3', lowerMode: 'full' },
+    { p2: 2, packLb: 25, midMin: 35, midGrade: '5–7%', satMiles: 5, satMin: 80, z5: 'n4x4', lowerMode: 'full' },
+    { p2: 3, packLb: 30, midMin: 35, midGrade: '5–7%', satMiles: 6, satMin: 95, z5: 'b6030', lowerMode: 'full' },
+    { p2: 4, packLb: 30, midMin: 30, midGrade: '4–5%', satMiles: 4, satMin: 65, satTag: 'Cutback', z5: 'v5x3', lowerMode: 'cutback' },
+    { p2: 5, packLb: 35, midMin: 40, midGrade: '5–7%', satMiles: 7, satMin: 115, satTag: 'Race Weight', z5: 'n4x4', lowerMode: 'full' },
+    { p2: 6, packLb: 35, midMin: 40, midGrade: '6–7%', satMiles: 9, satMin: 145, z5: 'v5x3', lowerMode: 'full' },
+    { p2: 7, packLb: 35, midMin: 45, midGrade: '6–8%', satMiles: 11, satMin: 180, z5: 'b6030', lowerMode: 'full' },
+    { p2: 8, packLb: 35, midMin: 30, midGrade: '5%', satMiles: 6, satMin: 95, satTag: 'Cutback', z5: 'v5x3_short', lowerMode: 'cutback' },
+    { p2: 9, packLb: 35, midMin: 45, midGrade: '6–8%', satMiles: 13, satMin: 210, satTag: 'Kit & Fuel', z5: 'n4x4', lowerMode: 'full' },
+    { p2: 10, packLb: 35, midMin: 40, midGrade: '5–7%', satMiles: 15, satMin: 245, z5: 'v5x3', lowerMode: 'maint' },
+    { p2: 11, packLb: 35, midMin: 35, midGrade: '5%', satMiles: 18, satMin: 295, satTag: 'PEAK Dress', z5: null, lowerMode: 'peak' },
+    { p2: 12, packLb: 35, midMin: 35, midGrade: '5%', satMiles: 12, satMin: 195, satTag: 'Absorb Peak', z5: null, lowerMode: 'maint' },
+    { p2: 13, packLb: 35, midMin: 30, midGrade: '4–5%', satMiles: 8, satMin: 130, satTag: 'Final Loaded', z5: null, lowerMode: 'taper' },
+  ];
+
+  const makeZ5 = (z: Z5Choice): PlanSlot | null => {
+    if (z === 'v5x3') return z5Slot('v5x3', 'AirBike Z5 — Classic VO2 5×3', '5m WU + 5×3m @ target RPM / 2m easy. Weekly VO2 stimulus.', 30);
+    if (z === 'v5x3_short') return z5Slot('v5x3', 'AirBike Z5 — Short Sharpener (3–4×3)', 'Cutback sharpener · 3–4 × 3:00 @ RPE 7.5–8 (or swap to 20m Z2 Spin).', 24);
+    if (z === 'n4x4') return z5Slot('n4x4', 'AirBike Z5 — Norwegian 4×4', '5m WU + 4×4m @ target RPM / 3m easy. Weekly VO2 stimulus.', 33);
+    if (z === 'b6030') return z5Slot('b6030', 'AirBike Z5 — Billat 60/30', '2×8×(60s work / 30s float). Weekly VO2 stimulus.', 33);
+    return null;
+  };
+
+  for (const cfg of p2Weeks) {
+    const calWk = 8 + cfg.p2;
+    const l1Desc = cfg.lowerMode === 'cutback'
+      ? 'Cutback · Low Bar 1×3–5 · High Bar 2×8–10 · Leg Curl & Leg Ext trimmed to 2 sets · Calf / Abs.'
+      : cfg.lowerMode === 'maint' || cfg.lowerMode === 'peak'
+        ? 'Lower Maint · Low Bar 1×3–5 · High Bar 2×8 · Leg Curl 2 · Leg Ext 2 · light Calf / Abs (~35m).'
+        : cfg.lowerMode === 'taper'
+          ? 'Taper · Low Bar 1×3 @ RPE 7 · High Bar 1×8 · 2 crisp sets Leg Curl & Leg Ext (~30m).'
+          : 'Low Bar 1×3–5 → High Bar 2×8–10 · Lying Leg Curl 3 · Leg Ext 3 · Calf / Abs.';
+    const l1Mins = cfg.lowerMode === 'full' ? 45 : cfg.lowerMode === 'taper' ? 30 : 35;
+
+    const l2Desc = cfg.lowerMode === 'cutback'
+      ? 'Cutback · Deadlift 1×3–5 · Smith RDL 2 · Smith BSS 2 · Leg Curl 2 · Calf / Abs.'
+      : cfg.lowerMode === 'maint'
+        ? 'Lower Maint · Deadlift 1×3–5 · Smith RDL 2 · skip BSS · Leg Curl 2 · light Calf / Abs (~35m).'
+        : cfg.lowerMode === 'peak'
+          ? 'PEAK WEEK · Skip Deadlift before Sat 18-mi ruck · Smith RDL 2×8 · Leg Curl 2 · light Abs (~25m).'
+          : cfg.lowerMode === 'taper'
+            ? 'FINAL LOWER LIFT (T-10d) · Deadlift 1×3 @ RPE 6.5–7 · Smith RDL 2×8 · skip BSS · light Abs (~25m).'
+            : 'Deadlift 1×3–5 · Smith RDL 3 · Smith BSS 3 · Lying Leg Curl 2 · Calf / Abs.';
+    const l2Mins = cfg.lowerMode === 'full' ? 45 : cfg.lowerMode === 'cutback' ? 38 : 30;
+
+    const z5 = makeZ5(cfg.z5);
+    const satSuffix = cfg.satTag ? ` (${cfg.satTag})` : '';
+
+    // Mon — Day 1: P2 Lower 1
+    pushStep(calWk, 1, `P2 Wk ${cfg.p2} · Day 1 — P2 Lower 1${cfg.lowerMode !== 'full' ? ` (${cfg.lowerMode === 'cutback' ? 'Cutback' : cfg.lowerMode === 'taper' ? 'Taper' : 'Maint'})` : ''}`, [
+      p2StrengthSlot(cfg.p2, 1, 'P2 Lower 1', l1Desc, l1Mins),
+    ]);
+
+    // Tue — Day 2: P2 Upper 1 (+ 1×/wk AirBike Z5 in Wks 1–10)
+    pushStep(calWk, 2, `P2 Wk ${cfg.p2} · Day 2 — P2 Upper 1${z5 ? ' + AirBike Z5' : ''}`, [
+      p2StrengthSlot(cfg.p2, 2, 'P2 Upper 1', 'Triceps Iso · Bench 1×3–5 · Smith Incline / Row · Chest Fly / Pull-Up · Cable Lat Raise · Pushdown / Cable Curl.', 55),
+      ...(z5 ? [z5] : []),
+    ]);
+
+    // Wed — Day 3: Midweek Z2 Incline Ruck
+    pushStep(calWk, 3, `P2 Wk ${cfg.p2} · Day 3 — Midweek Z2 Incline Ruck (${cfg.midMin}m · ${cfg.packLb} lb)`, [
+      ruckSlot(
+        `Z2 Incline Ruck (${cfg.midMin}m · ${cfg.packLb} lb)`,
+        cfg.midMin,
+        `Indoor Treadmill · ${cfg.midMin}m @ 3.0–3.3 mph · ${cfg.midGrade} grade · ${cfg.packLb} lb pack · steer grade ±1% to hold Z2 HR 120–135 bpm (or swap to Spin Z2 45m if feet feel beat up).`,
+      ),
+    ]);
+
+    // Thu — Day 4: P2 Lower 2 (48h before Sat Long Ruck)
+    pushStep(calWk, 4, `P2 Wk ${cfg.p2} · Day 4 — P2 Lower 2${cfg.lowerMode !== 'full' ? ` (${cfg.lowerMode === 'cutback' ? 'Cutback' : cfg.lowerMode === 'peak' ? 'No DL' : cfg.lowerMode === 'taper' ? 'Final Lower' : 'Maint'})` : ''}`, [
+      p2StrengthSlot(cfg.p2, 4, 'P2 Lower 2', l2Desc, l2Mins),
+    ]);
+
+    // Fri — Day 5: P2 Upper 2 (standalone — zero leg/cardio load heading into Sat)
+    pushStep(calWk, 5, `P2 Wk ${cfg.p2} · Day 5 — P2 Upper 2`, [
+      p2StrengthSlot(cfg.p2, 5, 'P2 Upper 2', 'Triceps Iso · Smith OHP / Lat Pulldown · Chest Fly / Cable Row · DB Lat Raise / Rear Delt · DB Curl / Pushdown.', 50),
+    ]);
+
+    // Sat — Day 6: Weekend Long Outdoor Ruck
+    pushStep(calWk, 6, `P2 Wk ${cfg.p2} · Day 6 — Long Ruck ${cfg.satMiles} mi @ ${cfg.packLb} lb${satSuffix}`, [
+      ruckSlot(
+        `Long Ruck — ${cfg.satMiles} mi @ ${cfg.packLb} lb${satSuffix}`,
+        cfg.satMin,
+        `Outdoor GPS · ${cfg.satMiles} mi @ ${cfg.packLb} lb (~15:30–16:30/mi, Z2 feel 115–138 bpm)${cfg.satMiles >= 12 ? ' · practice race boots, socks, 250–300 kcal/hr carbs & sodium' : ''}.`,
+      ),
+    ]);
+  }
+
+  // Phase 2 Week 14 (Calendar Week 22 · Mon Apr 12 – Sun Apr 18, 2027): Race Week Taper → Tough Ruck Boston!
+  pushStep(22, 1, 'P2 Wk 14 · Day 1 — P2 Upper 1 (Race Taper)', [
+    p2StrengthSlot(22 - 8, 1, 'P2 Upper 1', 'Race-week taper · 2 crisp sets/ex @ RPE 6.5–7 (~30m, zero grind).', 30),
+  ]);
+  pushStep(22, 2, 'P2 Wk 14 · Day 2 — Easy Shakeout Ruck (30m · 20 lb)', [
+    ruckSlot('Shakeout Ruck (30m · 20 lb)', 30, 'Flat & easy 30m @ 20 lb · keep legs loose, HR < 120 bpm.'),
+  ]);
+  pushStep(22, 3, 'P2 Wk 14 · Day 3 — P2 Upper 2 (Light Taper)', [
+    p2StrengthSlot(22 - 8, 3, 'P2 Upper 2', 'Light race-week flush · 2 crisp sets/ex @ RPE 6.5 (~25m, zero soreness).', 25),
+  ]);
+  pushStep(22, 4, 'P2 Wk 14 · Day 4 — Easy Unloaded Walk (20m)', [
+    runSlot('tread-free', 'Easy Unloaded Walk (20m)', 20, '20m easy leg flush · begin carb + sodium loading · bank 8+ h sleep.'),
+  ]);
+  pushStep(22, 5, 'P2 Wk 14 · Day 5 — Full Rest / Travel to Boston', [
+    runSlot('tread-free', 'Rest / Travel (Optional 15m Walk)', 15, 'Tap ⋯ → Remove workout for full rest · hydrate, electrolytes, stay off feet.'),
+  ]);
+  pushStep(22, 6, 'P2 Wk 14 · Day 6 — Boston Expo & Gear Check (15m)', [
+    runSlot('tread-free', 'Expo / Gear Check Walk (15m)', 15, 'Weigh pack (35 lb dry), check boots/socks/blister tape, low-fiber high-carb dinner early, lights out.'),
+  ]);
+  pushStep(22, 7, 'P2 Wk 14 · Day 7 — Tough Ruck Boston (26.2 mi @ 35 lb)', [
+    ruckSlot('Tough Ruck Boston — 26.2 mi @ 35 lb', 435, 'RACE DAY · Outdoor GPS · 26.2 mi w/ 35 lb pack · steady 15:30–16:30/mi pace, fuel every 45m, stay ahead of sodium & water.'),
+  ], '2027-04-18');
+
+  return steps;
+}
+
+export const PHASE2_TOUGH_RUCK_PLAN: RollingPlan = {
+  id: 'phase2-toughruck',
+  title: 'Armory Hybrid: Phase 2 → Tough Ruck Boston',
+  steps: buildPhase2ToughRuckSteps(),
+};
+
 const PLANS: Record<string, RollingPlan> = {
   [PHASE1_PLAN.id]: PHASE1_PLAN,
   [PHASE1_DISNEY_10K_PLAN.id]: PHASE1_DISNEY_10K_PLAN,
+  [PHASE2_TOUGH_RUCK_PLAN.id]: PHASE2_TOUGH_RUCK_PLAN,
 };
 
 let CUSTOM_PLANS: Record<string, RollingPlan> = {};
@@ -657,6 +895,7 @@ export function sanitizeCustomPlans(raw: unknown): RollingPlan[] {
         day: typeof st.day === 'number' && Number.isFinite(st.day) ? Math.max(1, Math.round(st.day)) : 1,
         title: typeof st.title === 'string' && st.title.trim() ? st.title.trim() : `Step ${steps.length + 1}`,
         slots,
+        ...(typeof st.fixedDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(st.fixedDate) ? { fixedDate: st.fixedDate } : {}),
       });
     }
     if (steps.length > 0) byId.set(id, { id, title, steps });
@@ -1299,9 +1538,11 @@ export function projectPlan(plan: RollingPlan, state: QueueState, today: string,
       continue;
     }
 
-    cursor = cursor === null
-      ? nextTrainingDate(shiftYmd(today, 1), restDay)
-      : nextTrainingDate(shiftYmd(cursor, 1), restDay);
+    cursor = step.fixedDate
+      ? step.fixedDate
+      : cursor === null
+        ? nextTrainingDate(shiftYmd(today, 1), restDay)
+        : nextTrainingDate(shiftYmd(cursor, 1), restDay);
     const slotDates = resolvedDates.map((d, si) => carryMap.get(slotKey(i, si)) ?? d ?? cursor);
     out.push({ step, status: 'upcoming', date: cursor, slotDone, slotStates, slotDates });
   }

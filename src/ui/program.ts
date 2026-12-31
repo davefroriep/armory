@@ -1,5 +1,5 @@
 import {
-  WEEK_THEMES, extraKey, isLiftItem, isRuckItem, modalityOf, parseExtraKey, parseSlotKey, parseYmd, projectPlan, slotKey,
+  WEEK_THEMES, extraKey, fmtWeekLabel, fmtWeekTab, isLiftItem, isRuckItem, modalityOf, parseExtraKey, parseSlotKey, parseYmd, projectPlan, slotKey,
   type ProjectedStep, type StripModality,
 } from '../domain/plan';
 import { addDays, calendar, localDate } from '../intervals/calendar';
@@ -63,13 +63,13 @@ export async function shiftScheduleToStep(stepIndex: number): Promise<boolean> {
   const step = activePlan().steps[stepIndex];
   if (!step) return false;
   const ok = await confirmSheet(
-    `Shift schedule to Wk ${step.week} · Day ${step.day}?`,
+    `Shift schedule to ${fmtWeekLabel(step.week)} · Day ${step.day}?`,
     'Makes this day Today and projects future weeks forward from here.',
     'Shift schedule to here',
   );
   if (!ok) return false;
   calendar.setStep(stepIndex);
-  toast(`Schedule shifted to Wk ${step.week} · Day ${step.day}`);
+  toast(`Schedule shifted to ${fmtWeekLabel(step.week)} · Day ${step.day}`);
   return true;
 }
 
@@ -133,7 +133,7 @@ export async function openStepSheet(stepIndex: number): Promise<void> {
   acts.push('<button class="btn big" type="button" data-sact="close">Close</button>');
 
   const sh = openSheet(
-    `<div class="sh-meta">${statusPillHtml(p, today)}<span class="sh-week">Wk ${p.step.week} · ${esc(WEEK_THEMES[p.step.week] ?? '')}</span></div>
+    `<div class="sh-meta">${statusPillHtml(p, today)}<span class="sh-week">${esc(fmtWeekLabel(p.step.week))} · ${esc(WEEK_THEMES[p.step.week] ?? '')}</span></div>
      <h3 class="sh-title">${esc(p.step.title)}</h3>
      ${slotsHtml}
      <div class="sh-acts">${acts.join('')}</div>`,
@@ -345,17 +345,30 @@ export function programScreen(root: HTMLElement, _args: string[], query: URLSear
       const w = weeks.includes(selectedWeek) ? selectedWeek : activeWeek;
       selectedWeek = w;
 
-      const doneCount = proj.filter((p) => p.slotStates.some((st) => st === 'done')).length;
-      const total = plan.steps.length;
+      const hasP2 = weeks.some((wk) => wk > 8);
+      const inP2 = hasP2 && w > 8;
+      const phaseWeeks = hasP2 ? weeks.filter((wk) => (inP2 ? wk > 8 : wk <= 8)) : weeks;
+      const phaseProj = hasP2 ? proj.filter((p) => (inP2 ? p.step.week > 8 : p.step.week <= 8)) : proj;
+      const doneCount = phaseProj.filter((p) => p.slotStates.some((st) => st === 'done')).length;
+      const total = Math.max(1, phaseProj.length);
       const pct = Math.round((doneCount / total) * 100);
+      const blockTitle = inP2 ? 'ARMORY HYBRID · PHASE 2' : 'ARMORY HYBRID · PHASE 1';
+      const targetLabel = inP2 ? 'Target Apr 18 Tough Ruck' : 'Target Jan 8 10K';
 
-      const weekTabs = weeks.map((wk) => {
+      const phaseSwitchHtml = hasP2
+        ? `<div class="p-phase-row" role="tablist" aria-label="Training phase">
+            <button class="p-phase-btn${!inP2 ? ' on' : ''}" type="button" role="tab" aria-selected="${!inP2}" data-phase="1">Phase 1 · Disney 10K</button>
+            <button class="p-phase-btn${inP2 ? ' on' : ''}" type="button" role="tab" aria-selected="${inP2}" data-phase="2">Phase 2 · Tough Ruck</button>
+          </div>`
+        : '';
+
+      const weekTabs = phaseWeeks.map((wk) => {
         const wkSteps = proj.filter((p) => p.step.week === wk);
         const allResolved = wkSteps.every((p) => p.slotStates.every((st) => st !== 'pending'));
         const anyDone = wkSteps.some((p) => p.slotStates.some((st) => st === 'done'));
         const hasCur = wkSteps.some((p) => p.status === 'current');
         return `<button class="p-tab${wk === w ? ' on' : ''}${allResolved && anyDone ? ' done' : ''}" type="button" data-w="${wk}">
-          Wk ${wk}${allResolved && anyDone ? ' ✓' : hasCur ? ' ●' : ''}
+          ${esc(fmtWeekTab(wk))}${allResolved && anyDone ? ' ✓' : hasCur ? ' ●' : ''}
         </button>`;
       }).join('');
 
@@ -368,7 +381,7 @@ export function programScreen(root: HTMLElement, _args: string[], query: URLSear
           : '';
 
       const stepsHtml = weekSteps.map((p) => {
-        const cleanTitle = p.step.title.replace(/^Wk \d+ · /, '');
+        const cleanTitle = p.step.title.replace(/^(?:P2 )?Wk \d+ · /, '');
         const slots = p.step.slots.map((sl, si) => {
           const mins = Math.round(sl.seconds / 60);
           const st = p.slotStates[si];
@@ -390,18 +403,24 @@ export function programScreen(root: HTMLElement, _args: string[], query: URLSear
         </button>`;
       }).join('');
 
+      const themeText = (WEEK_THEMES[w] ?? '').replace(/^P2 Wk \d+ · /, '');
       root.innerHTML = `${topbar({ back: '#/', title: 'Full Program', cog: true })}
         <main class="page">
           <section class="card p-block">
-            <div class="card-h"><span>ARMORY HYBRID · PHASE 1</span><span class="hero-links"><a class="prog-link" href="#/review">Review ›</a><span class="hero-sep">·</span><button class="link" data-rest-pick>Rest: ${esc(restDayLabel(s.restDay))} ▾</button></span></div>
-            <div class="p-prog-row"><b>${doneCount} / ${total} days</b><span>${pct}% · Target Jan 8 10K</span></div>
+            <div class="card-h"><span>${blockTitle}</span><span class="hero-links"><a class="prog-link" href="#/review">Review ›</a><span class="hero-sep">·</span><button class="link" data-rest-pick>Rest: ${esc(restDayLabel(s.restDay))} ▾</button></span></div>
+            <div class="p-prog-row"><b>${doneCount} / ${total} days</b><span>${pct}% · ${targetLabel}</span></div>
             <div class="p-bar"><u style="width:${pct}%"></u></div>
           </section>
-          <div class="p-tabs">${weekTabs}</div>
-          <div class="p-theme"><b>Week ${w}</b>${wkDateSpan ? ` <span class="p-dates">(${esc(wkDateSpan)})</span>` : ''} · ${esc(WEEK_THEMES[w] ?? '')}</div>
+          ${phaseSwitchHtml}
+          <div class="p-tabs${phaseWeeks.length > 8 ? ' p-tabs-scroll' : ''}">${weekTabs}</div>
+          <div class="p-theme"><b>${esc(fmtWeekLabel(w))}</b>${wkDateSpan ? ` <span class="p-dates">(${esc(wkDateSpan)})</span>` : ''}${themeText ? ` · ${esc(themeText)}` : ''}</div>
           <div class="p-list">${stepsHtml}</div>
           ${revFooter()}
         </main>`;
+      const activeTabEl = root.querySelector<HTMLElement>('.p-tabs-scroll .p-tab.on');
+      if (activeTabEl && typeof activeTabEl.scrollIntoView === 'function') {
+        activeTabEl.scrollIntoView({ inline: 'center', block: 'nearest' });
+      }
     };
 
     const load = async (): Promise<void> => {
@@ -415,6 +434,16 @@ export function programScreen(root: HTMLElement, _args: string[], query: URLSear
 
     const click = async (e: Event): Promise<void> => {
       const t = e.target as HTMLElement;
+      const pb = t.closest<HTMLElement>('[data-phase]');
+      if (pb) {
+        const phase = Number(pb.dataset.phase);
+        const s = getSettings();
+        const plan = activePlan();
+        const curW = plan.steps[Math.min(s.queue.stepIndex, plan.steps.length - 1)]?.week ?? 1;
+        selectedWeek = phase === 2 ? (curW > 8 ? curW : 9) : (curW <= 8 ? curW : 8);
+        paint();
+        return;
+      }
       const wb = t.closest<HTMLElement>('[data-w]');
       if (wb) { selectedWeek = Number(wb.dataset.w); paint(); return; }
       const sb = t.closest<HTMLElement>('[data-step]');

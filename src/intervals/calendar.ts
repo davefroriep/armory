@@ -1,6 +1,6 @@
 import { Emitter } from '../emitter';
 import {
-  PHASE1_DISNEY_10K_PLAN, PHASE1_PLAN, appendScheduleEvents, isPlanExternalId, modalityOf, parseExtraKey,
+  PHASE1_DISNEY_10K_PLAN, PHASE1_PLAN, PHASE2_TOUGH_RUCK_PLAN, appendScheduleEvents, isPlanExternalId, modalityOf, parseExtraKey,
   parseSlotKey, projectPlan, reconcileQueue, slotKey, todayItemsFromQueue,
   type ExtraWorkout, type ExtraWorkoutItem, type LocalTodayItem, type PlanStep, type PlanStepOverride,
   type QueueState, type RollingPlan, type ScheduleEvent, type ScheduleEventAction,
@@ -16,6 +16,7 @@ export type CalendarStatus = 'nokey' | 'loading' | 'ok' | 'error';
 
 const LEGACY_CLEANUP_KEY = 'armory.cleanup_staged_events.v1';
 export const MIG_2026_12_21_DISNEY_10K_KEY = 'armory.mig.disney10k_holiday_compress.v1';
+export const MIG_2026_12_31_PHASE2_KEY = 'armory.mig.phase2_toughruck.v1';
 const REPAIR_2026_12_05_Z2_KEY = 'armory.repair_2026_12_05_z2_v1';
 const REPAIR_2026_12_05_Z2_SAMPLES_KEY = 'armory.repair_2026_12_05_z2_samples_v1';
 const REPAIR_2026_12_06_RUCK_KEY = 'armory.repair_2026_12_06_ruck_v1';
@@ -307,6 +308,7 @@ class Calendar {
 
   constructor() {
     this.migrate20261221Disney10k();
+    this.migrate20261231Phase2ToughRuck();
     this.repair20261205DoubledZ2();
     this.repair20261206Ruck();
     this.syncLocalState();
@@ -1101,6 +1103,22 @@ class Calendar {
       });
     }
     localStorage.setItem(MIG_2026_12_21_DISNEY_10K_KEY, '1');
+  }
+
+  /**
+   * One-time local migration: upgrades an active `phase1-disney10k` queue onto the unified
+   * `phase2-toughruck` plan (Steps 0–41 Disney 10K preserved 1:1 + Sat Jan 9 recovery +
+   * 14-week Tough Ruck Boston build through Sun Apr 18, 2027) without touching live stepIndex or progress.
+   */
+  private migrate20261231Phase2ToughRuck(): void {
+    if (typeof localStorage === 'undefined' || localStorage.getItem(MIG_2026_12_31_PHASE2_KEY)) return;
+    const s = getSettings();
+    if (s.queue.planId === PHASE1_DISNEY_10K_PLAN.id) {
+      updateSettings({
+        queue: { ...s.queue, planId: PHASE2_TOUGH_RUCK_PLAN.id },
+      });
+    }
+    localStorage.setItem(MIG_2026_12_31_PHASE2_KEY, '1');
   }
 
   /** One-time local repair: upgrades Dec 6 indoor ruck (`mxcjwdhp3tgh`) to T101 console telemetry + Intervals `i219307885`. */

@@ -3,7 +3,9 @@ import { idbAll, idbDelete, idbGet, idbPut, idbPutMany } from '../store/db';
 import { computePRs, doneSessions, e1rm, exerciseSessions, previousPerformance, type PRHit } from './calc';
 import { LIBRARY, LIBRARY_BY_ID } from './library';
 import { DEFAULT_FALLBACK_CAM, buildExercise, defaultCamsForExercise, isSessionStarted, normalizeCamList } from './logic';
-import { PHASE1_EXERCISE_CAMS, PHASE1_ROUTINES, SEED_EX_ROWS, matchRoutineByTitle } from './seed';
+import {
+  PHASE1_EXERCISE_CAMS, PHASE1_ROUTINES, PHASE2_EXERCISE_CAMS, PHASE2_ROUTINES, SEED_EX_ROWS, matchRoutineByTitle,
+} from './seed';
 import { liftSettings, updateLiftSettings } from './settings';
 import type { ExRow, Exercise, ExerciseRx, LiftSession, Routine, SessionEx, VideoMeta } from './types';
 
@@ -87,8 +89,9 @@ class LiftStore {
     const SEED_KEY = 'armory.lifts.seeded.v1';
     if (typeof localStorage !== 'undefined' && !localStorage.getItem(SEED_KEY)) {
       if (this.routines.size === 0) {
-        PHASE1_ROUTINES.forEach((rt) => this.routines.set(rt.id, rt));
-        await idbPutMany('lift_routines', PHASE1_ROUTINES);
+        const allSeedRoutines = [...PHASE1_ROUTINES, ...PHASE2_ROUTINES];
+        allSeedRoutines.forEach((rt) => this.routines.set(rt.id, rt));
+        await idbPutMany('lift_routines', allSeedRoutines);
       }
       for (const row of SEED_EX_ROWS) {
         if (!this.rows.has(row.id)) {
@@ -236,6 +239,34 @@ class LiftStore {
       if (migSw.activeChanged && this.active) await idbPut('lift_sessions', this.active);
       for (const vidId of migSw.deletedVideoIds) await idbDelete('lift_videos', vidId);
       localStorage.setItem(MIG_RETIRE_SMITH_WIDE_KEY, '1');
+    }
+
+    const MIG_PHASE2_KEY = 'armory.lifts.mig_phase2_toughruck.v1';
+    if (typeof localStorage !== 'undefined' && !localStorage.getItem(MIG_PHASE2_KEY)) {
+      const addedRoutines: Routine[] = [];
+      for (const rt of PHASE2_ROUTINES) {
+        if (!this.routines.has(rt.id)) {
+          const clone: Routine = {
+            ...rt,
+            items: rt.items.map((it) => ({ ...it, ...(it.rx ? { rx: { ...it.rx } } : {}) })),
+          };
+          this.routines.set(clone.id, clone);
+          addedRoutines.push(clone);
+        }
+      }
+      if (addedRoutines.length) await idbPutMany('lift_routines', addedRoutines);
+
+      const addedRows: ExRow[] = [];
+      for (const [exId, cams] of Object.entries(PHASE2_EXERCISE_CAMS)) {
+        const cur = this.rows.get(exId);
+        if (!cur || !cur.cams?.length) {
+          const nextRow: ExRow = { ...(cur ?? { id: exId }), cams: [...cams] };
+          this.rows.set(exId, nextRow);
+          addedRows.push(nextRow);
+        }
+      }
+      if (addedRows.length) await idbPutMany('lift_ex', addedRows);
+      localStorage.setItem(MIG_PHASE2_KEY, '1');
     }
 
     // One-time recovery (2026-11-30): "Lower 2" Bulgarian set 3 clips were cut on the OptiPlex but the

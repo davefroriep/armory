@@ -1,6 +1,6 @@
 import { recoveryLimitBpm } from '../domain/gate';
 import {
-  applyPlanOverrides, dayOfWeek, extraKey, parseYmd, planById, projectPlan, shiftYmd, type LocalTodayItem,
+  applyPlanOverrides, dayOfWeek, extraKey, fmtWeekLabel, isLiftItem, parseYmd, planById, projectPlan, shiftYmd, type LocalTodayItem,
 } from '../domain/plan';
 import { sessionStats } from '../lifts/calc';
 import { peekNextTargetSet, resolveTargetSet, type CursorRef, type SetPointer } from '../lifts/cursor';
@@ -1102,7 +1102,7 @@ export function buildWallboardSnapshot(inp: WallboardBuildInput): WallboardState
   const isRestDay = restDay != null && dayOfWeek(todayYmd) === restDay;
   const plan = applyPlanOverrides(planById(st.queue.planId), st.planStepOverrides);
   const step = plan.steps[st.queue.stepIndex];
-  const weekLabel = step ? `Wk ${step.week} · Step ${step.index + 1}/${plan.steps.length}` : 'Phase 1 Complete';
+  const weekLabel = step ? `${fmtWeekLabel(step.week)} · Step ${step.index + 1}/${plan.steps.length}` : 'Block Complete';
   const proj = projectPlan(plan, st.queue, todayYmd, restDay);
   const buildPreview = (
     name: string,
@@ -1235,11 +1235,11 @@ export function buildWallboardSnapshot(inp: WallboardBuildInput): WallboardState
     }
     const dNextProj = proj.find((p) => p.date != null && p.date > dYmd && p.slotStates.some((ss) => ss === 'pending'));
     const dNextUp = dNextProj?.date
-      ? { title: dNextProj.step.title.replace(/^Wk \d+ · /, ''), dateLabel: fmtStandbyUpcomingDate(dNextProj.date, dYmd) }
+      ? { title: dNextProj.step.title.replace(/^(?:P2 )?Wk \d+ · /, ''), dateLabel: fmtStandbyUpcomingDate(dNextProj.date, dYmd) }
       : null;
     const dWeekStep = dItems.length ? dStep : (dNextProj?.step ?? step);
     upcomingDays[dYmd] = {
-      weekLabel: dWeekStep ? `Wk ${dWeekStep.week} · Step ${dWeekStep.index + 1}/${plan.steps.length}` : 'Phase 1 Complete',
+      weekLabel: dWeekStep ? `${fmtWeekLabel(dWeekStep.week)} · Step ${dWeekStep.index + 1}/${plan.steps.length}` : 'Block Complete',
       todayItems: dItems,
       isRestDay: restDay != null && dayOfWeek(dYmd) === restDay,
       nextUp: dNextUp,
@@ -1247,7 +1247,7 @@ export function buildWallboardSnapshot(inp: WallboardBuildInput): WallboardState
   }
 
   const todayStrength: RemoteTodaySlot[] = inp.todayItems
-    .filter((it) => it.equipment === 'strength')
+    .filter((it) => isLiftItem(it))
     .map((it) => ({
       planSlot: it.planSlot,
       title: it.slot.name,

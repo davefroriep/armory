@@ -304,14 +304,17 @@ export function renderPlannedSlot(
   const ruck = isRuckItem(slot);
   const mod = modalityOf(slot);
   const planDist = mod === 'treadmill' ? plannedTreadDistLabel(slot.programId) : '';
-  const metaSub = ruck ? esc(ruckTargetLabel()) : `${planDist ? `${esc(planDist)} · ` : ''}${mins} min`;
+  const hasCustomRuckDesc = ruck && !!slot.description && !slot.description.startsWith('Weekly ruck.');
+  const metaSub = ruck
+    ? (hasCustomRuckDesc ? `${mins} min` : esc(ruckTargetLabel()))
+    : `${planDist ? `${esc(planDist)} · ` : ''}${mins} min`;
   return `<div class="sh-slot${cls}">
     <div class="sh-slot-h">
       <span class="cal-ico ${mod}">${ICON[mod]}</span>
       <span><b>${esc(slot.name)}</b><small>${modalityLabel(mod)} · ${metaSub}</small></span>
       ${badge}
     </div>
-    ${ruck ? '' : `<p class="sh-text">${esc(slot.description)}</p>`}
+    ${ruck && !hasCustomRuckDesc ? '' : `<p class="sh-text">${esc(slot.description)}</p>`}
     ${doBtn}
   </div>`;
 }
@@ -502,8 +505,8 @@ export function renderDayZoomCard(args: {
     ? slotCards.join('')
     : res.afterPlanEnd
       ? `<div class="sh-rest">
-          <b>End of Phase 1 Block</b>
-          <small>All 4 weeks of Phase 1 finish before this date.</small>
+          <b>End of Training Block</b>
+          <small>All scheduled weeks finish before this date.</small>
         </div>`
       : `<div class="sh-rest">
           <b>${ymd < today ? 'Rest · Nothing logged' : 'Rest · Nothing scheduled'}</b>

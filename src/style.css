@@ -994,7 +994,13 @@ a.metro { text-decoration: none; }
 .p-prog-row span { color: var(--mut); font-size: .78rem; font-weight: 700; }
 .p-bar { height: 8px; border-radius: 999px; background: var(--card2); overflow: hidden; }
 .p-bar u { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--blue), var(--green)); }
+.p-phase-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.p-phase-btn { height: 36px; border-radius: 10px; background: var(--card); color: var(--mut); font-weight: 800; font-size: .78rem; border: 1px solid var(--line); white-space: nowrap; }
+.p-phase-btn.on { background: rgba(56, 189, 248, 0.16); color: #bae6fd; border-color: var(--blue); }
 .p-tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.p-tabs.p-tabs-scroll { display: flex; flex-wrap: nowrap; gap: 6px; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; padding-bottom: 2px; }
+.p-tabs.p-tabs-scroll::-webkit-scrollbar { display: none; }
+.p-tabs.p-tabs-scroll .p-tab { flex: 0 0 auto; min-width: 54px; padding: 0 12px; }
 .p-tab { height: 40px; border-radius: 12px; background: var(--card); color: var(--mut); font-weight: 800; font-size: .82rem; white-space: nowrap; }
 .p-tab.done { color: #86efac; }
 .p-tab.on { background: var(--blue); color: #00131f; }

@@ -373,6 +373,20 @@ describe('Remote Coach Patch Sync (zero-APK config & programming)', () => {
     expect(proj[39].date).toBe('2027-01-06');
     expect(proj[40].date).toBe('2027-01-07');
     expect(proj[41].date).toBe('2027-01-08');
+
+    // Live patch also upgrades queue cleanly onto phase2-toughruck while keeping Disney 10K intact
+    expect(h2.getState().queue.planId).toBe('phase2-toughruck');
+    expect(h2.routines.has('day-p2-lower-1')).toBe(true);
+    expect(h2.routines.has('day-p2-upper-1')).toBe(true);
+    expect(h2.routines.has('day-p2-lower-2')).toBe(true);
+    expect(h2.routines.has('day-p2-upper-2')).toBe(true);
+    expect(h2.cams.get('lying-leg-curl')).toEqual(['Leg Machine Cam']);
+    expect(h2.cams.get('barbell-back-squat')).toEqual(['Rack Cam']);
+    const p2Resolved = applyPlanOverrides(planById(h2.getState().queue.planId), h2.getState().planStepOverrides);
+    const p2Proj = projectPlan(p2Resolved, h2.getState().queue, '2026-12-29', 0);
+    expect(p2Proj[41].date).toBe('2027-01-08');
+    expect(p2Proj[43].date).toBe('2027-01-11');
+    expect(p2Proj[127].date).toBe('2027-04-18');
   });
 
   it('defers minBuild patches without marking seen and retries failed pullFromIntervals cleanly when back online', async () => {
