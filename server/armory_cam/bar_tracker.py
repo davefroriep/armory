@@ -450,20 +450,46 @@ def _is_overhead_pullup_veto(
     return vetoed
 
 
-def _detect_marker_candidates(bgr_roi: np.ndarray) -> list[tuple[float, float, int]]:
+def _station_marker_mode(station: str) -> str:
+    """Resolve color-marker mode per station so painted/taped weight plates never hijack tracking.
+
+    - ``rack_barbell`` -> ``"orange_only"`` (locks onto vivid orange barbell collars only;
+      ignores blue/cyan/red/green/pink/yellow plate tape/paint and overhead glare).
+    - ``smith_bar`` -> ``"none"`` (pure Farneback motion; ignores painted plates and the
+      racked barbell's reflection in the left Smith mirror).
+    - Other stations (cable/fly) -> ``"all"`` (preserves neon pink/cyan/orange/lime tape).
+    """
+    st = (station or "").strip().lower()
+    if st == "rack_barbell":
+        return "orange_only"
+    if st == "smith_bar":
+        return "none"
+    return "all"
+
+
+def _detect_marker_candidates(
+    bgr_roi: np.ndarray,
+    *,
+    mode: str = "all",
+) -> list[tuple[float, float, int]]:
     """Detect matte neon / vivid orange sleeve/clamp/cable marker blobs `(cx, cy, area)` in ROI."""
+    if mode == "none":
+        return []
     roi_w = int(bgr_roi.shape[1]) if bgr_roi.ndim >= 2 else 80
     area_scale = (max(48, roi_w) / 160.0) ** 2
     min_area = max(5, int(round(8.0 * area_scale)))
     max_area = max(400, int(round(6000.0 * area_scale)))
 
     hsv = cv2.cvtColor(bgr_roi, cv2.COLOR_BGR2HSV)
-    m_pink = cv2.inRange(hsv, (142, 120, 100), (176, 255, 255))
-    m_cyan = cv2.inRange(hsv, (82, 130, 110), (106, 255, 255))
-    # High-saturation vivid orange clamps/markers (rejects tan/brown fiberglass wall insulation S<150)
-    m_orange = cv2.inRange(hsv, (5, 155, 130), (22, 255, 255))
-    m_lime = cv2.inRange(hsv, (36, 125, 115), (76, 255, 255))
-    mask = cv2.bitwise_or(cv2.bitwise_or(m_pink, m_cyan), cv2.bitwise_or(m_orange, m_lime))
+    # High-saturation vivid orange clamps/markers (H>=7 keeps cherry-red plate rims separate; S>=155 rejects wall insulation)
+    m_orange = cv2.inRange(hsv, (7, 155, 130), (22, 255, 255))
+    if mode == "orange_only":
+        mask = m_orange
+    else:
+        m_pink = cv2.inRange(hsv, (142, 120, 100), (176, 255, 255))
+        m_cyan = cv2.inRange(hsv, (82, 130, 110), (106, 255, 255))
+        m_lime = cv2.inRange(hsv, (36, 125, 115), (76, 255, 255))
+        mask = cv2.bitwise_or(cv2.bitwise_or(m_pink, m_cyan), cv2.bitwise_or(m_orange, m_lime))
     kernel = np.ones((2, 2), np.uint8)
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
 
@@ -477,9 +503,9 @@ def _detect_marker_candidates(bgr_roi: np.ndarray) -> list[tuple[float, float, i
     return out
 
 
-def _detect_marker_centroid(bgr_roi: np.ndarray) -> tuple[float, float] | None:
-    """Detect largest optional matte neon sleeve/cable marker blob (pink, cyan, orange, lime) in ROI."""
-    cands = _detect_marker_candidates(bgr_roi)
+def _detect_marker_centroid(bgr_roi: np.ndarray, *, mode: str = "all") -> tuple[float, float] | None:
+    """Detect largest optional matte neon sleeve/cable marker blob in ROI."""
+    cands = _detect_marker_candidates(bgr_roi, mode=mode)
     if not cands:
         return None
     return (cands[0][0], cands[0][1])
@@ -924,6 +950,7 @@ def _run_flow_pass(
     mag_thresh: float = 0.30,
     axis: str = "y",
     skip_flow_when_marker_locked: bool = False,
+    marker_mode: str = "all",
 ) -> tuple[list[np.ndarray], list[float], list[float], list[tuple[float, float] | None]]:
     """Run Farneback primary-axis flow (vertical `'y'` or horizontal `'x'`) and high-res marker tracking."""
     grays: list[np.ndarray] = []
@@ -937,7 +964,7 @@ def _run_flow_pass(
 
     for fi, hi_bgr in enumerate(frame_iter):
         hi_h, hi_w = hi_bgr.shape[:2]
-        cands = _detect_marker_candidates(hi_bgr)
+        cands = _detect_marker_candidates(hi_bgr, mode=marker_mode)
         if hi_w != roi_w or hi_h != roi_h:
             sx = float(roi_w) / float(max(1, hi_w))
             sy = float(roi_h) / float(max(1, hi_h))
@@ -1045,6 +1072,7 @@ def _stream_roi_pass(
     min_frames: int = 20,
     axis: str = "y",
     skip_flow_when_marker_locked: bool = False,
+    marker_mode: str = "all",
 ) -> tuple[str, int, int, list[np.ndarray], list[float], list[float], list[tuple[float, float] | None]]:
     x0, y0, x1, y1, crop_w, crop_h, roi_w, roi_h = _compute_roi_geometry(fw, fh, roi, target_w=target_w)
     # Decode at >=160px width (never smaller than target_w) so thin orange bar clamps survive
@@ -1079,6 +1107,7 @@ def _stream_roi_pass(
             mag_thresh=mag_thr,
             axis=axis,
             skip_flow_when_marker_locked=skip_flow_when_marker_locked,
+            marker_mode=marker_mode,
         )
         if len(times) >= min_frames:
             decoder = "nvdec"
@@ -1107,6 +1136,7 @@ def _stream_roi_pass(
             mag_thresh=mag_thr,
             axis=axis,
             skip_flow_when_marker_locked=skip_flow_when_marker_locked,
+            marker_mode=marker_mode,
         )
     return decoder, roi_w, roi_h, grays, times, vy_list, marker_pts
 
@@ -1140,6 +1170,7 @@ def extract_equipment_track(
     fps, fw, fh, dur_est = meta
     roi = roi_norm or STATION_ROIS.get(station, STATION_ROIS["rack_barbell"])
     eff_axis = _station_axis(station, roi, axis)
+    eff_marker_mode = _station_marker_mode(station)
     min_frames = max(20, int(round(fps * 3.0)))
 
     decoder, roi_w, roi_h, grays, times, vy_list, marker_pts = _stream_roi_pass(
@@ -1155,6 +1186,7 @@ def extract_equipment_track(
         store_grays=True,
         min_frames=min_frames,
         axis=eff_axis,
+        marker_mode=eff_marker_mode,
     )
 
     n = len(grays)
@@ -1734,6 +1766,7 @@ def _scan_stage_a_candidates(
 ) -> dict[str, Any] | None:
     min_frames = max(12, int(round(fps * 4.0)))
     eff_axis = _station_axis(station, roi, axis)
+    eff_marker_mode = _station_marker_mode(station)
     eff_target_w = max(64, int(stage_a_width))
     decoder, roi_w, _roi_h, _grays, times, vy_list, marker_pts = _stream_roi_pass(
         p,
@@ -1749,6 +1782,7 @@ def _scan_stage_a_candidates(
         min_frames=min_frames,
         axis=eff_axis,
         skip_flow_when_marker_locked=False,
+        marker_mode=eff_marker_mode,
     )
     n = len(times)
     if n < min_frames:

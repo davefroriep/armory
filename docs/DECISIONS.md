@@ -137,6 +137,9 @@
 - ✅ **D198** (2026-12-31) **Cable stack mismatch threshold lowered 10 lb -> 1 lb (catch typos)** — Lowered MISMATCH_MIN_DELTA_LB from 10.0 to 1.0 in plate_reader.py so any cable-stack typo (e.g. 53 vs 50 or 135 vs 140) fires a read-only ntfy alert while ignoring +-0.5 lb kg<->lb rounding noise. Also persisted verified hardware facts in docs/context/cameras_sharing.md: barbell/Smith plates have convex outer edges spaced apart by raised side lumps (no recessed groove); PowerBlocks have no adder tubes (outermost shell color = exact weight).
   - Evidence: test_plate_reader.py 5/5 OK (checks 110.4 silent, 113.0 alert -3 lb, 115.0 alert -5 lb); clips service restarted healthy
   - Files: server/armory_cam/plate_reader.py, server/armory_cam/test_plate_reader.py, docs/context/cameras_sharing.md
+- ✅ **D200** (2026-12-31) **Scope bar_tracker color markers per station (immune to taped/painted plates)** — Added _station_marker_mode(station) in bar_tracker.py so rack_barbell tracks vivid orange collars only (H 7..22, S>=155, V>=130 — ignoring blue/cyan/pink/red/green/yellow plates and overhead glare), smith_bar uses pure Farneback motion (ignoring painted plates and the racked barbell reflection in the Smith mirror), and cable/fly stations keep all neon marker colors. Verified on live 2026-12-31 blue-taped 45s demo (275 lb): eliminated 20px Rack Cam cyan glare blob and 10px Smith Cam mirror cyan blob cleanly.
+  - Evidence: 7/7 test_bar_tracker* OK (incl. plate-color immunity regression); 5/5 test_plate_reader OK; live Rack+Smith snapshots 0 false hits; clips service restarted healthy
+  - Files: server/armory_cam/bar_tracker.py, server/armory_cam/test_armory_cam.py, docs/context/cameras_sharing.md
 
 ## cameras_sharing
 

@@ -10775,7 +10775,7 @@ class ArmoryCamTests(unittest.TestCase):
             _write_mp4_frames(p_neg, frames_neg, fps=fps)
             self.assertIsNone(bt.detect_bar_lift_bounds(p_neg, station="rack_barbell"))
 
-            # 3. High-contrast neon magenta sleeve marker auto-lock -> markerUsed=True & +/- 0.20s precision
+            # 3. High-contrast vivid orange collar auto-lock on rack_barbell -> markerUsed=True & +/- 0.20s precision
             frames_mk: list[np.ndarray] = []
             for fi in range(int(26.0 * fps)):
                 t = fi / fps
@@ -10785,7 +10785,7 @@ class ArmoryCamTests(unittest.TestCase):
                     cy = int(round(90.0 + 70.0 * ph))
                 else:
                     cy = 90
-                cv2.circle(fr, (52, cy), 12, (210, 40, 235), -1)
+                cv2.circle(fr, (52, cy), 12, (20, 130, 250), -1)  # BGR vivid orange collar
                 frames_mk.append(fr)
             p_mk = tmp / "marker.mp4"
             _write_mp4_frames(p_mk, frames_mk, fps=fps)
@@ -10795,6 +10795,16 @@ class ArmoryCamTests(unittest.TestCase):
             self.assertGreaterEqual(res_mk["repCount"], 4.0)
             self.assertAlmostEqual(res_mk["firstMoveSec"], 6.0, delta=0.20)
             self.assertAlmostEqual(res_mk["lastMoveSec"], 18.0, delta=0.20)
+
+            # 4. Painted/taped plates (cyan/blue/pink/red/lime) must NOT trigger markers on rack_barbell or smith_bar
+            roi_test = np.full((160, 160, 3), 30, dtype=np.uint8)
+            cv2.circle(roi_test, (40, 40), 14, (235, 220, 30), -1)   # cyan/blue glare
+            cv2.circle(roi_test, (110, 40), 14, (210, 40, 235), -1)  # neon pink
+            cv2.circle(roi_test, (40, 110), 14, (30, 230, 80), -1)   # lime/green
+            cv2.circle(roi_test, (110, 110), 14, (20, 25, 235), -1)  # cherry red
+            self.assertEqual(bt._detect_marker_candidates(roi_test, mode=bt._station_marker_mode("rack_barbell")), [])
+            self.assertEqual(bt._detect_marker_candidates(roi_test, mode=bt._station_marker_mode("smith_bar")), [])
+            self.assertGreaterEqual(len(bt._detect_marker_candidates(roi_test, mode=bt._station_marker_mode("cable_stack"))), 3)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
@@ -12942,31 +12952,31 @@ class ArmoryCamTests(unittest.TestCase):
 
         tmp = Path(tempfile.mkdtemp(prefix="ac_bt_marker_"))
         try:
-            mp4 = tmp / "smith_marker_125fps.mp4"
+            mp4 = tmp / "cable_marker_125fps.mp4"
             fps = 12.5
             w, h = 240, 320
             fourcc = cv2.VideoWriter_fourcc(*"mp4v")
             vw = cv2.VideoWriter(str(mp4), fourcc, fps, (w, h))
-            roi_cx = int(round(0.81 * w))
+            roi_cx = int(round(0.93 * w))
             n_frames = int(round(26.0 * fps))
             for fi in range(n_frames):
                 t = fi / fps
                 fr = np.zeros((h, w, 3), dtype=np.uint8)
                 fr[:, :] = (28, 28, 30)
                 if 5.0 <= t <= 20.0:
-                    y_norm = 0.48 - 0.14 * np.sin(2.0 * np.pi * (t - 5.0) / 1.5)
+                    y_norm = 0.55 - 0.14 * np.sin(2.0 * np.pi * (t - 5.0) / 1.5)
                 else:
-                    y_norm = 0.48
+                    y_norm = 0.55
                 cy = int(round(y_norm * h))
-                # Draw bright chartreuse-green marker strip for HSV detector
-                cv2.rectangle(fr, (roi_cx - 10, cy - 5), (roi_cx + 10, cy + 5), (40, 245, 190), -1)
+                # Draw bright chartreuse-green marker strip for HSV detector on cable_stack
+                cv2.rectangle(fr, (roi_cx - 8, cy - 5), (roi_cx + 8, cy + 5), (40, 245, 190), -1)
                 vw.write(fr)
             vw.release()
 
             sa = bt._scan_stage_a_candidates(
                 mp4,
-                "smith_bar",
-                bt.STATION_ROIS["smith_bar"],
+                "cable_stack",
+                bt.STATION_ROIS["cable_stack"],
                 fps,
                 w,
                 h,
