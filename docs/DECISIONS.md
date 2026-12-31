@@ -140,6 +140,9 @@
 - ✅ **D200** (2026-12-31) **Scope bar_tracker color markers per station (immune to taped/painted plates)** — Added _station_marker_mode(station) in bar_tracker.py so rack_barbell tracks vivid orange collars only (H 7..22, S>=155, V>=130 — ignoring blue/cyan/pink/red/green/yellow plates and overhead glare), smith_bar uses pure Farneback motion (ignoring painted plates and the racked barbell reflection in the Smith mirror), and cable/fly stations keep all neon marker colors. Verified on live 2026-12-31 blue-taped 45s demo (275 lb): eliminated 20px Rack Cam cyan glare blob and 10px Smith Cam mirror cyan blob cleanly.
   - Evidence: 7/7 test_bar_tracker* OK (incl. plate-color immunity regression); 5/5 test_plate_reader OK; live Rack+Smith snapshots 0 false hits; clips service restarted healthy
   - Files: server/armory_cam/bar_tracker.py, server/armory_cam/test_armory_cam.py, docs/context/cameras_sharing.md
+- ✅ **D204** (2026-12-31) **Marcy stack live calibration & read-only mismatch alerts (Leg Machine Cam)** — Calibrated Leg Machine Cam (496x542) Marcy weight stack live on 6 real 1080p pulls (10, 20, 30, 50, 60, 70 lb -> rest_H = 141, 131, 122, 103, 93, 84 px above stack bottom y_bot=448): exact 9.50 px per 10 lb plate linear ruler (<=0.5 lb max residual). Added read_marcy_stack_weight / read_marcy_stack_from_frames to server/armory_cam/plate_reader.py and enabled live read-only ntfy mismatch alerts (>=1 lb, conf>=0.92, never auto-edits logs) for Leg Extension / Lying Leg Curl / Marcy exercises while explicitly skipping Leg machine sit-ups.
+  - Evidence: 6/6 test_plate_reader OK; live 6-pull end-to-end Marcy dogfood: 6/6 (100.0%) exact (raw 10.0/20.5/30.0/50.0/60.5/70.0 lb, conf=0.97, base=448.0); clips service restarted healthy
+  - Files: server/armory_cam/plate_reader.py, server/armory_cam/test_plate_reader.py, docs/context/cameras_sharing.md
 
 ## cameras_sharing
 

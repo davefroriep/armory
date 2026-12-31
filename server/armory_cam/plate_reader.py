@@ -44,6 +44,29 @@ CABLE_MAX_LB = 200.0
 CABLE_STACK_MIN_CONF = 0.92
 MISMATCH_MIN_DELTA_LB = 1.0
 
+# Leg Machine Cam Marcy stack calibration (496x542 crop, x=0..96, y=220..476).
+# Calibrated live 2026-12-31 across 6 pulls (10, 20, 30, 50, 60, 70 lb -> rest_H = 141, 131, 122, 103, 93, 84 px):
+# Exact linear taper of 9.50 px per 10 lb plate (max residual 0.5 lb across all 6 pulls).
+MARCY_CAL_POINTS: tuple[tuple[float, float], ...] = (
+    (141.0, 10.0),
+    (131.0, 20.0),
+    (122.0, 30.0),
+    (103.0, 50.0),
+    (93.0, 60.0),
+    (84.0, 70.0),
+)
+MARCY_MIN_LB = 10.0
+MARCY_MAX_LB = 150.0
+
+_MARCY_EX_KEYS = (
+    "leg extension",
+    "leg-extension",
+    "leg curl",
+    "leg-curl",
+    "marcy",
+)
+_MARCY_SKIP_KEYS = ("sit up", "sit-up", "situp", "crunch")
+
 _CABLE_EX_KEYS = (
     "lat pulldown",
     "lat-pulldown",
@@ -116,7 +139,7 @@ def _resolve_ffmpeg_bin() -> str | None:
 
 
 def classify_station_for_weight(ex_id: str = "", ex_name: str = "", camera: str = "") -> str | None:
-    """Map `(exercise, camera)` to `'cable_stack' | 'rack_barbell' | 'smith_bar' | None`."""
+    """Map `(exercise, camera)` to `'cable_stack' | 'marcy_stack' | 'rack_barbell' | 'smith_bar' | None`."""
     hay = f"{ex_id} {ex_name}".lower()
     cam = (camera or "").strip().lower()
     if cam == "rack cam":
@@ -127,7 +150,21 @@ def classify_station_for_weight(ex_id: str = "", ex_name: str = "", camera: str 
     elif cam == "smith cam":
         if any(k in hay for k in _SMITH_EX_KEYS):
             return "smith_bar"
+    elif cam == "leg machine cam":
+        if any(k in hay for k in _MARCY_SKIP_KEYS):
+            return None
+        if any(k in hay for k in _MARCY_EX_KEYS):
+            return "marcy_stack"
     return None
+
+
+def marcy_stack_h_to_lb(stack_h_px: float) -> tuple[float, float]:
+    """Convert Leg Machine Cam Marcy resting-stack height (`y_bot - y_rest`) to `(snapped_lb, raw_lb)`."""
+    h = float(stack_h_px)
+    # Exact 9.50 px per 10 lb linear ruler anchored at 10 lb = 141.0 px (verified 10..70 lb <=0.5 lb error)
+    raw = 10.0 + (141.0 - h) * (10.0 / 9.5)
+    snapped = round(raw / 10.0) * 10.0
+    return (float(max(MARCY_MIN_LB, min(MARCY_MAX_LB, snapped))), round(float(raw), 1))
 
 
 def cable_stack_h_to_lb(stack_h_px: float) -> float:
@@ -358,6 +395,89 @@ def read_cable_stack_weight(video_path: str | Path) -> dict[str, Any]:
     return read_cable_stack_from_frames(frames)
 
 
+def read_marcy_stack_from_frames(frames: list[np.ndarray]) -> dict[str, Any]:
+    """Measure Leg Machine Cam Marcy stack resting height relative to the stack bottom edge.
+
+    Expects BGR frames cropped to `(0, 220, 96, 476)` (96x256, div-16 width) from a 496x542 clip.
+    """
+    if len(frames) < 4:
+        return {"status": "bad_decode", "station": "marcy_stack", "framesUsed": len(frames)}
+
+    grays: list[np.ndarray] = []
+    for f in frames:
+        if f.shape[0] < 245 or f.shape[1] < 60:
+            continue
+        g = cv2.cvtColor(f, cv2.COLOR_BGR2GRAY).astype(np.float32)
+        # Reject frames where someone stands directly across the Marcy stack (x=22..46, y=150..225 bright > 85)
+        if float(np.median(g[150:220, 22:46])) > 85.0:
+            continue
+        grays.append(g)
+
+    if len(grays) < 4:
+        return {"status": "occluded", "station": "marcy_stack", "framesUsed": len(grays)}
+
+    arr = np.stack(grays, axis=0)
+    # Resting stack profile across clip (15th percentile stays dark when stack sits down at start/end/between reps)
+    rest_g = np.percentile(arr, 15, axis=0)
+    col_r = np.median(rest_g[20:242, 22:46], axis=1)
+    dark_ys = np.where(col_r < 68.0)[0]
+    if len(dark_ys) < 60:
+        return {"status": "occluded", "station": "marcy_stack", "framesUsed": len(grays)}
+    y_bot = 20 + int(dark_ys.max())
+    if not (195 <= y_bot <= 245):
+        return {"status": "occluded", "station": "marcy_stack", "framesUsed": len(grays)}
+
+    # Detect open white-wall gap across peak lifted frames (pixels inside stack turning >= +40 brighter than rest)
+    diff = arr[:, 30:y_bot, 22:48] - rest_g[None, 30:y_bot, 22:48]
+    # Also ensure the stack bottom (last 20 px) stayed steady (no person walking across bottom!)
+    bot_rng = float(np.median(np.percentile(arr[:, y_bot - 22 : y_bot - 4, 22:46], 90, axis=0) - rest_g[y_bot - 22 : y_bot - 4, 22:46]))
+    if bot_rng > 32.0:
+        return {"status": "occluded", "station": "marcy_stack", "framesUsed": len(grays)}
+
+    row_open_per_frame = np.mean(diff > 40.0, axis=2)  # (T, H_sub)
+    # Take 90th percentile across frames per row -> clean peak-lift open gap
+    p90_open = np.percentile(row_open_per_frame, 90, axis=0)
+    open_ys = np.where(p90_open > 0.35)[0]
+    if len(open_ys) < 3:
+        return {"status": "no_gap", "station": "marcy_stack", "framesUsed": len(grays)}
+
+    y_rest = 30 + int(open_ys.max()) + 1
+    stack_h = float(y_bot - y_rest)
+    if stack_h < 6.0 or stack_h > 152.0:
+        return {
+            "status": "no_motion" if stack_h > 152.0 else "occluded",
+            "station": "marcy_stack",
+            "stackH": round(stack_h, 1),
+            "framesUsed": len(grays),
+        }
+
+    detected_lb, raw_lb = marcy_stack_h_to_lb(stack_h)
+    dist = abs(raw_lb - detected_lb)
+    conf = 0.97 if dist <= 2.5 else (0.92 if dist <= 3.8 else 0.78)
+    if len(grays) < 6:
+        conf = min(conf, 0.80)
+
+    return {
+        "status": "ok",
+        "station": "marcy_stack",
+        "detectedLb": int(round(detected_lb)),
+        "rawLb": raw_lb,
+        "confidence": round(conf, 2),
+        "stackH": round(stack_h, 1),
+        "baseY": round(float(y_bot + 220), 1),
+        "framesUsed": len(grays),
+    }
+
+
+def read_marcy_stack_weight(video_path: str | Path) -> dict[str, Any]:
+    p = Path(video_path)
+    wh = _probe_video_wh(p)
+    if wh != (496, 542):
+        return {"status": "unsupported_res", "station": "marcy_stack", "wh": list(wh) if wh else None}
+    frames = _decode_crop_frames(p, (0, 220, 96, 476), fps_sample=2.0, max_frames=50)
+    return read_marcy_stack_from_frames(frames)
+
+
 def should_notify_weight_mismatch(
     weight_check: dict[str, Any] | None,
     logged_lb: float | None,
@@ -372,7 +492,7 @@ def should_notify_weight_mismatch(
     if logged_lb is None or not math.isfinite(float(logged_lb)) or float(logged_lb) <= 0:
         return (False, None)
     station = str(weight_check.get("station") or "")
-    if station != "cable_stack" and not enable_barbell_alerts:
+    if station not in ("cable_stack", "marcy_stack") and not enable_barbell_alerts:
         return (False, None)
     det = weight_check.get("detectedLb")
     conf = float(weight_check.get("confidence") or 0.0)
@@ -399,6 +519,8 @@ def evaluate_clip_weight(
         return None
     if station == "cable_stack":
         res = read_cable_stack_weight(video_path)
+    elif station == "marcy_stack":
+        res = read_marcy_stack_weight(video_path)
     else:
         # Unpainted barbell/Smith stays shadow-only until color tape/paint + bar_tracker prep land.
         return {
