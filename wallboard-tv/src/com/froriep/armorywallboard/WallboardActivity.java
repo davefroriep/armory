@@ -3,9 +3,12 @@ package com.froriep.armorywallboard;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -32,32 +35,60 @@ import android.widget.FrameLayout;
 
 /**
  * Fullscreen Fire TV kiosk WebView activity for the Armory Fit gym wallboard.
- * Handles auto-retry on network disconnects, keeps the display awake while visible,
- * and reloads cleanly on incoming VIEW intents without leaking tabs.
+ * Handles auto-retry on network disconnects / boot-before-Wi-Fi races, pauses cleanly
+ * while asleep without dropping pending retries, reloads automatically on resume or
+ * network recovery if not loaded, and skips redundant reloads on identical live URLs.
  */
 public class WallboardActivity extends Activity {
     private static final String TAG = "ArmoryWallboard";
     private static final String DEFAULT_URL = "http://192.168.1.152:8766/wallboard";
+    private static final String RECONNECTING_BASE_URL = "about:reconnecting";
     private static final long RETRY_DELAY_MS = 3000L;
+    private static final long LOAD_WATCHDOG_MS = 10000L;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private WebView webView;
     private float mouseHotspotDx = 0f;
     private float mouseHotspotDy = 0f;
     private UsbHidKeyboardReader usbKeyboard;
+    private ConnectivityManager connectivityManager;
+    private ConnectivityManager.NetworkCallback networkCallback;
+
     private String currentUrl = DEFAULT_URL;
+    private boolean activityResumed = false;
     private boolean retryScheduled = false;
     private boolean pageLoadedOk = false;
+    private boolean loadInFlight = false;
+    private boolean currentLoadHadError = false;
+    private boolean showingReconnecting = false;
+    private int loadGeneration = 0;
 
     private final Runnable retryTask = new Runnable() {
         @Override
         public void run() {
             retryScheduled = false;
-            if (webView != null && !isFinishing()) {
-                webView.loadUrl(currentUrl);
+            if (webView == null || isFinishing() || !activityResumed) {
+                return;
             }
+            startLoadCurrentUrl("retry");
         }
     };
+
+    private final Runnable loadWatchdogTask = new Runnable() {
+        @Override
+        public void run() {
+            if (webView == null || isFinishing() || !activityResumed || pageLoadedOk) {
+                return;
+            }
+            Log.w(TAG, "Load watchdog timeout (" + LOAD_WATCHDOG_MS + "ms) for " + currentUrl + "; retrying");
+            currentLoadHadError = true;
+            showReconnectingAndRetry();
+        }
+    };
+
+    private static boolean isHttpUrl(String url) {
+        return url != null && (url.startsWith("http://") || url.startsWith("https://"));
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -127,10 +158,66 @@ public class WallboardActivity extends Activity {
         webView.requestFocus();
 
         currentUrl = extractUrlFromIntent(getIntent(), DEFAULT_URL);
-        webView.loadUrl(currentUrl);
+        registerNetworkRecoveryCallback();
 
         usbKeyboard = new UsbHidKeyboardReader(this, this::handleUsbKeyEvent);
         usbKeyboard.start();
+    }
+
+    private void registerNetworkRecoveryCallback() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return;
+        try {
+            connectivityManager = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (connectivityManager == null) return;
+            networkCallback = new ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(Network network) {
+                    handler.post(() -> {
+                        if (webView == null || isFinishing()) return;
+                        if (!isLivePageLoaded() && !loadInFlight && activityResumed) {
+                            Log.i(TAG, "Network available while not loaded; reloading " + currentUrl);
+                            startLoadCurrentUrl("networkAvailable");
+                        }
+                    });
+                }
+            };
+            connectivityManager.registerDefaultNetworkCallback(networkCallback);
+        } catch (Exception ex) {
+            Log.w(TAG, "Unable to register NetworkCallback: " + ex.getMessage());
+            networkCallback = null;
+        }
+    }
+
+    private void unregisterNetworkRecoveryCallback() {
+        if (connectivityManager != null && networkCallback != null) {
+            try {
+                connectivityManager.unregisterNetworkCallback(networkCallback);
+            } catch (Exception ignored) {
+            }
+        }
+        networkCallback = null;
+    }
+
+    private boolean isLivePageLoaded() {
+        if (!pageLoadedOk || currentLoadHadError || showingReconnecting || webView == null) {
+            return false;
+        }
+        return isHttpUrl(webView.getUrl());
+    }
+
+    private void startLoadCurrentUrl(String reason) {
+        if (webView == null || isFinishing()) return;
+        cancelRetry();
+        cancelLoadWatchdog();
+        loadGeneration++;
+        pageLoadedOk = false;
+        loadInFlight = true;
+        currentLoadHadError = false;
+        showingReconnecting = false;
+        Log.i(TAG, "Loading wallboard (" + reason + ", gen=" + loadGeneration + "): " + currentUrl);
+        webView.stopLoading();
+        webView.loadUrl(currentUrl);
+        scheduleLoadWatchdog();
     }
 
     private void initFireTvMouseHotspotOffset() {
@@ -194,17 +281,39 @@ public class WallboardActivity extends Activity {
 
         wv.setWebViewClient(new WebViewClient() {
             @Override
+            public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                super.onPageStarted(view, url, favicon);
+                if (isHttpUrl(url)) {
+                    currentLoadHadError = false;
+                    showingReconnecting = false;
+                }
+            }
+
+            @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
-                if (url != null && (url.startsWith("http://") || url.startsWith("https://"))) {
+                // Critical: Android WebView fires onPageFinished(failedHttpUrl) immediately
+                // AFTER onReceivedError() for failed navigations. Never mark pageLoadedOk=true
+                // or cancel retries if the current load failed or we're showing the fallback HTML.
+                if (currentLoadHadError || showingReconnecting) {
+                    return;
+                }
+                String liveUrl = view != null ? view.getUrl() : url;
+                if (isHttpUrl(url) && isHttpUrl(liveUrl)) {
                     pageLoadedOk = true;
+                    loadInFlight = false;
                     cancelRetry();
+                    cancelLoadWatchdog();
+                    Log.i(TAG, "Wallboard page loaded cleanly: " + liveUrl);
                 }
             }
 
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (request != null && request.isForMainFrame()) {
+                    Log.w(TAG, "Main-frame load error for " + request.getUrl() + ": "
+                            + (error != null ? error.getErrorCode() + " " + error.getDescription() : "unknown"));
+                    currentLoadHadError = true;
                     showReconnectingAndRetry();
                 }
             }
@@ -213,6 +322,8 @@ public class WallboardActivity extends Activity {
             @SuppressWarnings("deprecation")
             public void onReceivedError(WebView view, int errorCode, String description, String failingUrl) {
                 if (failingUrl == null || failingUrl.equals(currentUrl)) {
+                    Log.w(TAG, "Legacy load error (" + errorCode + " " + description + ") for " + failingUrl);
+                    currentLoadHadError = true;
                     showReconnectingAndRetry();
                 }
             }
@@ -221,12 +332,16 @@ public class WallboardActivity extends Activity {
             public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse errorResponse) {
                 if (request != null && request.isForMainFrame()
                         && errorResponse != null && errorResponse.getStatusCode() >= 500) {
+                    Log.w(TAG, "Main-frame HTTP " + errorResponse.getStatusCode() + " for " + request.getUrl());
+                    currentLoadHadError = true;
                     showReconnectingAndRetry();
                 }
             }
 
             @Override
             public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                Log.w(TAG, "WebView render process gone; recovering");
+                currentLoadHadError = true;
                 showReconnectingAndRetry();
                 return true;
             }
@@ -235,17 +350,25 @@ public class WallboardActivity extends Activity {
 
     private void showReconnectingAndRetry() {
         if (webView == null || isFinishing()) return;
+        cancelLoadWatchdog();
         pageLoadedOk = false;
-        String html = "<!doctype html><html><body style=\"margin:0;height:100vh;display:flex;"
-                + "align-items:center;justify-content:center;background:#070b12;color:#8fa2bf;"
-                + "font-family:sans-serif;font-size:28px;font-weight:700;\">"
-                + "Armory Wallboard &mdash; Reconnecting&hellip;</body></html>";
-        webView.loadDataWithBaseURL(null, html, "text/html", "utf-8", null);
-        scheduleRetry();
+        loadInFlight = false;
+        currentLoadHadError = true;
+        if (!showingReconnecting) {
+            showingReconnecting = true;
+            String html = "<!doctype html><html><body style=\"margin:0;height:100vh;display:flex;"
+                    + "align-items:center;justify-content:center;background:#070b12;color:#8fa2bf;"
+                    + "font-family:sans-serif;font-size:28px;font-weight:700;\">"
+                    + "Armory Wallboard &mdash; Reconnecting&hellip;</body></html>";
+            webView.loadDataWithBaseURL(RECONNECTING_BASE_URL, html, "text/html", "utf-8", null);
+        }
+        if (activityResumed) {
+            scheduleRetry();
+        }
     }
 
     private void scheduleRetry() {
-        if (retryScheduled) return;
+        if (retryScheduled || !activityResumed) return;
         retryScheduled = true;
         handler.postDelayed(retryTask, RETRY_DELAY_MS);
     }
@@ -253,6 +376,17 @@ public class WallboardActivity extends Activity {
     private void cancelRetry() {
         retryScheduled = false;
         handler.removeCallbacks(retryTask);
+    }
+
+    private void scheduleLoadWatchdog() {
+        cancelLoadWatchdog();
+        if (activityResumed) {
+            handler.postDelayed(loadWatchdogTask, LOAD_WATCHDOG_MS);
+        }
+    }
+
+    private void cancelLoadWatchdog() {
+        handler.removeCallbacks(loadWatchdogTask);
     }
 
     private static String extractUrlFromIntent(Intent intent, String fallback) {
@@ -285,22 +419,24 @@ public class WallboardActivity extends Activity {
             if (usbKeyboard != null) {
                 usbKeyboard.onDeviceAttachedIntent(dev);
             }
+            if (!isLivePageLoaded() && activityResumed) {
+                startLoadCurrentUrl("usbAttachRecover");
+            }
             return;
         }
         setIntent(intent);
         String nextUrl = extractUrlFromIntent(intent, currentUrl);
-        boolean sameLoadedPage = pageLoadedOk && nextUrl.equals(currentUrl) && webView != null;
+        boolean sameLoadedPage = isLivePageLoaded() && nextUrl.equals(currentUrl);
         currentUrl = nextUrl;
         applyImmersiveMode();
         if (sameLoadedPage) {
             // Avoid black-flash WebView reloads when OptiPlex sends a redundant wake intent
-            // for the exact URL already open on screen.
+            // for the exact URL already cleanly loaded on screen.
             return;
         }
-        cancelRetry();
-        if (webView != null) {
-            pageLoadedOk = false;
-            webView.loadUrl(currentUrl);
+        pageLoadedOk = false;
+        if (activityResumed) {
+            startLoadCurrentUrl("onNewIntent");
         }
     }
 
@@ -317,11 +453,15 @@ public class WallboardActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        activityResumed = true;
         applyImmersiveMode();
         if (webView != null) {
             webView.onResume();
             webView.requestFocus();
             hideSoftKeyboard();
+            if (!isLivePageLoaded()) {
+                startLoadCurrentUrl("onResumeRecover");
+            }
         }
         if (usbKeyboard != null) {
             usbKeyboard.setActivityActive(true);
@@ -330,6 +470,10 @@ public class WallboardActivity extends Activity {
 
     @Override
     protected void onPause() {
+        activityResumed = false;
+        loadInFlight = false;
+        cancelRetry();
+        cancelLoadWatchdog();
         if (usbKeyboard != null) {
             usbKeyboard.setActivityActive(false);
         }
@@ -446,9 +590,8 @@ public class WallboardActivity extends Activity {
         }
         if (kc == KeyEvent.KEYCODE_MENU) {
             if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
-                cancelRetry();
                 webView.clearCache(false);
-                webView.loadUrl(currentUrl);
+                startLoadCurrentUrl("menuKeyReload");
             }
             return true;
         }
@@ -496,9 +639,8 @@ public class WallboardActivity extends Activity {
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         if (keyCode == KeyEvent.KEYCODE_MENU && webView != null) {
-            cancelRetry();
             webView.clearCache(false);
-            webView.loadUrl(currentUrl);
+            startLoadCurrentUrl("menuKeyDown");
             return true;
         }
         if ((keyCode == KeyEvent.KEYCODE_ESCAPE || keyCode == KeyEvent.KEYCODE_BACK) && webView != null) {
@@ -519,11 +661,14 @@ public class WallboardActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        activityResumed = false;
+        unregisterNetworkRecoveryCallback();
         if (usbKeyboard != null) {
             usbKeyboard.stop();
             usbKeyboard = null;
         }
         cancelRetry();
+        cancelLoadWatchdog();
         if (webView != null) {
             webView.stopLoading();
             webView.destroy();

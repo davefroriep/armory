@@ -79,9 +79,19 @@ if ($LASTEXITCODE) { throw 'apksigner failed' }
 Write-Host "APK: $outApk"
 
 if ($Install) {
-  $adbArgs = @()
-  if ($Serial) { $adbArgs += @('-s', $Serial) }
-  $adbArgs += @('install', '-r', $outApk)
-  & $adb @adbArgs
-  if ($LASTEXITCODE) { throw 'adb install failed' }
+  $isTcp = ($Serial -match ':\d+$')
+  try {
+    if ($isTcp) {
+      & $adb connect $Serial | Out-Null
+    }
+    $adbArgs = @()
+    if ($Serial) { $adbArgs += @('-s', $Serial) }
+    $adbArgs += @('install', '-r', $outApk)
+    & $adb @adbArgs
+    if ($LASTEXITCODE) { throw 'adb install failed' }
+  } finally {
+    if ($isTcp) {
+      & $adb disconnect $Serial | Out-Null
+    }
+  }
 }
