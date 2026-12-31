@@ -691,6 +691,11 @@ def build_whisper_prompt(
         "stop show",
         "rack lights",
         "smith lights",
+        "tread fan",
+        "smart tread fan",
+        "treadmill fan",
+        "turn on the tread fan",
+        "turn off the tread fan",
         "launch remote",
         "look up",
         "look something up",
@@ -742,7 +747,7 @@ def build_whisper_prompt(
             "play music", "pause music", "next song", "next track", "skip song",
             "volume up", "volume down", "set volume", "mute", "unmute", "Denon",
             "Hisense", "Hisense home", "back to Cube", "AirPlay",
-            "launch remote", "lights", "PR", "stop show",
+            "launch remote", "lights", "tread fan", "treadmill fan", "smart tread fan", "fan", "PR", "stop show",
             "look up", "lookup", "google", "search", "deep search", "think harder", "dig deeper", "research",
             *replay_hotwords,
         ])
@@ -791,7 +796,7 @@ def build_whisper_prompt(
         "next song", "volume up", "volume down", "mute", "unmute",
         "Denon", "Hisense", "back to Cube", "AirPlay",
         "music mode", "movie mode", "treadmill mode", "night mode", "launch remote",
-        "lights", "PR", "open the gym", "open gym", "close the gym", "close gym", "shut down", "stop show",
+        "lights", "tread fan", "treadmill fan", "smart tread fan", "fan", "PR", "open the gym", "open gym", "close the gym", "close gym", "shut down", "stop show",
         "look up", "lookup", "google", "search", "deep search", "think harder", "dig deeper", "research",
         *extras[:6],
     ])
@@ -3171,7 +3176,7 @@ def looks_like_workout_app_command(
     if re.search(r"\bguest\s+(?:record|recording|rack|smith)\b", tail):
         return True
     # Never alert "App not connected" on room/gym open/close/stop/chatter commands
-    if re.search(r"\b(?:open|close|shut\s*down|power\s*(?:on|off|down)|guests?|welcome|lights?)\b", tail):
+    if re.search(r"\b(?:open|close|shut\s*down|power\s*(?:on|off|down)|guests?|welcome|lights?|fans?)\b", tail):
         return False
     # Numbers/weights/reps (e.g. "225 for 8", "for 10", "50s for 12", "rpe 8.5", "+5", "two twenty five for ten")
     norm_tail = _arb_normalize_spoken_numbers(tail)
@@ -3400,7 +3405,7 @@ class _UtterancePriorityQueue:
 _ARMORY_CMD_WORDS = (
     "check", "recheck", "done", "next", "undo", "cancel", "skip",
     "record", "clip", "replay", "start", "stop", "pause", "resume",
-    "sleep", "volume", "louder", "quieter", "mute", "unmute", "lights",
+    "sleep", "volume", "louder", "quieter", "mute", "unmute", "lights", "fan", "fans", "tread", "treadmill",
     "gym", "close", "open", "same", "repeat", "rest", "timer", "hype",
     "ready", "finish", "log",
 )

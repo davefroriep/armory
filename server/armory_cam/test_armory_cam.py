@@ -10323,6 +10323,66 @@ class ArmoryCamTests(unittest.TestCase):
             r_fan = client.post("/api/room/action", json={"domain": "fans", "action": "level", "id": "armory_floor_fan", "level": "High"})
             self.assertEqual(r_fan.status_code, 200)
             self.assertEqual(next(f for f in r_fan.get_json()["room"]["fans"] if f["id"] == "armory_floor_fan")["level"], "High")
+
+            # 6. Jarvis voice commands for tread fan / smarttread fan / treadmill fan (and negative guards)
+            on_phrases = [
+                "Hey Jarvis, turn on the tread fan",
+                "Hey Jarvis, tread fan on",
+                "Hey Jarvis, turn on smarttread fan",
+                "Hey Jarvis, turn on smart tread fan",
+                "Hey Jarvis, turn on smart thread fan",
+                "Hey Jarvis, turn on the treadmill fan",
+                "Hey Jarvis, treadmill fan on",
+                "Hey Jarvis, start the treadmill fan",
+                "Hey Jarvis, turn on the fan",
+            ]
+            for phrase in on_phrases:
+                parsed = ac.parse_fan_voice_command(phrase, wake_word="hey jarvis")
+                self.assertIsNotNone(parsed, phrase)
+                self.assertEqual(parsed["id"], "tread_fan", phrase)
+                self.assertEqual(parsed["action"], "on", phrase)
+
+            off_phrases = [
+                "Hey Jarvis, turn off the tread fan",
+                "Hey Jarvis, tread fan off",
+                "Hey Jarvis, smarttread fan off",
+                "Hey Jarvis, turn the smart tread fan off",
+                "Hey Jarvis, turn off the treadmill fan",
+                "Hey Jarvis, treadmill fan off",
+                "Hey Jarvis, shut off the tread fan",
+                "Hey Jarvis, fan off",
+            ]
+            for phrase in off_phrases:
+                parsed = ac.parse_fan_voice_command(phrase, wake_word="hey jarvis")
+                self.assertIsNotNone(parsed, phrase)
+                self.assertEqual(parsed["id"], "tread_fan", phrase)
+                self.assertEqual(parsed["action"], "off", phrase)
+
+            self.assertEqual(ac.parse_fan_voice_command("Hey Jarvis, toggle the treadmill fan")["action"], "toggle")
+            self.assertEqual(ac.parse_fan_voice_command("Hey Jarvis, turn on the spin fan")["id"], "bike_fan")
+            self.assertIsNone(ac.parse_fan_voice_command("Hey Jarvis, treadmill mode"))
+            self.assertIsNone(ac.parse_fan_voice_command("Hey Jarvis, look up best treadmill fan"))
+            self.assertIsNone(ac.parse_fan_voice_command("Hey Jarvis, I am a big fan"))
+
+            svc.voice.cfg.wake_word = "hey jarvis"
+            self.assertEqual(svc._match_local_voice_command_key("Hey Jarvis, turn on the treadmill fan"), "fan:tread_fan:on")
+            self.assertEqual(svc._match_local_voice_command_key("Hey Jarvis, smarttread fan off"), "fan:tread_fan:off")
+            self.assertTrue(str(svc._match_local_voice_command_key("Hey Jarvis, treadmill mode") or "").startswith("display:"))
+            self.assertTrue(str(svc._match_local_voice_command_key("Hey Jarvis, look up best treadmill fan") or "").startswith("lookup:"))
+
+            v_on = svc._handle_local_voice_command("Hey Jarvis, turn on the treadmill fan")
+            self.assertTrue(v_on and v_on["handled"] and v_on["ok"])
+            self.assertEqual(v_on["speech"], "Tread Fan ON")
+            self.assertTrue(mb_state["treadFanOn"])
+
+            v_off = svc._handle_local_voice_command("Hey Jarvis, smarttread fan off")
+            self.assertTrue(v_off and v_off["handled"] and v_off["ok"])
+            self.assertEqual(v_off["speech"], "Tread Fan OFF")
+            self.assertFalse(mb_state["treadFanOn"])
+
+            v_unpaired = svc._handle_local_voice_command("Hey Jarvis, turn on the spin fan")
+            self.assertTrue(v_unpaired and v_unpaired["handled"] and not v_unpaired["ok"])
+            self.assertIn("not paired", v_unpaired["speech"].lower())
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

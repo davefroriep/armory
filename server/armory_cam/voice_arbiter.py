@@ -46,14 +46,14 @@ WHISPER_SOURCES = frozenset({"base", "small", "mk1", "pc", "nlms", "kim", "kimbo
 _CMD_WORDS = (
     "check", "recheck", "done", "next", "undo", "cancel", "skip",
     "record", "clip", "replay", "start", "stop", "pause", "resume",
-    "sleep", "volume", "louder", "quieter", "mute", "unmute", "lights",
+    "sleep", "volume", "louder", "quieter", "mute", "unmute", "lights", "fan", "fans",
     "gym", "close", "open", "same", "repeat", "rest", "timer", "hype",
     "finish", "log",
     # amend / set-edit / navigation / media commands in voiceParser.ts & room_voice.py
     "change", "make", "weight", "reps", "rep", "amend", "last", "bodyweight",
     "delete", "remove", "jump", "switch",
     "uncheck", "clear", "previous", "prev", "film", "complete",
-    "buddy", "solo", "guest", "guests", "remote", "wallboard", "treadmill",
+    "buddy", "solo", "guest", "guests", "remote", "wallboard", "tread", "treadmill", "smarttread",
     "bw", "rpe", "pr", "prd", "checked", "logged", "music",
     "tv", "cube", "smartspin", "spin", "hdmi", "denon",
     "movie", "night", "mode", "shutdown", "power", "unpause",

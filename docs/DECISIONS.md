@@ -505,6 +505,12 @@
   - Evidence: 17/17 Denon/show-arm/display/idle/wallboard unit tests PASS (incl. new test_enduring_show_arm_music_5ch_confirmation_and_cardio_end_revert); live :8766 restarted cleanly via supervisor and verified /api/shows, /api/room/state?force=1, and /api/displays/status 200 OK.
   - Files: server/armory_cam/show_director.py, server/armory_cam/display_control.py, server/armory_cam/armory_cam_server.py, server/armory_cam/house_audio.py, server/armory_cam/test_armory_cam.py, docs/context/strength_ui.md
 
+## strength-ui
+
+- ✅ **D202** (2026-12-31) **Jarvis & Google Home voice control for SmartTread Fan** — Added parse_fan_voice_command() in armory_cam_server.py plus ASR prompts/hotwords/arbiter vocabulary (room_voice.py, voice_arbiter.py, nightly_voice_audit.py) so Hey Jarvis handles 'tread fan', 'smarttread fan', 'smart tread fan', 'smart thread fan', 'treadmill fan', and 'fan' (on/off/toggle) both idle and during workouts via direct LAN Matter, plus published active Google Home voice alias automations (Tread Fan Voice ON/OFF) with YAML backup.
+  - Evidence: 31/31 Python room+arbiter tests passing; live voice->hub tests for treadmill/smarttread/tread fan ON/OFF verified; Google Home ON/OFF automations VALID & ACTIVE.
+  - Files: server/armory_cam/armory_cam_server.py, server/armory_cam/room_voice.py, server/armory_cam/voice_arbiter.py, server/armory_cam/nightly_voice_audit.py, server/armory_cam/test_armory_cam.py
+
 ## strength_ui
 
 - ✅ **D082** (2026-12-19) **Never advance or target Set N while an earlier set is undone** — Added earliestOpenSetForTarget in src/lifts/cursor.ts so advanceCursorAfterLog (and peekNextTargetSet) and non-explicit resolveTargetSet never land on a later set of an exercise while an earlier set is still unlogged (e.g. doing 1A Set 1 then 1A Set 2 now advances to 1B Set 1 instead of 1B Set 2; straight sets never jump past undone Set 1; skipped warm-ups on an already-started exercise are not re-forced, while untouched exercises still start on warm-up; explicit voice set jumps remain honored).

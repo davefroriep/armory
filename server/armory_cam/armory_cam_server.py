@@ -4550,6 +4550,61 @@ def measure_rack_right_border_spill(
 
 
 
+_FAN_TREAD_TARGET_RE = re.compile(
+    r"^(?:(?:smart\s*)?(?:tread\s*mill|treadmill|tread|thread)|smart\s*red|run(?:ning)?|gym|armory)?\s*fans?$",
+    re.IGNORECASE,
+)
+_FAN_BIKE_TARGET_RE = re.compile(
+    r"^(?:spin|bike|air\s*bike|airbike|air|cycling)\s*fans?$",
+    re.IGNORECASE,
+)
+
+
+def parse_fan_voice_command(transcript: str, *, wake_word: str = "hey jarvis") -> dict[str, Any] | None:
+    """Parse spoken gym fan commands ('tread fan', 'smarttread fan', 'treadmill fan', 'fan', 'spin fan')."""
+    stripped = strip_wake_word(transcript, wake_word)
+    if stripped == str(transcript or "").strip() and wake_word.strip().lower() != "hey jarvis":
+        stripped = strip_wake_word(transcript, "hey jarvis")
+    tail = " ".join(re.sub(r"[^a-z0-9\s]+", " ", stripped.lower()).split())
+    if not tail or "fan" not in tail:
+        return None
+
+    action: str | None = None
+    target_raw = ""
+
+    patterns: list[tuple[str, str]] = [
+        (r"^(?:please\s+)?(?:turn|switch|power|put|flip|kick|crank|fire)\s+(?:on|up)\s+(?:the\s+|my\s+)?(?P<tgt>.+?)(?:\s+(?:now|please))?$", "on"),
+        (r"^(?:please\s+)?(?:turn|switch|shut|power|put|flip|kill|stop)\s+(?:off|down)\s+(?:the\s+|my\s+)?(?P<tgt>.+?)(?:\s+(?:now|please))?$", "off"),
+        (r"^(?:please\s+)?(?:start|hit|enable)\s+(?:the\s+|my\s+)?(?P<tgt>.+?)(?:\s+(?:now|please))?$", "on"),
+        (r"^(?:please\s+)?(?:stop|kill|disable)\s+(?:the\s+|my\s+)?(?P<tgt>.+?)(?:\s+(?:now|please))?$", "off"),
+        (r"^(?:please\s+)?toggle\s+(?:the\s+|my\s+)?(?P<tgt>.+?)(?:\s+(?:now|please))?$", "toggle"),
+        (r"^(?:please\s+)?(?P<st>on|off)\s+(?:the\s+|my\s+)?(?P<tgt>.+?)(?:\s+(?:now|please))?$", "state"),
+        (r"^(?:please\s+)?(?:(?:turn|switch|shut|power|put|flip|kick)\s+)?(?:the\s+|my\s+)?(?P<tgt>.+?)\s+(?P<st>on|off|down)(?:\s+(?:now|please))?$", "state"),
+    ]
+    for pat, kind in patterns:
+        m = re.match(pat, tail)
+        if not m:
+            continue
+        cand = m.group("tgt").strip()
+        if not re.search(r"\bfans?$", cand):
+            continue
+        target_raw = cand
+        if kind == "state":
+            st = m.group("st").lower()
+            action = "on" if st == "on" else "off"
+        else:
+            action = kind
+        break
+
+    if not action or not target_raw:
+        return None
+    if _FAN_BIKE_TARGET_RE.match(target_raw):
+        return {"id": "bike_fan", "label": "Spin / Air Fan", "action": action, "rawTarget": target_raw}
+    if _FAN_TREAD_TARGET_RE.match(target_raw):
+        return {"id": "tread_fan", "label": "Tread Fan", "action": action, "rawTarget": target_raw}
+    return None
+
+
 class ArmoryCamService:
     """Core DVR manager: config persistence, FFmpeg RTSP ring capture, motion indexing & clip cutting."""
 
@@ -18139,6 +18194,9 @@ class ArmoryCamService:
         lookup_cmd = parse_lookup_voice_command(txt, wake_word=wake)
         if lookup_cmd:
             return f"lookup:{lookup_cmd.get('action', 'query')}"
+        fan_cmd = parse_fan_voice_command(txt, wake_word=wake)
+        if fan_cmd:
+            return f"fan:{fan_cmd['id']}:{fan_cmd['action']}"
         parsed = parse_display_voice_command(txt, wake_word=wake, workout_active=workout_active)
         if parsed:
             return f"display:{parsed.get('target', '')}:{parsed.get('action', '')}"
@@ -18418,6 +18476,31 @@ class ArmoryCamService:
         lookup_res = self._build_lookup_voice_response(transcript, wake_word=self.voice.cfg.wake_word)
         if lookup_res is not None:
             return lookup_res
+
+        fan_cmd = parse_fan_voice_command(transcript, wake_word=self.voice.cfg.wake_word)
+        if fan_cmd:
+            fid = str(fan_cmd["id"])
+            act = str(fan_cmd["action"])
+            lbl = str(fan_cmd.get("label") or fid)
+            res, status_code = self.execute_room_action({"domain": "fans", "action": act, "id": fid})
+            ok = bool(res.get("ok")) and status_code < 400
+            if ok:
+                speech = str(res.get("message") or f"{lbl} {act}").strip()
+                ack = f"🌀 {speech}"
+            else:
+                err = str(res.get("error") or f"{lbl} command failed").strip()
+                speech = f"{lbl} is not paired" if "not configured" in err.lower() else f"{lbl} command failed"
+                ack = f"⚠ {speech}"
+            return {
+                "handled": True,
+                "ok": ok,
+                "target": "fans",
+                "fanId": fid,
+                "action": act,
+                "speech": speech,
+                "ackText": ack,
+                "result": res,
+            }
 
         parsed = parse_display_voice_command(
             transcript,

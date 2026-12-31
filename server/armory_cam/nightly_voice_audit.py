@@ -84,7 +84,7 @@ SAFE_PARAM_BOUNDS: dict[str, tuple[float, float]] = {
 _AUDIT_INITIAL_PROMPT = (
     "Armory gym workout log: 185 for 10, 225 for 8, RPE 8, RPE 8.5, "
     "check, done, skip, next, back, undo, start timer, rest, open the gym, "
-    "close the gym, pause, resume, lights on, lights off."
+    "close the gym, pause, resume, lights on, lights off, tread fan on, tread fan off, treadmill fan."
 )
 
 # Phonetic near-misses that offline Whisper occasionally emits under heavy rock music
@@ -114,7 +114,7 @@ _ATLAS_SOFT_HEY_RE = re.compile(
 )
 _GYM_CMD_HINT_RE = re.compile(
     r"\b(?:\d+(?:\.\d+)?|record|recording|clip|log|logged|check|done|set|reps?|rpe|"
-    r"open|close|shut|gym|lights?|skip|next|previous|back|undo|rest|timer|pause|resume|"
+    r"open|close|shut|gym|lights?|fans?|tread(?:mill)?|skip|next|previous|back|undo|rest|timer|pause|resume|"
     r"stop|start|weight|pounds?|lbs?|for|plus|minus|pr|bench|squat|deadlift|press)\b",
     re.IGNORECASE,
 )
