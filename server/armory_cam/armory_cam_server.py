@@ -3206,6 +3206,8 @@ class FireTvAdbController:
                 self.manual_sleep_active = False
                 self.tv_awake_requested = True
                 self.last_wake_ms = now_ms
+                self.last_wake_was_manual = True
+                self.standby_since_ms = None
                 self.adb_state = "ready"
                 self.last_error = ""
                 cur_model = self.last_model

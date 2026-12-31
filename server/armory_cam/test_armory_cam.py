@@ -16952,6 +16952,36 @@ class TestTonightFixesRegression(unittest.TestCase):
             self.assertIsNotNone(res_man_sleep)
             self.assertFalse(adb.tv_awake_requested)
 
+            # Open Gym when Wallboard is ALREADY ON (`ensure_awake_and_launched` -> already_ready) must ALSO
+            # mark last_wake_was_manual=True and reset standby_since_ms so it gets the full 3600s standby window.
+            orig_runner = adb._runner
+            def fake_already_on(cmd: list[str], timeout: float) -> tuple[int, str, str]:
+                if len(cmd) >= 4 and cmd[3] == "shell" and "dumpsys power" in cmd[4]:
+                    return (
+                        0,
+                        "mWakefulness=Awake\nDisplay Power: state=ON\n---ACT---\n"
+                        "mResumedActivity: ActivityRecord{u0 com.froriep.armorywallboard/.WallboardActivity}\n",
+                        "",
+                    )
+                return orig_runner(cmd, timeout)
+
+            adb._runner = fake_already_on
+            try:
+                res_ar = adb.ensure_awake_and_launched(svc.wallboard_cfg, "http://192.168.1.152:8766/wallboard")
+                self.assertTrue(res_ar.get("ok"))
+                self.assertTrue(res_ar.get("alreadyReady"))
+                self.assertTrue(adb.last_wake_was_manual)
+                self.assertIsNone(adb.standby_since_ms)
+                ar_ms = adb.last_wake_ms
+                self.assertIsNone(
+                    adb.check_timers(
+                        svc.wallboard_cfg, ar_ms, workout_active=False, now_ms=ar_ms + 700_000, manual_standby_sleep_sec=3600
+                    )
+                )
+                self.assertTrue(adb.tv_awake_requested)
+            finally:
+                adb._runner = orig_runner
+
             # 4. No-progress active workout heartbeat does NOT hold TV awake past active_no_progress_sec (1200s)
             adb.wake_and_launch(svc.wallboard_cfg, "http://192.168.1.152:8766/wallboard", force=False)
             svc.wallboard.update_state(snap_lift, workout_active=True)
