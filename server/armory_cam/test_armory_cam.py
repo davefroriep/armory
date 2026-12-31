@@ -10210,6 +10210,7 @@ class ArmoryCamTests(unittest.TestCase):
 
             mb_state: dict[str, Any] = {
                 "lightsOn": False,
+                "treadFanOn": False,
                 "fanOn": False,
                 "fanLevel": "Low",
                 "triggerCalls": [],
@@ -10224,7 +10225,10 @@ class ArmoryCamTests(unittest.TestCase):
 
             def _fake_mb_fetch(_url: str, _to: float) -> dict[str, Any]:
                 return {
-                    "directPeers": [{"id": "armory_lights", "onOff": mb_state["lightsOn"], "productName": "Smart Wi-Fi Switch"}],
+                    "directPeers": [
+                        {"id": "armory_lights", "name": "Armory Lights", "onOff": mb_state["lightsOn"], "productName": "Smart Wi-Fi Switch"},
+                        {"id": "tread_fan", "name": "Tread Fan", "onOff": mb_state["treadFanOn"], "productName": "Mini Smart Wi-Fi Plug"},
+                    ],
                     "devices": [
                         {
                             "id": "armory_floor_fan",
@@ -10240,6 +10244,8 @@ class ArmoryCamTests(unittest.TestCase):
                 mb_state["triggerCalls"].append((url, payload))
                 if "armory-lights" in url:
                     mb_state["lightsOn"] = bool(payload.get("on"))
+                elif payload.get("id") == "tread_fan" and "on" in payload:
+                    mb_state["treadFanOn"] = bool(payload["on"])
                 elif payload.get("id") == "armory_floor_fan" and "level" in payload:
                     mb_state["fanLevel"] = str(payload["level"])
                     mb_state["fanOn"] = mb_state["fanLevel"] != "Off"
@@ -10260,8 +10266,11 @@ class ArmoryCamTests(unittest.TestCase):
             self.assertEqual(st0["audio"]["activePreset"], "treadmill")
             self.assertEqual(st0["audio"]["volumeMaxAbs"], 80.0)
             self.assertFalse(st0["lights"][0]["on"])
-            self.assertEqual(st0["fans"][0]["id"], "armory_floor_fan")
-            self.assertEqual(st0["fans"][0]["levels"], ["Off", "Low", "Med", "High"])
+            tread_f = next(f for f in st0["fans"] if f["id"] == "tread_fan")
+            floor_f = next(f for f in st0["fans"] if f["id"] == "armory_floor_fan")
+            self.assertEqual(tread_f["label"], "Tread Fan")
+            self.assertFalse(tread_f["on"])
+            self.assertEqual(floor_f["levels"], ["Off", "Low", "Med", "High"])
 
             # 2. Blast-guard: switching Treadmill (Vol 76) -> Music 5ch prepends MV65 BEFORE MSMCH STEREO
             r_music = client.post("/api/audio/denon/preset", json={"preset": "music_5ch"})
@@ -10298,9 +10307,22 @@ class ArmoryCamTests(unittest.TestCase):
             self.assertEqual(r_disp.status_code, 200)
             self.assertEqual(mb_state["displayCalls"][-1], ("avr", "monitor_auto"))
 
+            r_tfan = client.post("/api/room/action", json={"domain": "fans", "action": "on", "id": "tread_fan"})
+            self.assertEqual(r_tfan.status_code, 200)
+            self.assertEqual(r_tfan.get_json()["message"], "Tread Fan ON")
+            self.assertTrue(next(f for f in r_tfan.get_json()["room"]["fans"] if f["id"] == "tread_fan")["on"])
+            r_vol = client.get("/api/audio/vol")
+            self.assertEqual(r_vol.status_code, 200)
+            self.assertTrue(r_vol.get_json()["fanOn"])
+
+            r_tfan_tog = client.post("/api/room/action", json={"domain": "fans", "action": "toggle", "id": "tread_fan"})
+            self.assertEqual(r_tfan_tog.status_code, 200)
+            self.assertEqual(r_tfan_tog.get_json()["message"], "Tread Fan OFF")
+            self.assertFalse(next(f for f in r_tfan_tog.get_json()["room"]["fans"] if f["id"] == "tread_fan")["on"])
+
             r_fan = client.post("/api/room/action", json={"domain": "fans", "action": "level", "id": "armory_floor_fan", "level": "High"})
             self.assertEqual(r_fan.status_code, 200)
-            self.assertEqual(r_fan.get_json()["room"]["fans"][0]["level"], "High")
+            self.assertEqual(next(f for f in r_fan.get_json()["room"]["fans"] if f["id"] == "armory_floor_fan")["level"], "High")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

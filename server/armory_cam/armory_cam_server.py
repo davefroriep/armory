@@ -17545,7 +17545,8 @@ class ArmoryCamService:
                 if not isinstance(peer, dict):
                     continue
                 pid = str(peer.get("id") or peer.get("peerId") or "").strip()
-                pname = str(peer.get("productName") or pid).strip()
+                friendly = str(peer.get("name") or peer.get("label") or "").strip()
+                pname = friendly or str(peer.get("productName") or pid).strip()
                 if pid == "armory_lights":
                     lights_available = True
                     if peer.get("onOff") is not None:
@@ -17553,9 +17554,19 @@ class ArmoryCamService:
                 elif "fan" in pid.lower() or "fan" in pname.lower():
                     if pid and pid not in seen_fan_ids:
                         seen_fan_ids.add(pid)
+                        pid_low = pid.lower()
+                        fallback_lbl = (
+                            "Tread Fan"
+                            if ("tread" in pid_low or "run" in pid_low)
+                            else (
+                                "Spin / Air Fan"
+                                if any(k in pid_low for k in ("spin", "bike", "air"))
+                                else (pname or pid)
+                            )
+                        )
                         fans.append({
                             "id": pid,
-                            "label": pname or pid,
+                            "label": friendly or fallback_lbl,
                             "type": "toggle",
                             "on": bool(peer.get("onOff")) if peer.get("onOff") is not None else None,
                             "available": True,
@@ -17861,10 +17872,16 @@ class ArmoryCamService:
                 return {"ok": False, "error": f"Fan not configured: {fan_id}", "room": room_snap}, 400
             if self._matter_trigger_fn is not None or self._voice_autostart:
                 payload: dict[str, Any] = {"id": fan_id}
-                if action in ("on", "off"):
-                    payload["on"] = (action == "on")
+                fan_lbl = str(fan_match.get("label") or fan_id)
+                msg_text = f"{fan_lbl} updated"
+                if action in ("on", "off", "toggle"):
+                    want_on = (not bool(fan_match.get("on"))) if action == "toggle" else (action == "on")
+                    payload["on"] = want_on
+                    msg_text = f"{fan_lbl} {'ON' if want_on else 'OFF'}"
                 elif action == "level":
-                    payload["level"] = str(body.get("level") or "")
+                    lvl_s = str(body.get("level") or "")
+                    payload["level"] = lvl_s
+                    msg_text = f"{fan_lbl}: {lvl_s}" if lvl_s else msg_text
                 try:
                     if self._matter_trigger_fn is not None:
                         ok_f = bool(self._matter_trigger_fn("http://127.0.0.1:8787/api/trigger", payload))
@@ -17875,12 +17892,12 @@ class ArmoryCamService:
                             data=json.dumps(payload).encode("utf-8"),
                             headers={"Content-Type": "application/json"},
                         )
-                        with urllib.request.urlopen(req, timeout=2.0) as resp:
+                        with urllib.request.urlopen(req, timeout=2.5) as resp:
                             ok_f = resp.status < 400
                     with self._matter_bridge_lock:
                         self._matter_bridge_mono = 0.0
                         self._matter_bridge_fail_mono = 0.0
-                    res = {"ok": ok_f, "id": fan_id, "action": action, "message": f"{fan_match.get('label', fan_id)} updated"}
+                    res = {"ok": ok_f, "id": fan_id, "action": action, "message": msg_text}
                     code = 200 if ok_f else 502
                 except Exception as exc:
                     res = {"ok": False, "error": str(exc)}
@@ -22777,15 +22794,21 @@ def create_app(service: ArmoryCamService) -> Flask:
         fan_on: bool | None = None
         if isinstance(mb, dict):
             for peer in (mb.get("directPeers") or []):
-                if isinstance(peer, dict) and str(peer.get("id") or "") == "armory_lights":
+                if not isinstance(peer, dict):
+                    continue
+                pid = str(peer.get("id") or peer.get("peerId") or "").strip()
+                pname = str(peer.get("name") or peer.get("productName") or pid).strip()
+                if pid == "armory_lights":
                     if peer.get("onOff") is not None:
                         lights_on = bool(peer.get("onOff"))
+                elif "fan" in pid.lower() or "fan" in pname.lower():
+                    if peer.get("onOff") is not None:
+                        fan_on = True if bool(peer.get("onOff")) else (False if fan_on is None else fan_on)
             for dev in (mb.get("devices") or []):
                 if isinstance(dev, dict) and "fan" in str(dev.get("id") or dev.get("name") or "").lower():
                     ds = dev.get("state") if isinstance(dev.get("state"), dict) else {}
                     if ds.get("on") is not None:
-                        fan_on = bool(ds.get("on"))
-                        break
+                        fan_on = True if bool(ds.get("on")) else (False if fan_on is None else fan_on)
         with _soft_duck_lock:
             sd_restore = _soft_duck_state["restoreAbs"]
         payload = {
