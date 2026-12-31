@@ -2,7 +2,7 @@
 
 Owns:
 - Anker PowerConf S330 WASAPI microphone + Realtek Line-In Dual-Stage AEC
-- `Hey Jarvis` openWakeWord + Dual-Brain ASR (`faster-whisper` CUDA + `Parakeet TDT v2` CPU + `Kim_Vocal_2` ONNX CUDA)
+- `Hey Jarvis` openWakeWord + Dual-Brain ASR (`faster-whisper` CUDA + `Parakeet TDT v2` CPU for Clicker + `Cohere 2 Nano` CPU for `Hey Jarvis` / room rescue + `Kim_Vocal_2` ONNX CUDA)
 - `RoomAudioRecorder` 75s RAM ring + 14-day `audio_tapes/`
 - ArmoryClicker HTTP PTT/telemetry/OTA + `EspNowBridge` USB serial receiver
 - Phone Voice & Two-Way Workout Remote SSE bus (`/api/voice/*`, `/api/remote/cmd`, `/api/remote/ack`)

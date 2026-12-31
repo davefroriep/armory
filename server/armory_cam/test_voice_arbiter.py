@@ -473,5 +473,127 @@ class DecideTests(unittest.TestCase):
         self.assertEqual(d_hold.text, "Hey Jarvis, start the hold.")
 
 
+class DualCpuAsrRoutingTests(unittest.TestCase):
+    def test_onnx_asr_short_audio_guard_and_cohere_language_kwarg(self) -> None:
+        import numpy as np
+        from parakeet_asr import CohereNanoAsr, MIN_AUDIO_SAMPLES, ParakeetAsr
+
+        calls: list[tuple[int, dict]] = []
+
+        class _FakeMdl:
+            def recognize(self, audio: np.ndarray, *, sample_rate: int = 16_000, **kw: object) -> str:
+                calls.append((int(audio.size), dict(kw)))
+                if audio.size < 1600:
+                    raise ValueError("Audio duration is below the minimum (0.1 s).")
+                return "Hey Jarvis, turn the Denon down five."
+
+        para = ParakeetAsr()
+        para._mdl = _FakeMdl()
+        nano = CohereNanoAsr()
+        nano._mdl = _FakeMdl()
+
+        # Sub-100 ms glitches return "" cleanly without hitting onnx-asr 0.14 AudioTooShortError
+        for n in (0, 640, 1280, MIN_AUDIO_SAMPLES - 1):
+            arr = np.zeros(n, dtype=np.float32)
+            self.assertEqual(para.recognize(arr), "")
+            self.assertEqual(nano.recognize(arr), "")
+        self.assertEqual(calls, [])
+
+        # Normal audio forwards cleanly; Cohere Nano explicitly locks language="en", Parakeet sends no language kwarg
+        audio = (0.1 * np.random.default_rng(1).standard_normal(16_000)).astype(np.float32)
+        self.assertEqual(para.recognize(audio), "Hey Jarvis, turn the Denon down five.")
+        self.assertEqual(nano.recognize(audio), "Hey Jarvis, turn the Denon down five.")
+        self.assertEqual(calls[0][1], {})
+        self.assertEqual(calls[1][1], {"language": "en"})
+
+    def test_clicker_uses_parakeet_stage1_and_cohere_nano_for_pc_rescue(self) -> None:
+        import types
+        import numpy as np
+        from room_voice import RoomVoiceConfig, RoomVoiceService
+
+        svc = RoomVoiceService(
+            RoomVoiceConfig(enabled=False, speaker_readback=False),
+            allow_hardware_audio=False,
+        )
+        seen: list[str] = []
+        svc._parakeet = types.SimpleNamespace(
+            ready=True,
+            recognize=lambda _a: (seen.append("parakeet") or "320."),
+        )  # type: ignore[assignment]
+        svc._cohere_nano = types.SimpleNamespace(
+            ready=True,
+            recognize=lambda _a: (seen.append("cohere_nano") or "300 for 20."),
+        )  # type: ignore[assignment]
+        svc._vocal = types.SimpleNamespace(ready=False)  # type: ignore[assignment]
+        svc._fast_model = object()
+        svc._asr_transcribe_fn = None
+
+        w_calls = 0
+
+        def _fake_whisper(_audio: np.ndarray, **kw: object) -> tuple[str, float]:
+            nonlocal w_calls
+            w_calls += 1
+            # Calls 1 (Stage-1 base.en) & 2 (Stage-2 small.en) miss on mk1; Call 3 (PowerConf pc) hears "300 for 20."
+            if w_calls <= 2:
+                return ("", -1.2)
+            return ("300 for 20.", -0.35)
+
+        svc._transcribe_conf = _fake_whisper  # type: ignore[method-assign]
+        mk1 = (0.1 * np.ones(24_000, dtype=np.float32))
+        pc = (0.1 * np.ones(24_000, dtype=np.float32))
+        res = svc._arbitrate_remote(mk1, None, {"floor_db": -40.0}, pc_audio=pc)
+        self.assertEqual(seen, ["parakeet", "cohere_nano"])
+        self.assertTrue(res["confident"])
+        self.assertEqual(number_key(res["text"]), ("300", "20"))
+        self.assertTrue(svc.status_dict()["parakeetReady"])
+        self.assertTrue(svc.status_dict()["cohereNanoReady"])
+
+    def test_hey_jarvis_prefers_cohere_nano_and_gives_lookup_full_window(self) -> None:
+        import time
+        import types
+        import numpy as np
+        from room_voice import RoomVoiceConfig, RoomVoiceService
+
+        emitted: list[tuple[str, str]] = []
+        svc = RoomVoiceService(
+            RoomVoiceConfig(enabled=False, speaker_readback=False, wake_word="hey jarvis"),
+            allow_hardware_audio=False,
+            local_command_matcher=lambda t: "lookup:creatine" if "look up" in t.lower() else None,
+        )
+        seen: list[str] = []
+
+        def _slow_nano(_a: np.ndarray) -> str:
+            # 0.60 s (> old 0.45 s Parakeet cutoff, < new 1.20 s Cohere Nano lookup window)
+            time.sleep(0.60)
+            seen.append("cohere_nano")
+            return "Hey Jarvis, look up creatine monohydrate loading dose."
+
+        svc._parakeet = types.SimpleNamespace(
+            ready=True,
+            recognize=lambda _a: (seen.append("parakeet") or "Hey Jarvis, look up creation monohydrate."),
+        )  # type: ignore[assignment]
+        svc._cohere_nano = types.SimpleNamespace(ready=True, recognize=_slow_nano)  # type: ignore[assignment]
+        svc._vocal = types.SimpleNamespace(ready=False)  # type: ignore[assignment]
+        svc._fast_model = object()
+        svc._model = object()
+        svc._transcribe_conf = lambda _a, **_kw: ("Hey Jarvis, look up creating conohydrate.", -0.25)  # type: ignore[method-assign]
+        svc._emit_transcript = lambda txt, *_a, **kw: emitted.append((txt, str(kw.get("asr_stage") or "")))  # type: ignore[method-assign]
+
+        svc.start()
+        try:
+            pcm = np.full(16_000, 0.05, dtype=np.float32)
+            svc._enqueue_utterance((pcm, True, False, 0.0, {"owwScore": 0.99, "aecActive": False, "lineInDb": -65.0}))
+            deadline = time.monotonic() + 3.0
+            while not emitted and time.monotonic() < deadline:
+                time.sleep(0.03)
+        finally:
+            svc.stop()
+
+        self.assertEqual(seen, ["cohere_nano"])
+        self.assertEqual(len(emitted), 1)
+        self.assertIn("creatine monohydrate loading dose", emitted[0][0].lower())
+        self.assertEqual(emitted[0][1], "s1_local_agree")
+
+
 if __name__ == "__main__":
     unittest.main()

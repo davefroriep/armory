@@ -64,7 +64,10 @@ try:
         number_key as _arb_number_key,
     )
     from .vocal_ai import get_stripper as _get_vocal_stripper
-    from .parakeet_asr import get_parakeet as _get_parakeet
+    from .parakeet_asr import (
+        get_cohere_nano as _get_cohere_nano,
+        get_parakeet as _get_parakeet,
+    )
 except ImportError:
     from voice_arbiter import (  # type: ignore[no-redef]
         Cand as _ArbCand,
@@ -76,7 +79,10 @@ except ImportError:
         number_key as _arb_number_key,
     )
     from vocal_ai import get_stripper as _get_vocal_stripper  # type: ignore[no-redef]
-    from parakeet_asr import get_parakeet as _get_parakeet  # type: ignore[no-redef]
+    from parakeet_asr import (  # type: ignore[no-redef]
+        get_cohere_nano as _get_cohere_nano,
+        get_parakeet as _get_parakeet,
+    )
 
 SAMPLE_RATE_16K = 16_000
 VAD_FRAME_SAMPLES = 512  # 32 ms @ 16 kHz (native Silero VAD window)
@@ -3572,6 +3578,7 @@ class RoomVoiceService:
         self._preduck_asr_fn: Callable[[np.ndarray, str], str] | None = None
         self._vocal = _get_vocal_stripper()
         self._parakeet = _get_parakeet()
+        self._cohere_nano = _get_cohere_nano()
         self._arb_pool = concurrent.futures.ThreadPoolExecutor(max_workers=3, thread_name_prefix="armory-arb")
         self._ingest_lock = threading.Lock()
         self._hot_mic_last_mono: float = 0.0
@@ -3724,8 +3731,9 @@ class RoomVoiceService:
             if self.cfg.enabled:
                 self._ensure_model_loading_locked()
             if self._allow_hardware_audio and self.cfg.enabled:
-                self._vocal.load_async()     # Kim_Vocal_2 loud-music rescue (background, ~3 s)
-                self._parakeet.load_async()  # NVIDIA Parakeet TDT v2 (CPU, +8 MiB VRAM)
+                self._vocal.load_async()        # Kim_Vocal_2 loud-music rescue (background, ~3 s)
+                self._parakeet.load_async()     # NVIDIA Parakeet TDT v2 INT8 (CPU, Clicker S1, ~294 ms)
+                self._cohere_nano.load_async()  # Cohere Transcribe 2 Nano INT8 (CPU, Hey Jarvis + PC rescue, ~553 ms)
                 if self._asr_transcribe_fn is None and self.cfg.model_size != "base.en" and not self._fast_model_loading and self._fast_model is None:
                     self._fast_model_loading = True
                     threading.Thread(target=self._load_fast_model_worker, name="armory-voice-load-fast", daemon=True).start()
@@ -5167,6 +5175,7 @@ class RoomVoiceService:
         loud = floor_db >= -34.0
         vocal = self._vocal
         parakeet = self._parakeet
+        cohere_nano = self._cohere_nano
         with self.lock:
             fast_mdl = self._fast_model if self._asr_transcribe_fn is None else None
             active_w = self._active_set_weight
@@ -5200,12 +5209,13 @@ class RoomVoiceService:
             trace.append({"src": src, "text": txt, "lp": None if lp is None else round(lp, 2), "ms": ms, "valid": c.valid})
             return c
 
-        def dec_parakeet(audio: np.ndarray, src: str = "parakeet") -> Any:
+        def dec_parakeet(audio: np.ndarray, src: str = "parakeet", *, engine: Any | None = None) -> Any:
             t0 = time.perf_counter()
+            eng = engine if engine is not None else parakeet
             try:
-                txt = parakeet.recognize(audio)
+                txt = eng.recognize(audio)
             except Exception as exc:  # noqa: BLE001
-                self.log.debug("arbiter Parakeet failed: %s", exc)
+                self.log.debug("arbiter CPU ASR (%s) failed: %s", src, exc)
                 txt = ""
             ms = int(round((time.perf_counter() - t0) * 1000.0))
             c = _ArbCand(src, txt, None, ms, extra_vocab=extra_vocab)
@@ -5256,13 +5266,14 @@ class RoomVoiceService:
 
         if not d.confident and pc_audio is not None and pc_audio.size >= int(0.5 * SAMPLE_RATE_16K):
             if float(np.sqrt(np.mean(pc_audio.astype(np.float64) ** 2) + 1e-12)) > 1e-3:
-                f_pc_para = pool.submit(dec_parakeet, pc_audio, "pc_parakeet") if parakeet.ready else None
+                pc_cpu_asr = cohere_nano if cohere_nano.ready else parakeet
+                f_pc_para = pool.submit(dec_parakeet, pc_audio, "pc_parakeet", engine=pc_cpu_asr) if pc_cpu_asr.ready else None
                 cands.append(dec_whisper("pc", pc_audio))
                 if f_pc_para is not None:
                     try:
                         cands.append(f_pc_para.result(timeout=3.5))
                     except Exception as exc:  # noqa: BLE001
-                        self.log.debug("arbiter PowerConf Parakeet wait failed: %s", exc)
+                        self.log.debug("arbiter PowerConf CPU ASR wait failed: %s", exc)
                 d = _arb_decide(cands, is_halluc=halluc, active_weight=active_w, active_reps=active_r)
 
         if not d.confident:
@@ -6166,6 +6177,8 @@ class RoomVoiceService:
                 "listenMode": self.cfg.listen_mode,
                 "modelSize": self.cfg.model_size,
                 "asrDevice": self._model_device,
+                "parakeetReady": bool(self._parakeet.ready),
+                "cohereNanoReady": bool(self._cohere_nano.ready),
                 "wakeWord": self._effective_wake_word_locked(),
                 "extraWakeWords": list(self.cfg.extra_wake_words),
                 "wakeEngine": self.cfg.wake_engine,
@@ -9155,11 +9168,14 @@ class RoomVoiceService:
                     and not strip_any_wake_word(t, cur_wakes)
                 )
 
-            # PowerConf "Hey Jarvis" Dual-Brain path: parallel base.en (GPU) + Parakeet (CPU) -> small.en -> music-gated Kim
-            use_dual = from_oww and not from_rescue and not remote_mic and not has_custom_fn and self._parakeet.ready and audio16.size >= int(0.4 * SAMPLE_RATE_16K)
+            # PowerConf "Hey Jarvis" Dual-Brain path: parallel base.en (GPU) + Cohere 2 Nano (CPU, falling back to Parakeet v2)
+            # -> small.en -> music-gated Kim
+            using_cohere = bool(self._cohere_nano.ready)
+            room_cpu_asr = self._cohere_nano if using_cohere else self._parakeet
+            use_dual = from_oww and not from_rescue and not remote_mic and not has_custom_fn and room_cpu_asr.ready and audio16.size >= int(0.4 * SAMPLE_RATE_16K)
             if use_dual:
                 try:
-                    f_para = self._arb_pool.submit(self._parakeet.recognize, audio16)
+                    f_para = self._arb_pool.submit(room_cpu_asr.recognize, audio16)
                     first_src = "base" if fast_mdl is not None else "small"
                     w_txt, w_lp = self._transcribe_conf(audio16, from_rescue=False, remote_mic=False, model_override=fast_mdl)
                     s_txt: str = ""
@@ -9167,15 +9183,15 @@ class RoomVoiceService:
                     w_local = _local_key(w_txt)
                     w_is_lookup = bool(w_local and str(w_local).startswith("lookup:"))
                     # Quiet-room Stage-1 shortcut: if base.en cleanly matched a known local room/show/AV command,
-                    # fast-exit immediately on high confidence (-0.35) or give Parakeet a short 220 ms window.
-                    # For web lookups ("lookup:..."), give Parakeet 0.45 s so unprompted general-English proper
-                    # nouns (e.g. "Toms River") are captured alongside base.en for Gemini disambiguation.
+                    # fast-exit immediately on high confidence (-0.35) or give the CPU brain a short confirm window.
+                    # For web lookups ("lookup:..."), give Cohere 2 Nano 1.20 s (Parakeet 0.45 s) after base.en
+                    # so unprompted general-English proper nouns & technical terms finish cleanly for Gemini.
                     para_timeout = (
-                        0.45
+                        (1.20 if using_cohere else 0.45)
                         if w_is_lookup
                         else 0.04
                         if (not audio_active and w_local and w_lp is not None and w_lp >= -0.35)
-                        else 0.22
+                        else (0.45 if using_cohere else 0.22)
                         if (not audio_active and w_local and w_lp is not None and w_lp >= -0.45)
                         else 3.5
                     )
@@ -9183,9 +9199,9 @@ class RoomVoiceService:
                     try:
                         p_txt = f_para.result(timeout=para_timeout)
                     except concurrent.futures.TimeoutError:
-                        self.log.debug("S330 Parakeet skipped via quiet-room Stage-1 local shortcut (%s)", w_local)
+                        self.log.debug("S330 CPU ASR skipped via quiet-room Stage-1 local shortcut (%s)", w_local)
                     except Exception as exc:  # noqa: BLE001
-                        self.log.debug("S330 Parakeet error: %s", exc)
+                        self.log.debug("S330 CPU ASR error: %s", exc)
                     p_local = _local_key(p_txt)
 
                     # Fast-exit 1: Stage-1 local room/show/AV command match (skips small.en + Kim completely!)
