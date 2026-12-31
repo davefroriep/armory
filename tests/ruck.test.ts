@@ -19,6 +19,7 @@ import {
 } from '../src/domain/ruckHud';
 import { build20261206RuckRepair } from '../src/intervals/calendar';
 import { DEFAULT_RUCK_TARGET, formatRuckTarget, type RuckTarget } from '../src/domain/ruckTarget';
+import { HrInclineController } from '../src/domain/hrIncline';
 import { WALLBOARD_HTML } from '../src/wallboard/page';
 import { buildWallboardSnapshot } from '../src/wallboard/snapshot';
 import { DEFAULTS } from '../src/store/settings';
@@ -134,6 +135,10 @@ describe('Ruck vertical gain, mile splits & aerobic stats', () => {
     const aero = computeRuckAerobicStats(samples, 180);
     expect(aero.z2HrPct).toBe(100);
     expect(aero.hrDriftPct).toBeGreaterThan(4);
+
+    // Custom HR band (120–130): first half (124) is in band, second half (132) is above
+    const customAero = computeRuckAerobicStats(samples, 180, { minBpm: 120, maxBpm: 130 });
+    expect(customAero.z2HrPct).toBe(50);
   });
 });
 
@@ -175,6 +180,80 @@ describe('Ruck HUD view model, share card & TV Wallboard', () => {
     expect(m.etaText).toMatch(/^ETA /);
     expect(m.gauge.off).toBe(false);
     expect(formatRuckTarget(target)).toContain('3.2 mph @ 4.0%');
+
+    // When HR Auto-Incline is active, pillB displays live grade without nagging SET GRADE
+    const hrCtrl = new HrInclineController({ enabled: true, minBpm: 120, maxBpm: 135 }, 5.5);
+    hrCtrl.resetSession(5.5, 5.5, T0);
+    let hrTick = hrCtrl.tick({
+      nowMs: T0 + 1000,
+      running: true,
+      phaseEligible: true,
+      autoTreadOnline: true,
+      bikeFresh: true,
+      liveMph: 3.2,
+      liveInclinePct: 5.5,
+      hrBpm: 128,
+      hrFresh: true,
+    });
+    // Early tick (< 25s HR buffer) surfaces HR building message cleanly
+    const mHrWarm = computeRuckHudModel({
+      target: { ...target, hrAuto: true, hrMin: 120, hrMax: 135 },
+      bodyWeightKg: 88.5,
+      state: 'running',
+      elapsedSec: 10,
+      mph: 3.2,
+      liveIncline: 4.5,
+      bikeFresh: true,
+      distM: 100,
+      cadenceSpm: 112,
+      gpsStatus: 'idle',
+      gpsAccM: null,
+      vertGainFt: 5,
+      z2HrPct: 92,
+      lastSplit: null,
+      effectiveIncline: 5.5,
+      hrAutoStatus: hrTick.status,
+    });
+    expect(mHrWarm.pillB).toBe('5.5% GRADE');
+    expect(mHrWarm.coachMeta).toContain('60s HR average');
+
+    // Steady in-zone after 240s shows % in target HR band cleanly
+    for (let s = 2; s <= 240; s++) {
+      hrTick = hrCtrl.tick({
+        nowMs: T0 + s * 1000,
+        running: true,
+        phaseEligible: true,
+        autoTreadOnline: true,
+        bikeFresh: true,
+        liveMph: 3.2,
+        liveInclinePct: 5.5,
+        hrBpm: 128,
+        hrFresh: true,
+      });
+    }
+    const mHr = computeRuckHudModel({
+      target: { ...target, hrAuto: true, hrMin: 120, hrMax: 135 },
+      bodyWeightKg: 88.5,
+      state: 'running',
+      elapsedSec: 600,
+      mph: 3.2,
+      liveIncline: 4.5,
+      bikeFresh: true,
+      distM: 1609.344,
+      cadenceSpm: 112,
+      gpsStatus: 'idle',
+      gpsAccM: null,
+      vertGainFt: 120,
+      z2HrPct: 92,
+      lastSplit: null,
+      effectiveIncline: 5.5,
+      hrAutoStatus: hrTick.status,
+    });
+    expect(mHr.pillB).toBe('5.5% GRADE');
+    expect(mHr.pillBState).toBe('idle');
+    expect(mHr.coachMeta).toContain('In-band 92%');
+    expect(formatRuckTarget({ ...target, hrAuto: true, hrMin: 120, hrMax: 135 })).toContain('HR 120–135');
+    expect(WALLBOARD_HTML).toContain('.cw-gate.info');
   });
 
   it('builds Indoor Ruck share model with distance, vert gain and INDOOR RUCK badge', () => {

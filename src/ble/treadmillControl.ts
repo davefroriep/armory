@@ -65,7 +65,7 @@ export interface TreadmillController {
   readonly status: TreadUpperStatus;
   probe(timeoutMs?: number): Promise<TreadUpperStatus>;
   setTarget(
-    mph: number,
+    mph: number | null,
     incline: number | null | undefined,
     opts?: { immediate?: boolean; force?: boolean },
   ): Promise<boolean>;
@@ -89,14 +89,24 @@ export function clampTreadTargetIncline(incline: number): number {
   return Math.round(clamped * 2) / 2;
 }
 
-export function buildTreadTargetUrl(baseUrl: string, mph: number, incline?: number | null): string {
+export function buildTreadTargetUrl(
+  baseUrl: string,
+  mph: number | null | undefined,
+  incline?: number | null,
+): string {
   const base = sanitizeTreadUpperUrl(baseUrl);
-  const m = clampTreadTargetMph(mph).toFixed(1);
-  if (incline != null && Number.isFinite(incline)) {
-    const inc = clampTreadTargetIncline(incline).toFixed(1);
-    return `${base}/api/target?mph=${m}&incline=${inc}`;
+  const hasMph = mph != null && Number.isFinite(mph) && mph >= 0.4;
+  const hasInc = incline != null && Number.isFinite(incline);
+  if (hasMph && hasInc) {
+    return `${base}/api/target?mph=${clampTreadTargetMph(mph).toFixed(1)}&incline=${clampTreadTargetIncline(incline).toFixed(1)}`;
   }
-  return `${base}/api/target?mph=${m}`;
+  if (hasMph) {
+    return `${base}/api/target?mph=${clampTreadTargetMph(mph).toFixed(1)}`;
+  }
+  if (hasInc) {
+    return `${base}/api/target?incline=${clampTreadTargetIncline(incline).toFixed(1)}`;
+  }
+  return `${base}/api/target`;
 }
 
 export function buildTreadClearUrl(baseUrl: string): string {
@@ -190,7 +200,7 @@ export function createTreadmillController(opts: TreadmillControllerOptions = {})
 
   const sendTargetNow = async (
     myGen: number,
-    mph: number,
+    mph: number | null,
     incline: number | null | undefined,
     key: string,
   ): Promise<boolean> => {
@@ -198,23 +208,48 @@ export function createTreadmillController(opts: TreadmillControllerOptions = {})
     const url = buildTreadTargetUrl(getBase(), mph, incline);
     const res = await http(url, 'POST', 2200);
     if (disposed || myGen !== gen) return false;
-    if (!res.ok) return false;
-    lastSentKey = key;
     try {
-      const d = JSON.parse(res.body) as { state?: unknown; mph?: unknown; incline?: unknown };
+      const d = JSON.parse(res.body) as {
+        state?: unknown;
+        mph?: unknown;
+        incline?: unknown;
+        target?: { state?: unknown; mph?: unknown; incline?: unknown };
+      };
       if (d && typeof d === 'object') {
+        const tgt = d.target && typeof d.target === 'object' ? d.target : null;
+        const parsedState = typeof tgt?.state === 'string'
+          ? tgt.state
+          : typeof d.state === 'string'
+            ? d.state
+            : (res.ok ? 'chasing' : status.targetState);
+        const hasMphField = tgt ? Object.prototype.hasOwnProperty.call(tgt, 'mph') : Object.prototype.hasOwnProperty.call(d, 'mph');
+        const rawMph = tgt && Object.prototype.hasOwnProperty.call(tgt, 'mph') ? tgt.mph : d.mph;
+        const parsedMph = typeof rawMph === 'number' && Number.isFinite(rawMph)
+          ? rawMph
+          : hasMphField && rawMph === null
+            ? null
+            : (res.ok && mph != null ? clampTreadTargetMph(mph) : status.targetMph);
+        const hasIncField = tgt ? Object.prototype.hasOwnProperty.call(tgt, 'incline') : Object.prototype.hasOwnProperty.call(d, 'incline');
+        const rawInc = tgt && Object.prototype.hasOwnProperty.call(tgt, 'incline') ? tgt.incline : d.incline;
+        const parsedInc = typeof rawInc === 'number' && Number.isFinite(rawInc)
+          ? rawInc
+          : hasIncField && rawInc === null
+            ? null
+            : (res.ok && incline != null ? clampTreadTargetIncline(incline) : status.targetIncline);
         emitStatus({
           ...status,
           online: true,
-          targetState: typeof d.state === 'string' ? d.state : 'chasing',
-          targetMph: typeof d.mph === 'number' ? d.mph : clampTreadTargetMph(mph),
-          targetIncline: typeof d.incline === 'number' ? d.incline : (incline != null ? clampTreadTargetIncline(incline) : status.targetIncline),
+          targetState: parsedState,
+          targetMph: parsedMph,
+          targetIncline: parsedInc,
           checkedAt: Date.now(),
         });
       }
     } catch {
       // ignore malformed response
     }
+    if (!res.ok) return false;
+    lastSentKey = key;
     return true;
   };
 
@@ -240,14 +275,17 @@ export function createTreadmillController(opts: TreadmillControllerOptions = {})
     },
 
     setTarget(
-      mph: number,
+      mph: number | null,
       incline: number | null | undefined,
       callOpts: { immediate?: boolean; force?: boolean } = {},
     ): Promise<boolean> {
-      if (disposed || !Number.isFinite(mph) || mph < 0.4) return Promise.resolve(false);
-      const cleanMph = clampTreadTargetMph(mph);
-      const cleanInc = incline != null && Number.isFinite(incline) ? clampTreadTargetIncline(incline) : null;
-      const key = `${cleanMph.toFixed(1)}:${cleanInc != null ? cleanInc.toFixed(1) : ''}`;
+      if (disposed) return Promise.resolve(false);
+      const hasMph = mph != null && Number.isFinite(mph) && mph >= 0.4;
+      const hasInc = incline != null && Number.isFinite(incline);
+      if (!hasMph && !hasInc) return Promise.resolve(false);
+      const cleanMph = hasMph ? clampTreadTargetMph(mph) : null;
+      const cleanInc = hasInc ? clampTreadTargetIncline(incline) : null;
+      const key = `${cleanMph != null ? cleanMph.toFixed(1) : ''}:${cleanInc != null ? cleanInc.toFixed(1) : ''}`;
       if (!callOpts.force && key === lastSentKey && !debounceTimer) {
         return Promise.resolve(true);
       }

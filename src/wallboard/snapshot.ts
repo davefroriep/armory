@@ -80,6 +80,16 @@ export interface WallboardRuckStats {
   hrDriftPct: number | null;
 }
 
+export interface WallboardHrAutoState {
+  active: boolean;
+  state: string;
+  minBpm: number;
+  maxBpm: number;
+  targetInclinePct: number;
+  label: string;
+  tone: 'ok' | 'info' | 'warn';
+}
+
 export interface WallboardCardioSnapshot {
   title: string;
   phase: string;
@@ -130,6 +140,7 @@ export interface WallboardCardioSnapshot {
   avgHr?: number;
   maxHr?: number;
   hrGateLimit?: number | null;
+  hrAuto?: WallboardHrAutoState | null;
   hrZones?: [number, number, number, number, number];
   repSplits?: WallboardCardioRepSplit[];
   z2Stats?: WallboardCardioZ2Stats;

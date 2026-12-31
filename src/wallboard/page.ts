@@ -346,6 +346,7 @@ export const WALLBOARD_HTML = `<!doctype html>
   .cw-hr-sub { font-size:clamp(13px,1.3vw,18px); font-weight:700; color:var(--mut); margin-top:4px; min-height:1.25em; line-height:1.25; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-variant-numeric:tabular-nums; }
   .cw-gate { padding:8px 14px; border-radius:12px; font-size:clamp(13px,1.35vw,18px); font-weight:800; text-align:right; letter-spacing:.04em; background:rgba(245,158,11,.18); border:2px solid var(--amber); color:#fde68a; white-space:nowrap; }
   .cw-gate.ok { background:rgba(34,197,94,.2); border-color:var(--green); color:#86efac; }
+  .cw-gate.info { background:rgba(56,189,248,.16); border-color:var(--blue); color:#7dd3fc; }
   .cw-ctx { flex:1; min-height:0; display:flex; flex-direction:column; gap:8px; }
   .cw-splits { display:flex; flex-direction:column; gap:6px; flex:1; justify-content:center; min-height:0; }
   .cw-split { display:grid; grid-template-columns:auto 1fr auto; align-items:center; gap:10px; padding:clamp(6px,0.9vh,10px) 12px; border-radius:11px; background:var(--card2); border:1px solid transparent; font-variant-numeric:tabular-nums; }
@@ -2268,6 +2269,11 @@ function patchCardioDom(st, nowStr, badgesHtml, hr, hrColor) {
     const recovered = hasLiveHr && hr.bpm <= k.hrGateLimit;
     c.gateBadge.className = 'cw-gate' + (recovered ? ' ok' : '');
     c.gateBadge.textContent = recovered ? 'RECOVERED ≤ ' + k.hrGateLimit : 'TARGET ≤ ' + k.hrGateLimit + ' BPM';
+  } else if (k.hrAuto && k.hrAuto.active && k.hrAuto.label) {
+    c.gateBadge.hidden = false;
+    const toneCls = k.hrAuto.tone === 'ok' ? ' ok' : k.hrAuto.tone === 'info' ? ' info' : '';
+    c.gateBadge.className = 'cw-gate' + toneCls;
+    c.gateBadge.textContent = k.hrAuto.label;
   } else {
     c.gateBadge.hidden = true;
   }
@@ -2294,7 +2300,7 @@ function patchCardioDom(st, nowStr, badgesHtml, hr, hrColor) {
     c.ctxBody.innerHTML = '<div class="cw-z2-grid">'
       + '<div class="cw-z2-cell"><small>PACK LOAD</small><b>' + esc(packVal) + '</b></div>'
       + '<div class="cw-z2-cell"><small>VERT GAIN</small><b>+' + Math.round(rk.vertGainFt || 0) + ' ft</b></div>'
-      + '<div class="cw-z2-cell"><small>IN Z2 HR</small><b>' + esc(z2Val) + '</b></div>'
+      + '<div class="cw-z2-cell"><small>' + (k.hrAuto && k.hrAuto.active ? ('IN ' + k.hrAuto.minBpm + '–' + k.hrAuto.maxBpm) : 'IN Z2 HR') + '</small><b>' + esc(z2Val) + '</b></div>'
       + '<div class="cw-z2-cell"><small>' + fourthLbl + '</small><b>' + esc(fourthVal) + '</b></div>'
       + '</div>' + splitsRow;
   } else if (Array.isArray(k.repSplits) && k.repSplits.length > 0) {

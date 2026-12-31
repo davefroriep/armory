@@ -9,6 +9,8 @@ import {
   shouldPreRampTreadmill,
   type TreadHttpFn,
 } from '../src/ble/treadmillControl';
+import { TreadmillDeckSession } from '../src/ble/treadmillSession';
+import { updateSettings } from '../src/store/settings';
 import { buildNativeCardioSchedule } from '../src/domain/cardioSchedule';
 import { programById } from '../src/domain/programs';
 
@@ -140,5 +142,329 @@ describe('Treadmill Upper Master Auto-Tread controller', () => {
     expect(shouldPreRampTreadmill({
       curMph: 3.3, nextMph: 5.5, curDurationSec: 6, remainingSec: 3.0,
     })).toBe(false);
+  });
+
+  it('supports incline-only /api/target URLs, parses v1.3.1-log nested responses, and handles HTTP 409 belt_stopped', async () => {
+    expect(buildTreadTargetUrl('http://192.168.1.10', null, 5.5)).toBe(
+      'http://192.168.1.10/api/target?incline=5.5',
+    );
+
+    const calls: string[] = [];
+    const http = vi.fn<TreadHttpFn>(async (url) => {
+      calls.push(url);
+      if (url.includes('/api/status')) {
+        return {
+          ok: true,
+          status: 200,
+          body: JSON.stringify({ fw_rev: '1.3.1-log', rssi: -52, target: { state: 'idle', mph: 0, incline: 0 } }),
+        };
+      }
+      if (url.includes('mph=3.2')) {
+        return {
+          ok: false,
+          status: 409,
+          body: JSON.stringify({ ok: false, state: 'belt_stopped', error: 'belt_stopped' }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        body: JSON.stringify({ ok: true, target: { state: 'chasing', mph: 0, incline: 5.5 } }),
+      };
+    });
+
+    const ctrl = createTreadmillController({ httpFn: http, debounceMs: 10 });
+    await ctrl.probe();
+    expect(await ctrl.setTarget(3.2, 5.0, { immediate: true })).toBe(false);
+    expect(ctrl.status.targetState).toBe('belt_stopped');
+
+    expect(await ctrl.setTarget(null, null, { immediate: true })).toBe(false);
+    expect(await ctrl.setTarget(null, 5.5, { immediate: true })).toBe(true);
+    expect(ctrl.status.targetState).toBe('chasing');
+    expect(calls[calls.length - 1]).toBe('http://192.168.1.10/api/target?incline=5.5');
+    ctrl.dispose();
+  });
+
+  it('TreadmillDeckSession queues belt-stopped targets and auto-retries after belt moves >= 2s (including incline-only safety gate)', async () => {
+    updateSettings({ autoTreadEnabled: true, treadUpperUrl: 'http://192.168.1.10' });
+    let beltStopped = true;
+    const targetUrls: string[] = [];
+    const http = vi.fn<TreadHttpFn>(async (url) => {
+      if (url.includes('/api/status')) {
+        return { ok: true, status: 200, body: JSON.stringify({ fw_rev: '1.3.1-log', target: { state: 'idle' } }) };
+      }
+      if (url.includes('/api/target?clear=1')) {
+        return { ok: true, status: 200, body: JSON.stringify({ ok: true, state: 'idle' }) };
+      }
+      targetUrls.push(url);
+      if (beltStopped) {
+        return { ok: false, status: 409, body: JSON.stringify({ ok: false, state: 'belt_stopped' }) };
+      }
+      return { ok: true, status: 200, body: JSON.stringify({ ok: true, state: 'chasing' }) };
+    });
+
+    const sess = new TreadmillDeckSession({ isEligible: () => true, httpFn: http, debounceMs: 10 });
+    sess.attach();
+    await sess.probe(true);
+
+    // Case 1: Start in Armory Fit before pressing Start on T101 -> HTTP 409 queues pendingTarget
+    const ok1 = await sess.applyTarget(3.2, 5.0, { immediate: true, running: true });
+    expect(ok1).toBe(false);
+    expect(sess.hasPendingTarget()).toBe(true);
+    expect(targetUrls).toHaveLength(1);
+
+    // Belt still stopped -> no retry
+    expect(sess.tickBeltStart(false, true, 1000)).toBe(false);
+
+    // Belt starts moving -> needs 2.0s continuous moving before auto-retry
+    beltStopped = false;
+    const applied: { mph: number | null; incline: number | null }[] = [];
+    expect(sess.tickBeltStart(true, true, 2000, (t) => applied.push(t))).toBe(false);
+    expect(sess.tickBeltStart(true, true, 3500, (t) => applied.push(t))).toBe(false);
+    expect(sess.tickBeltStart(true, true, 4100, (t) => applied.push(t))).toBe(true);
+    await vi.waitFor(() => expect(applied).toEqual([{ mph: 3.2, incline: 5.0 }]));
+    expect(sess.hasPendingTarget()).toBe(false);
+    expect(targetUrls).toHaveLength(2);
+    expect(targetUrls[1]).toBe('http://192.168.1.10/api/target?mph=3.2&incline=5.0');
+
+    // Case 2: Incline-only target with beltMoving=false NEVER sends HTTP until belt moves >= 2s
+    const ok2 = await sess.applyTarget(null, 6.0, { immediate: true, running: true, beltMoving: false });
+    expect(ok2).toBe(false);
+    expect(sess.hasPendingTarget()).toBe(true);
+    expect(targetUrls).toHaveLength(2); // blocked locally!
+    expect(sess.tickBeltStart(true, true, 5000)).toBe(false);
+    expect(sess.tickBeltStart(true, true, 7100)).toBe(true);
+    await vi.waitFor(() => {
+      expect(targetUrls).toHaveLength(3);
+      expect(sess.hasPendingTarget()).toBe(false);
+    });
+    expect(targetUrls[2]).toBe('http://192.168.1.10/api/target?incline=6.0');
+    sess.dispose();
+  });
+
+  it('keeps console speed untouched (incline-only /api/target, zero mph=) across HR Auto override-resume and nudges', async () => {
+    updateSettings({ autoTreadEnabled: true, treadUpperUrl: 'http://192.168.1.10' });
+
+    // Faithful Upper Master target_ctrl.h delta-state model
+    let armedMph = false;
+    let armedInc = false;
+    let trackedMph = 0.5;
+    let trackedInc = 0.0;
+    let deckMph = 3.2;
+    let deckInc = 5.0;
+    const targetLog: { url: string; hasMph: boolean; hasInc: boolean; spdClicks: number; incClicks: number }[] = [];
+
+    const http = vi.fn<TreadHttpFn>(async (rawUrl) => {
+      const u = new URL(rawUrl);
+      if (u.pathname === '/api/status') {
+        return { ok: true, status: 200, body: JSON.stringify({ fw_rev: '1.3.1-log', target: { state: 'idle' } }) };
+      }
+      if (u.searchParams.get('clear') === '1') {
+        armedMph = false;
+        armedInc = false;
+        return { ok: true, status: 200, body: JSON.stringify({ ok: true, state: 'idle', target: { state: 'idle', mph: null, incline: null } }) };
+      }
+      const mphParam = u.searchParams.get('mph');
+      const incParam = u.searchParams.get('incline');
+      const wantMph = mphParam != null && mphParam.length > 0;
+      const wantInc = incParam != null && incParam.length > 0;
+      let spdClicks = 0;
+      let incClicks = 0;
+      if (wantMph) {
+        const refMph = armedMph ? trackedMph : Math.round(deckMph * 10) / 10;
+        const nextMph = Number(mphParam);
+        spdClicks = Math.round((nextMph - refMph) / 0.1);
+        trackedMph = Math.round((refMph + spdClicks * 0.1) * 10) / 10;
+        deckMph = trackedMph;
+        armedMph = true;
+      }
+      if (wantInc) {
+        const refInc = armedInc ? trackedInc : Math.round(deckInc * 2) / 2;
+        const nextInc = Number(incParam);
+        incClicks = Math.round((nextInc - refInc) / 0.5);
+        trackedInc = Math.round((refInc + incClicks * 0.5) * 2) / 2;
+        deckInc = trackedInc;
+        armedInc = true;
+      }
+      targetLog.push({ url: rawUrl, hasMph: wantMph, hasInc: wantInc, spdClicks, incClicks });
+      return {
+        ok: true,
+        status: 200,
+        body: JSON.stringify({
+          ok: true,
+          state: spdClicks !== 0 || incClicks !== 0 ? 'sending' : 'armed',
+          target: { state: 'armed', mph: armedMph ? trackedMph : null, incline: armedInc ? trackedInc : null },
+        }),
+      };
+    });
+
+    const sess = new TreadmillDeckSession({ isEligible: () => true, httpFn: http, debounceMs: 10 });
+    sess.attach();
+    await sess.probe(true);
+
+    // 1. Initial workout start arms speed + incline
+    expect(await sess.applyTarget(3.2, 5.0, { immediate: true, force: true, running: true, beltMoving: true })).toBe(true);
+    expect(targetLog[0]).toMatchObject({ url: 'http://192.168.1.10/api/target?mph=3.2&incline=5.0', hasMph: true, hasInc: true });
+
+    // 2. User taps physical console speed -> 3.6 mph AND console incline -> 7.5%, triggering console_override clear=1
+    deckMph = 3.6;
+    deckInc = 7.5;
+    expect(await sess.releaseOnPauseOrFinish()).toBe(true);
+    expect(armedMph).toBe(false);
+    expect(armedInc).toBe(false);
+
+    // 3. Resume HR Auto (incline-only): re-arms incline at 7.5% without sending mph= or yanking 3.6 mph speed
+    sess.resetDedupe();
+    expect(await sess.applyTarget(null, 7.5, { immediate: true, force: true, running: true, beltMoving: true })).toBe(true);
+    expect(targetLog[1]).toEqual({
+      url: 'http://192.168.1.10/api/target?incline=7.5',
+      hasMph: false,
+      hasInc: true,
+      spdClicks: 0,
+      incClicks: 0,
+    });
+    expect(deckMph).toBe(3.6);
+    expect(armedMph).toBe(false);
+    expect(armedInc).toBe(true);
+
+    // 4. Subsequent HR Auto nudge (+0.5% -> 8.0%): pure incline delta, zero mph=, speed remains 3.6 mph
+    expect(await sess.applyTarget(null, 8.0, {
+      immediate: true,
+      force: true,
+      running: true,
+      beltMoving: true,
+      retryOnBeltStart: false,
+    })).toBe(true);
+    expect(targetLog[2]).toEqual({
+      url: 'http://192.168.1.10/api/target?incline=8.0',
+      hasMph: false,
+      hasInc: true,
+      spdClicks: 0,
+      incClicks: 1,
+    });
+    expect(deckMph).toBe(3.6);
+    expect(armedMph).toBe(false);
+
+    // 5. Boundary: 0.0% incline-only target still emits ?incline=0.0 with no mph=
+    expect(await sess.applyTarget(null, 0.0, {
+      immediate: true,
+      force: true,
+      running: true,
+      beltMoving: true,
+      retryOnBeltStart: false,
+    })).toBe(true);
+    expect(targetLog[3].url).toBe('http://192.168.1.10/api/target?incline=0.0');
+    expect(targetLog[3].hasMph).toBe(false);
+    expect(deckMph).toBe(3.6);
+
+    // 6. Safety: incline-only nudge when beltMoving=false + retryOnBeltStart=false rejects locally with zero HTTP & zero pendingTarget
+    expect(await sess.applyTarget(null, 0.5, {
+      immediate: true,
+      force: true,
+      running: true,
+      beltMoving: false,
+      retryOnBeltStart: false,
+    })).toBe(false);
+    expect(targetLog).toHaveLength(4);
+    expect(sess.hasPendingTarget()).toBe(false);
+
+    // 7. Safety: incline-only Resume HR Auto when beltMoving=false queues incline-only and retries cleanly after belt moves 2s
+    expect(await sess.applyTarget(null, 6.5, {
+      immediate: true,
+      force: true,
+      running: true,
+      beltMoving: false,
+    })).toBe(false);
+    expect(targetLog).toHaveLength(4);
+    expect(sess.hasPendingTarget()).toBe(true);
+    expect(sess.tickBeltStart(true, true, 1000)).toBe(false);
+    expect(sess.tickBeltStart(true, true, 3100)).toBe(true);
+    await vi.waitFor(() => expect(targetLog).toHaveLength(5));
+    expect(targetLog[4].url).toBe('http://192.168.1.10/api/target?incline=6.5');
+    expect(targetLog[4].hasMph).toBe(false);
+    expect(deckMph).toBe(3.6);
+
+    sess.dispose();
+  });
+
+  it('preserves queued belt-start mph across mid-wait incline-only edits, coalesces rapid incline taps, and honors explicit target.mph=null', async () => {
+    vi.useFakeTimers();
+    try {
+      updateSettings({ autoTreadEnabled: true, treadUpperUrl: 'http://192.168.1.10' });
+      let beltStopped = true;
+      const urls: string[] = [];
+      const http = vi.fn<TreadHttpFn>(async (rawUrl) => {
+        const u = new URL(rawUrl);
+        if (u.pathname === '/api/status') {
+          return { ok: true, status: 200, body: JSON.stringify({ fw_rev: '1.3.1-log', target: { state: 'idle', mph: null, incline: null } }) };
+        }
+        if (u.searchParams.get('clear') === '1') {
+          return { ok: true, status: 200, body: JSON.stringify({ ok: true, state: 'idle', target: { state: 'idle', mph: null, incline: null } }) };
+        }
+        urls.push(rawUrl);
+        if (beltStopped && u.searchParams.has('mph')) {
+          return { ok: false, status: 409, body: JSON.stringify({ ok: false, state: 'belt_stopped' }) };
+        }
+        const mphVal = u.searchParams.has('mph') ? Number(u.searchParams.get('mph')) : null;
+        const incVal = u.searchParams.has('incline') ? Number(u.searchParams.get('incline')) : null;
+        return {
+          ok: true,
+          status: 200,
+          body: JSON.stringify({ ok: true, state: 'armed', target: { state: 'armed', mph: mphVal, incline: incVal } }),
+        };
+      });
+
+      const sess = new TreadmillDeckSession({ isEligible: () => true, httpFn: http, debounceMs: 250 });
+      sess.attach();
+      await sess.probe(true);
+
+      // 1. Workout starts while belt is stopped -> queues { mph: 3.2, incline: 6.0 }
+      expect(await sess.applyTarget(3.2, 6.0, { immediate: true, force: true, running: true, beltMoving: false })).toBe(false);
+      expect(sess.hasPendingTarget()).toBe(true);
+      expect(urls).toEqual(['http://192.168.1.10/api/target?mph=3.2&incline=6.0']);
+
+      // 2. User lowers MAX GRADE while belt is still stopped -> must preserve mph: 3.2!
+      expect(await sess.applyTarget(null, 5.5, { immediate: false, force: true, running: true, beltMoving: false })).toBe(false);
+      expect(sess.hasPendingTarget()).toBe(true);
+      expect(urls).toHaveLength(1);
+
+      // 3. Belt starts moving (t=1000ms); inside the 2s belt-start window (t=1500ms), another incline-only edit succeeds
+      //    and MUST NOT wipe out the queued mph: 3.2 startup target!
+      beltStopped = false;
+      expect(sess.tickBeltStart(true, true, 1000)).toBe(false);
+      expect(await sess.applyTarget(null, 5.0, { immediate: true, force: true, running: true, beltMoving: true })).toBe(true);
+      expect(urls[1]).toBe('http://192.168.1.10/api/target?incline=5.0');
+      expect(sess.hasPendingTarget()).toBe(true);
+      expect(sess.status?.targetMph).toBeNull();
+      expect(sess.status?.targetIncline).toBe(5.0);
+
+      // 4. At t=3100ms (>= 2s moving), tickBeltStart fires with BOTH preserved mph=3.2 and latest incline=5.0
+      const applied: { mph: number | null; incline: number | null }[] = [];
+      expect(sess.tickBeltStart(true, true, 3100, (t) => applied.push(t))).toBe(true);
+      await vi.waitFor(() => expect(applied).toEqual([{ mph: 3.2, incline: 5.0 }]));
+      expect(urls[2]).toBe('http://192.168.1.10/api/target?mph=3.2&incline=5.0');
+      expect(sess.hasPendingTarget()).toBe(false);
+      expect(sess.status?.targetMph).toBe(3.2);
+
+      // 5. Rapid debounced incline-only taps (4 taps in 120ms) coalesce into ONE single POST (zero opto_.stopAll truncation)
+      void sess.applyTarget(null, 7.5, { immediate: false, force: true, running: true, beltMoving: true });
+      await vi.advanceTimersByTimeAsync(40);
+      void sess.applyTarget(null, 7.0, { immediate: false, force: true, running: true, beltMoving: true });
+      await vi.advanceTimersByTimeAsync(40);
+      void sess.applyTarget(null, 6.5, { immediate: false, force: true, running: true, beltMoving: true });
+      await vi.advanceTimersByTimeAsync(40);
+      const lastP = sess.applyTarget(null, 6.0, { immediate: false, force: true, running: true, beltMoving: true });
+      await vi.advanceTimersByTimeAsync(260);
+      expect(await lastP).toBe(true);
+      expect(urls).toHaveLength(4);
+      expect(urls[3]).toBe('http://192.168.1.10/api/target?incline=6.0');
+      // Explicit target.mph: null in Upper Master JSON clears stale targetMph (3.2 -> null)
+      expect(sess.status?.targetMph).toBeNull();
+      expect(sess.status?.targetIncline).toBe(6.0);
+
+      sess.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -74,4 +74,14 @@ export interface WorkoutMeta {
   customSegments?: Segment[];
   /** Active Freestyle treadmill Run/Rest state for exact crash recovery. */
   freestyleState?: FreestyleTreadState;
+  /** Active HR Auto-Incline state for exact crash recovery across Indoor Ruck & Smart Treadmill. */
+  hrAutoMeta?: {
+    enabled: boolean;
+    minBpm: number;
+    maxBpm: number;
+    minInclinePct: number;
+    maxInclinePct: number;
+    liveInclinePct: number;
+    nudges: number;
+  };
 }

@@ -15,14 +15,14 @@ import type { LiftSet } from '../lifts/types';
 import {
   buildWallboardSnapshot, type ActiveHoldSnapshot, type WallboardCameraState, type WallboardCardioGauge,
   type WallboardCardioProfileSeg, type WallboardCardioRepSplit, type WallboardCardioSnapshot,
-  type WallboardCardioZ2Stats, type WallboardHrState, type WallboardLiftExerciseSummary,
+  type WallboardCardioZ2Stats, type WallboardHrAutoState, type WallboardHrState, type WallboardLiftExerciseSummary,
   type WallboardReplayState, type WallboardRuckSplit, type WallboardRuckStats,
   type WallboardSetClip, type WallboardStandbyCompletedItem, type WallboardState,
 } from './snapshot';
 
 export type {
   ActiveHoldSnapshot, WallboardCameraState, WallboardCardioGauge, WallboardCardioProfileSeg,
-  WallboardCardioRepSplit, WallboardCardioSnapshot, WallboardCardioZ2Stats, WallboardHrState,
+  WallboardCardioRepSplit, WallboardCardioSnapshot, WallboardCardioZ2Stats, WallboardHrAutoState, WallboardHrState,
   WallboardLiftExerciseSummary, WallboardReplayState, WallboardRuckSplit, WallboardRuckStats,
   WallboardSetClip, WallboardStandbyCompletedItem, WallboardState,
 };

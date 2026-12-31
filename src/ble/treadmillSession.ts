@@ -30,6 +30,9 @@ export class TreadmillDeckSession {
   private ctrl: TreadmillController | null = null;
   private lastProbeAt = 0;
   private disposed = false;
+  private pendingTarget: { mph: number | null; incline: number | null } | null = null;
+  private beltMovingSinceMs = 0;
+  private retryInFlight = false;
 
   constructor(private readonly opts: TreadmillDeckSessionOptions) {}
 
@@ -51,6 +54,11 @@ export class TreadmillDeckSession {
 
   get status(): TreadUpperStatus | null {
     return this.ctrl?.status ?? null;
+  }
+
+  /** True when a belt-stopped target is queued or actively retrying on belt start. */
+  hasPendingTarget(): boolean {
+    return this.pendingTarget !== null || this.retryInFlight;
   }
 
   isAutoActive(): boolean {
@@ -78,26 +86,95 @@ export class TreadmillDeckSession {
     });
   }
 
-  /** Sends a speed + optional incline target to the T101 Upper Master when running and Auto-Tread is active. */
+  /** Sends a speed + optional incline (or incline-only) target to the T101 Upper Master when running and Auto-Tread is active. */
   applyTarget(
     mph: number | null | undefined,
     incline?: number | null,
-    opts: { immediate?: boolean; force?: boolean; running?: boolean } = {},
+    opts: { immediate?: boolean; force?: boolean; running?: boolean; retryOnBeltStart?: boolean; beltMoving?: boolean } = {},
   ): Promise<boolean> {
     if (this.disposed || opts.running === false || !this.isAutoActive() || !this.ctrl) {
       return Promise.resolve(false);
     }
-    if (mph == null || !Number.isFinite(mph) || mph < 0.4) {
+    const cleanMph = mph != null && Number.isFinite(mph) && mph >= 0.4 ? mph : null;
+    const cleanInc = incline != null && Number.isFinite(incline) ? incline : null;
+    if (cleanMph == null && cleanInc == null) {
       return Promise.resolve(false);
     }
-    return this.ctrl.setTarget(mph, incline ?? null, {
+    // Never lift an un-running belt on incline-only commands (Upper Master only checks belt_stopped when mph is present).
+    if (cleanMph == null && opts.beltMoving === false) {
+      if (opts.retryOnBeltStart !== false) {
+        // Preserve any queued belt-start speed so mid-wait incline edits (cap clamp / INC +/-) never drop startup speed.
+        this.pendingTarget = { mph: this.pendingTarget?.mph ?? null, incline: cleanInc };
+        this.beltMovingSinceMs = 0;
+      }
+      return Promise.resolve(false);
+    }
+    return this.ctrl.setTarget(cleanMph, cleanInc, {
       immediate: opts.immediate,
       force: opts.force,
+    }).then((ok) => {
+      if (this.disposed) return false;
+      if (ok) {
+        if (cleanMph == null && this.pendingTarget?.mph != null) {
+          // Incline-only command succeeded during the 2s belt-start window; keep queued startup speed intact.
+          this.pendingTarget = { mph: this.pendingTarget.mph, incline: cleanInc ?? this.pendingTarget.incline };
+        } else {
+          this.pendingTarget = null;
+          this.beltMovingSinceMs = 0;
+        }
+      } else if (opts.retryOnBeltStart !== false && this.ctrl?.status.targetState === 'belt_stopped') {
+        this.pendingTarget = { mph: cleanMph, incline: cleanInc };
+        this.beltMovingSinceMs = 0;
+      }
+      return ok;
     });
+  }
+
+  /**
+   * Automatically retries a belt-stopped initial target once the T101 belt has been moving
+   * (`>= 0.45 mph`) for `>= 2.0 s` — fixes starting Armory Fit before pressing Start on the console.
+   */
+  tickBeltStart(
+    beltMoving: boolean,
+    running: boolean,
+    nowMs = Date.now(),
+    onApplied?: (target: { mph: number | null; incline: number | null }) => void,
+  ): boolean {
+    if (this.disposed || !running || !this.isAutoActive() || !this.pendingTarget || this.retryInFlight) {
+      if (!beltMoving) this.beltMovingSinceMs = 0;
+      return false;
+    }
+    if (!beltMoving) {
+      this.beltMovingSinceMs = 0;
+      return false;
+    }
+    if (this.beltMovingSinceMs === 0) {
+      this.beltMovingSinceMs = nowMs;
+      return false;
+    }
+    if (nowMs - this.beltMovingSinceMs < 2000) return false;
+    const tgt = this.pendingTarget;
+    this.retryInFlight = true;
+    this.ctrl?.resetDedupe();
+    void this.applyTarget(tgt.mph, tgt.incline, { immediate: true, force: true, running: true, beltMoving: true }).then((ok) => {
+      this.retryInFlight = false;
+      if (ok && !this.disposed) {
+        if (this.pendingTarget === tgt) this.pendingTarget = null;
+        this.beltMovingSinceMs = 0;
+        onApplied?.(tgt);
+      } else if (!this.disposed) {
+        // Back off another 2s before next belt-start retry attempt
+        this.beltMovingSinceMs = nowMs;
+      }
+    });
+    return true;
   }
 
   /** Releases active target chasing safely on pause, finish, discard, mode switch, or unmount. */
   releaseOnPauseOrFinish(): Promise<boolean> {
+    this.pendingTarget = null;
+    this.beltMovingSinceMs = 0;
+    this.retryInFlight = false;
     if (!this.ctrl) return Promise.resolve(false);
     if (!this.ctrl.status.online) {
       this.ctrl.resetDedupe();
@@ -107,6 +184,8 @@ export class TreadmillDeckSession {
   }
 
   resetDedupe(): void {
+    this.pendingTarget = null;
+    this.beltMovingSinceMs = 0;
     this.ctrl?.resetDedupe();
   }
 
@@ -128,7 +207,7 @@ export class TreadmillDeckSession {
 
   /** Toggles global `autoTreadEnabled`, releasing or immediately re-applying the active target. */
   toggleAuto(
-    getCurrentTarget?: () => { mph: number | null | undefined; incline?: number | null } | null,
+    getCurrentTarget?: () => { mph: number | null | undefined; incline?: number | null; beltMoving?: boolean } | null,
     running = false,
   ): boolean {
     if (!this.opts.isEligible()) return getSettings().autoTreadEnabled;
@@ -140,7 +219,14 @@ export class TreadmillDeckSession {
     } else if (running) {
       this.resetDedupe();
       const cur = getCurrentTarget?.();
-      if (cur) void this.applyTarget(cur.mph, cur.incline, { immediate: true, force: true, running: true });
+      if (cur) {
+        void this.applyTarget(cur.mph, cur.incline, {
+          immediate: true,
+          force: true,
+          running: true,
+          beltMoving: cur.beltMoving,
+        });
+      }
     }
     return next;
   }

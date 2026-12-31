@@ -1,6 +1,9 @@
 import { Emitter } from '../emitter';
 import type { MetroMode } from '../domain/pacer';
 import {
+  DEFAULT_HR_INCLINE_PREFS, sanitizeHrInclinePrefs, type HrInclinePrefs,
+} from '../domain/hrIncline';
+import {
   DEFAULT_FREESTYLE_TREAD_PREFS, sanitizeFreestyleTreadPrefs, type FreestyleTreadPrefs,
 } from '../domain/treadmillCockpit';
 import type { RunSourceMode } from '../types';
@@ -127,6 +130,8 @@ export interface Settings {
   treadUpperUrl: string;
   /** Remembered Freestyle treadmill Run/Rest speed, incline, and rest timer preferences. */
   freestyleTread: FreestyleTreadPrefs;
+  /** Shared HR-guided Auto-Incline target band & grade caps (Indoor Ruck & steady/freestyle Smart Tread). */
+  hrInclinePrefs: HrInclinePrefs;
 }
 
 const KEY = 'armory.settings.v1';
@@ -198,6 +203,7 @@ export const DEFAULTS: Settings = {
   autoTreadEnabled: true,
   treadUpperUrl: 'http://192.168.1.10',
   freestyleTread: { ...DEFAULT_FREESTYLE_TREAD_PREFS },
+  hrInclinePrefs: { ...DEFAULT_HR_INCLINE_PREFS },
 };
 
 function sanitizeAliases(raw: unknown): CustomVoiceAliases {
@@ -369,6 +375,7 @@ function load(): Settings {
       autoTreadEnabled: typeof parsed.autoTreadEnabled === 'boolean' ? parsed.autoTreadEnabled : DEFAULTS.autoTreadEnabled,
       treadUpperUrl: typeof parsed.treadUpperUrl === 'string' && parsed.treadUpperUrl.trim() ? parsed.treadUpperUrl.trim().replace(/\/+$/, '') : DEFAULTS.treadUpperUrl,
       freestyleTread: sanitizeFreestyleTreadPrefs(parsed.freestyleTread),
+      hrInclinePrefs: sanitizeHrInclinePrefs(parsed.hrInclinePrefs),
     };
     registerCustomPrograms(base.customPrograms);
     registerCustomPlans(base.customPlans);

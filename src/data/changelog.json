@@ -1,5 +1,15 @@
 [
   {
+    "tag": "v0.278",
+    "date": "2026-12-31",
+    "title": "Hands-Off HR Auto-Incline for Smart Treadmill & Indoor Ruck",
+    "changes": [
+      "Added automatic heart-rate-guided incline control across Indoor Ruck (default ON at 120-135 bpm) and steady/freestyle Smart Treadmill sessions so you can watch TV for 30-120 minutes while the Horizon T101 keeps your Polar H10 heart rate inside your target band.",
+      "Uses a 60-second trimmed average heart rate, 3:30 warm-up hold, rising/falling trend damping, and multi-minute cooldowns to make calm +/-0.5% incline-only nudges without hunting or touching your treadmill speed.",
+      "Built in full safety escape hatches: freezes automatically on Polar H10 strap drops or belt stops, tracks slow thermal/deck-flex IMU drift without false trips while pausing cleanly if you change incline on the treadmill console, shows live HR Auto status on Phone, Android notifications, TV Wallboard, and History, and stays completely out of the way on Galloway runs, Z5 intervals, Spin, AirBike, Outdoor Ruck, and Strength."
+    ]
+  },
+  {
     "tag": "v0.277",
     "date": "2026-12-31",
     "title": "Phase 2 Tough Ruck Boston Rolling Plan & Single-Top-Set Hypertrophy Routines",

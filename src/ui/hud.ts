@@ -1,4 +1,4 @@
-import { bikeFrame, bikeFresh, hrBeat, hrFresh, live, mergeNativeHr, pushTreadmill, resetTreadmillOdometer } from '../ble/telemetry';
+import { bikeFrame, bikeFresh, hrBeat, hrFresh, live, mergeNativeHr, pushTreadmill, resetTreadmillOdometer, treadmillBleFresh } from '../ble/telemetry';
 import { spinLink } from '../ble/devices';
 import { bikeStatusNote, ensureSensors, setRunGpsStatus } from '../ble/sources';
 import { createTreadmillLanFailover, type TreadmillLanFailover } from '../ble/treadmillLan';
@@ -14,7 +14,11 @@ import {
   spinErgAction, wattsCueFor, type Cue, type PacerConfig, type TreadHudModel,
 } from '../domain/pacer';
 import { fmtPace, paceSecPerMile } from '../domain/gps';
-import { computeRuckVertGainFt } from '../domain/ruckHud';
+import { computeRuckAerobicStats, computeRuckVertGainFt } from '../domain/ruckHud';
+import {
+  HrInclineController, defaultHrInclineEnabledForProgram, formatHrAutoSummaryNote,
+  isHrInclineEligibleProgram, type HrInclinePrefs, type HrInclineStatus,
+} from '../domain/hrIncline';
 import { recoveryLimitBpm, type RecoveryMode } from '../domain/gate';
 import { repNote, repStats, type RepStat } from '../domain/reps';
 import {
@@ -54,6 +58,8 @@ import { allowNextRoute } from '../main';
 import { ICON, esc, hms, mmss } from './dom';
 import { topbar, wireChips } from './chrome';
 import { ZONE_COLOR, hrZone } from './hr';
+import { openHrAutoSheet, paintHrAutoBar } from './hrAutoSheet';
+import { toast } from './lifts/kit';
 import { WorkoutPauseController } from './pauseModal';
 import { renderSummary } from './summaryView';
 import { consumePendingPhaseOverrides, openProgramTargetsSheet } from './targetSheet';
@@ -115,6 +121,11 @@ class Hud {
   private offSettings: (() => void) | null = null;
   private treadLan: TreadmillLanFailover | null = null;
   private treadDeck: TreadmillDeckSession | null = null;
+  private hrAuto: HrInclineController | null = null;
+  private lastHrStatus: HrInclineStatus | null = null;
+  private hrUsedInSession = false;
+  private speedDetachedByOverride = false;
+  private closeHrSheet: (() => void) | null = null;
   private pauseCtl: WorkoutPauseController | null = null;
   private preRampedIndex = -1;
   private freePreRampedBlockStart = -1;
@@ -203,6 +214,36 @@ class Hud {
     this.engine = new WorkoutEngine(this.p);
     this.engine.setRecoveryMode(this.guest ? 'timed' : st.recoveryMode);
     this.goal = this.p.goal?.def ?? 0;
+    if (this.eq === 'treadmill' && isHrInclineEligibleProgram(this.baseProgram)) {
+      const prefs = st.hrInclinePrefs;
+      const defaultOn = !this.guest && defaultHrInclineEnabledForProgram(this.baseProgram);
+      let initInc = this.isFreeTread
+        ? this.freestyle.runIncline
+        : (this.p.segments.find((g) => g.kind === 'steady')?.incline ?? this.p.segments[0]?.incline ?? 0);
+      if (defaultOn && !this.isFreeTread) {
+        const clamped = Math.max(prefs.minInclinePct, Math.min(prefs.maxInclinePct, initInc));
+        if (clamped !== initInc) {
+          initInc = clamped;
+          const idx = this.p.segments.findIndex((g) => g.kind === 'steady');
+          if (idx >= 0) {
+            this.p = {
+              ...this.p,
+              segments: this.p.segments.map((g, i) => (i === idx ? { ...g, incline: clamped } : g)),
+            };
+            this.engine.setProgram(this.p);
+          }
+        }
+      }
+      this.hrAuto = new HrInclineController({
+        enabled: defaultOn,
+        minBpm: prefs.minBpm,
+        maxBpm: prefs.maxBpm,
+        minInclinePct: prefs.minInclinePct,
+        maxInclinePct: prefs.maxInclinePct,
+        athleteHrMax: st.hrMax,
+      }, initInc);
+      this.lastHrStatus = this.hrAuto.status;
+    }
   }
 
   // ------------------------------------------------------------------ mount / teardown
@@ -219,6 +260,149 @@ class Hud {
     return this.treadDeck?.isAutoActive() === true;
   }
 
+  private isHrAutoEligible(): boolean {
+    return this.eq === 'treadmill' && this.runSource() === 'smart' && !!this.hrAuto;
+  }
+
+  private syncHrAutoMeta(): void {
+    if (!this.rec || this.guest || !this.hrAuto || !this.isHrAutoEligible()) return;
+    const cfg = this.hrAuto.config;
+    this.rec.meta.hrAutoMeta = {
+      enabled: cfg.enabled,
+      minBpm: cfg.minBpm,
+      maxBpm: cfg.maxBpm,
+      minInclinePct: cfg.minInclinePct,
+      maxInclinePct: cfg.maxInclinePct,
+      liveInclinePct: this.hrAuto.status.commandedInclinePct,
+      nudges: this.hrAuto.status.nudgeCount,
+    };
+    void putMeta(this.rec.meta);
+  }
+
+  private applyHudLiveIncline(nextInc: number, now: number): void {
+    if (this.isFreeTread) {
+      this.freestyle = { ...this.freestyle, runIncline: nextInc };
+      if (this.rec && !this.guest) {
+        this.rec.meta.freestyleState = this.freestyle;
+        void putMeta(this.rec.meta);
+      }
+      this.refreshFreestyleTimeline(true, this.active ? this.engine.elapsed(now) : 0);
+    } else if (this.p.segments.length) {
+      const idx = this.engine.state === 'ready'
+        ? this.p.segments.findIndex((g) => g.kind === 'steady')
+        : Math.max(0, this.engine.locate(now).index);
+      if (idx >= 0 && this.p.segments[idx]?.kind === 'steady') {
+        const nextSegs = this.p.segments.map((g, i) => (i === idx ? { ...g, incline: nextInc } : g));
+        this.p = { ...this.p, segments: nextSegs };
+        this.engine.setProgram(this.p);
+        if (this.rec && !this.guest) {
+          this.rec.meta.customSegments = this.p.segments;
+          void putMeta(this.rec.meta);
+        }
+        this.refreshProfileBars();
+      }
+    }
+    this.syncHrAutoMeta();
+    if (this.engine.state === 'running') this.syncNativeCardio(false, now);
+  }
+
+  private openHudHrSheet(): void {
+    if (!this.isHrAutoEligible() || !this.hrAuto) return;
+    const ctrl = this.hrAuto;
+    const cfg = ctrl.config;
+    this.closeHrSheet?.();
+    this.closeHrSheet = openHrAutoSheet({
+      enabled: cfg.enabled,
+      autoTreadEnabled: getSettings().autoTreadEnabled,
+      prefs: {
+        minBpm: cfg.minBpm,
+        maxBpm: cfg.maxBpm,
+        minInclinePct: cfg.minInclinePct,
+        maxInclinePct: cfg.maxInclinePct,
+      },
+      getLiveStatus: () => (this.active && this.lastHrStatus
+        ? {
+            status: this.lastHrStatus,
+            liveHr: hrFresh() ? live.hr : 0,
+            hrFresh: hrFresh(),
+            liveIncline: bikeFresh() ? live.incline : 0,
+            bikeFresh: bikeFresh(),
+            running: this.engine.state === 'running',
+            autoTreadEnabled: getSettings().autoTreadEnabled,
+            upperOnline: this.treadDeck?.online === true,
+          }
+        : null),
+      onChange: ({ enabled: nextOn, prefs: nextPrefs }: { enabled: boolean; prefs: HrInclinePrefs }) => {
+        const now = Date.now();
+        if (!this.guest) updateSettings({ hrInclinePrefs: { ...nextPrefs } });
+        ctrl.updateConfig({
+          enabled: nextOn,
+          minBpm: nextPrefs.minBpm,
+          maxBpm: nextPrefs.maxBpm,
+          minInclinePct: nextPrefs.minInclinePct,
+          maxInclinePct: nextPrefs.maxInclinePct,
+          athleteHrMax: getSettings().hrMax,
+        }, now);
+        if (nextOn) {
+          if (this.active) this.hrUsedInSession = true;
+          if (ctrl.status.state !== 'manual_override') {
+            const targetSeg = this.engine.state === 'ready' && !this.isFreeTread
+              ? (this.p.segments.find((g) => g.kind === 'steady') ?? null)
+              : this.currentTreadSegment(now);
+            const phaseOk = this.isFreeTread
+              ? this.freestyle.mode === 'run'
+              : targetSeg?.kind === 'steady';
+            if (phaseOk && targetSeg?.incline != null) {
+              const clamped = Math.max(nextPrefs.minInclinePct, Math.min(nextPrefs.maxInclinePct, targetSeg.incline));
+              if (clamped !== targetSeg.incline) {
+                this.applyHudLiveIncline(clamped, now);
+                ctrl.notifyCommandedIncline(clamped, bikeFresh() ? live.incline : 0, now, {
+                  trackUsage: this.active,
+                  resetUsageIfIdle: !this.active,
+                });
+                if (this.engine.state === 'running' && this.treadDeck) {
+                  const beltMoving = this.runSource() === 'smart' && bikeFresh() && (live.spd / 1.609344) >= 0.45;
+                  void this.treadDeck.applyTarget(null, clamped, {
+                    immediate: false,
+                    force: true,
+                    running: true,
+                    beltMoving,
+                  });
+                }
+              }
+            }
+          }
+        }
+        this.lastHrStatus = ctrl.status;
+        this.syncHrAutoMeta();
+        this.loop();
+      },
+      onResumeOverride: () => {
+        const now = Date.now();
+        const phys = bikeFresh() ? live.incline : ctrl.commandedIncline;
+        const snapped = ctrl.resumeFromOverride(phys, now);
+        this.speedDetachedByOverride = true;
+        this.lastHrStatus = ctrl.status;
+        this.applyHudLiveIncline(snapped, now);
+        const phaseOk = this.isFreeTread
+          ? this.freestyle.mode === 'run'
+          : this.currentTreadSegment(now)?.kind === 'steady';
+        if (this.engine.state === 'running' && phaseOk && this.treadDeck) {
+          const beltMoving = this.runSource() === 'smart' && bikeFresh() && (live.spd / 1.609344) >= 0.45;
+          this.treadDeck.resetDedupe();
+          void this.treadDeck.applyTarget(null, snapped, {
+            immediate: true,
+            force: true,
+            running: true,
+            beltMoving,
+          });
+        }
+        toast(`HR Auto resumed at ${snapped.toFixed(1)}%`);
+        this.loop();
+      },
+    });
+  }
+
   private currentTreadSegment(now = Date.now()): Segment | null {
     if (this.eq !== 'treadmill') return null;
     if (this.isFreeTread) {
@@ -230,9 +414,20 @@ class Hud {
 
   private pushAutoTreadTarget(seg: Segment | null, opts: { immediate?: boolean; force?: boolean } = {}): void {
     if (!this.treadDeck || !seg || seg.mph == null) return;
+    this.speedDetachedByOverride = false;
+    const beltMoving = this.runSource() === 'smart' && bikeFresh() && (live.spd / 1.609344) >= 0.45;
+    const isHrPhase = this.isFreeTread ? this.freestyle.mode === 'run' : seg.kind === 'steady';
     void this.treadDeck.applyTarget(seg.mph, seg.incline ?? null, {
       ...opts,
       running: this.engine.state === 'running',
+      beltMoving,
+    }).then((ok) => {
+      if (ok && !this.dead && seg.incline != null && this.hrAuto && this.isHrAutoEligible()) {
+        this.hrAuto.notifyCommandedIncline(seg.incline, bikeFresh() ? live.incline : 0, Date.now(), {
+          trackUsage: isHrPhase,
+          resetUsageIfIdle: isHrPhase,
+        });
+      }
     });
   }
 
@@ -253,10 +448,22 @@ class Hud {
 
   private toggleAutoTread(): void {
     if (!this.treadDeck) return;
-    this.treadDeck.toggleAuto(() => {
-      const seg = this.currentTreadSegment();
-      return seg ? { mph: seg.mph, incline: seg.incline ?? null } : null;
+    const seg = this.currentTreadSegment();
+    const beltMoving = this.runSource() === 'smart' && bikeFresh() && (live.spd / 1.609344) >= 0.45;
+    const nowOn = this.treadDeck.toggleAuto(() => {
+      return seg ? { mph: seg.mph, incline: seg.incline ?? null, beltMoving } : null;
     }, this.engine.state === 'running');
+    if (nowOn && this.engine.state === 'running') {
+      this.speedDetachedByOverride = false;
+      if (seg?.incline != null && this.hrAuto && this.isHrAutoEligible()) {
+        const isHrPhase = this.isFreeTread ? this.freestyle.mode === 'run' : seg.kind === 'steady';
+        this.hrAuto.notifyCommandedIncline(seg.incline, bikeFresh() ? live.incline : 0, Date.now(), {
+          trackUsage: isHrPhase,
+          resetUsageIfIdle: isHrPhase,
+        });
+        this.lastHrStatus = this.hrAuto.status;
+      }
+    }
     if (this.engine.state === 'running') this.syncNativeCardio(false);
     this.paintAutoTreadPill();
   }
@@ -343,6 +550,23 @@ class Hud {
         onStatus: () => { if (!this.dead) this.paintAutoTreadPill(); },
         onCameOnline: () => {
           if (!this.dead && this.engine.state === 'running' && getSettings().autoTreadEnabled) {
+            if (this.hrAuto?.status.state === 'manual_override') return;
+            this.treadDeck?.resetDedupe();
+            if (this.speedDetachedByOverride) {
+              const curSeg = this.currentTreadSegment();
+              if (curSeg?.incline != null) {
+                const beltMoving = this.runSource() === 'smart' && bikeFresh() && (live.spd / 1.609344) >= 0.45;
+                void this.treadDeck?.applyTarget(null, curSeg.incline, {
+                  immediate: true,
+                  force: true,
+                  running: true,
+                  beltMoving,
+                });
+              }
+              this.syncNativeCardio(false);
+              return;
+            }
+            this.pushAutoTreadTarget(this.currentTreadSegment(), { immediate: true, force: true });
             this.syncNativeCardio(false);
           }
         },
@@ -380,11 +604,17 @@ class Hud {
       const now = Date.now();
       if (now - this.lastBgDriveAt < 200) return;
       this.lastBgDriveAt = now;
+      if (this.eq === 'treadmill' && this.runSource() === 'smart' && this.treadLan?.isActive() && !treadmillBleFresh(now)) {
+        void this.treadLan.pollOnce(now);
+      }
       this.loop();
     };
     const offBgHr = hrBeat.on(bgTick);
     const offBgBike = bikeFrame.on(bgTick);
-    this.offBgDrive = () => { offBgHr(); offBgBike(); };
+    const offBgRelay = typeof nativeService.onNativeRelayTick === 'function'
+      ? nativeService.onNativeRelayTick(bgTick)
+      : () => {};
+    this.offBgDrive = () => { offBgHr(); offBgBike(); offBgRelay(); };
     const vis = () => {
       if (!document.hidden && this.active) {
         void this.drainNativeTelemetry();
@@ -394,13 +624,30 @@ class Hud {
     const unload = (e: BeforeUnloadEvent) => { if (this.active) e.preventDefault(); };
     this.offCardioSync = onNativeCardioSync((ev) => {
       if (this.dead) return;
+      const syncTreadSeg = (segIdx: number): void => {
+        if (this.eq !== 'treadmill' || segIdx < 0) return;
+        const targetSeg = this.isFreeTread
+          ? (segIdx >= 1 ? { kind: 'work' as const, incline: this.freestyle.runIncline } : null)
+          : this.p.segments[segIdx];
+        this.treadDeck?.resetDedupe();
+        if (targetSeg?.incline != null && this.hrAuto && this.isHrAutoEligible()) {
+          const isHrPhase = this.isFreeTread ? true : targetSeg.kind === 'steady';
+          this.hrAuto.notifyCommandedIncline(targetSeg.incline, bikeFresh() ? live.incline : 0, Date.now(), {
+            trackUsage: isHrPhase,
+            resetUsageIfIdle: isHrPhase,
+          });
+          this.lastHrStatus = this.hrAuto.status;
+        }
+      };
       if (ev.action === 'preramp') {
         if (this.eq === 'treadmill' && ev.segIndex >= 0) {
           this.preRampedIndex = ev.segIndex;
+          syncTreadSeg(ev.segIndex);
         }
       } else if (ev.action === 'transition') {
         if (ev.segIndex > this.nativeHandledIndex) this.nativeHandledIndex = ev.segIndex;
         if (this.preRampedIndex === ev.segIndex) this.preRampedIndex = -1;
+        syncTreadSeg(ev.segIndex);
         if (this.eq === 'spin' && ev.watts > 0) {
           this.lastErgMode = 1;
           this.lastErgWatts = ev.watts;
@@ -443,6 +690,8 @@ class Hud {
       this.clearHoldRepeaters();
       this.closeTargetsSheet?.();
       this.closeTargetsSheet = null;
+      this.closeHrSheet?.();
+      this.closeHrSheet = null;
       audio.setMetronome(false, null);
       this.releaseErg();
       this.wbActive = false;
@@ -582,6 +831,7 @@ class Hud {
             </span>
             <button type="button" class="tn-pill tn-auto" id="tnAuto" hidden aria-label="Toggle Auto-Tread control">AUTO ON</button>
           </div>
+          <button type="button" class="tn-hrbar" id="tnHrAuto" hidden aria-label="Configure HR Auto-Incline"></button>
           <div class="tn-clock-ctl${isTreadFree && this.freestyle.mode === 'run' ? ' open-clock' : ''}" id="tnClockCtl">
             <button type="button" class="tn-tbtn" id="tnTimeDec" data-ttime="-${TREAD_TIME_STEP}" aria-label="Subtract 15 seconds">−15s</button>
             <div class="tn-clock">
@@ -725,7 +975,7 @@ class Hud {
     }
     this.beaconCells = [...this.el.hudBeacon.querySelectorAll<HTMLElement>('i[data-idx]')];
     if (isTreadCockpit) {
-      for (const id of ['tnStatus', 'tnMph', 'tnPace', 'tnGrade', 'tnGradeWrap', 'tnAuto', 'tnClockCtl', 'tnTimeDec', 'tnTimeInc', 'tnProgFill', 'treadNext', 'txKicker', 'txPhase', 'txMeta', 'txRight', 'txArrow', 'txMph']) {
+      for (const id of ['tnStatus', 'tnMph', 'tnPace', 'tnGrade', 'tnGradeWrap', 'tnAuto', 'tnHrAuto', 'tnClockCtl', 'tnTimeDec', 'tnTimeInc', 'tnProgFill', 'treadNext', 'txKicker', 'txPhase', 'txMeta', 'txRight', 'txArrow', 'txMph']) {
         this.el[id] = q(id);
       }
       if (isTreadFree) this.el.tnInf = q('tnInf');
@@ -899,6 +1149,7 @@ class Hud {
         this.rec.meta.freestyleState = this.freestyle;
         void putMeta(this.rec.meta);
       }
+      this.hrAuto?.notifyManualSpeed(now);
       this.refreshFreestyleTimeline(true, this.active ? this.engine.elapsed(now) : 0);
     if (this.engine.state === 'running') {
       this.preRampedIndex = -1;
@@ -922,6 +1173,7 @@ class Hud {
       void putMeta(this.rec.meta);
     }
     this.refreshProfileBars();
+    this.hrAuto?.notifyManualSpeed(now);
     if (this.engine.state === 'running') {
       this.preRampedIndex = -1;
       this.pushAutoTreadTarget(this.currentTreadSegment(now), { immediate: false });
@@ -941,15 +1193,25 @@ class Hud {
         this.rec.meta.freestyleState = this.freestyle;
         void putMeta(this.rec.meta);
       }
-      this.refreshFreestyleTimeline(true, this.active ? this.engine.elapsed(now) : 0);
-    if (this.engine.state === 'running') {
-      this.preRampedIndex = -1;
-      this.freePreRampedBlockStart = -1;
-      this.pushAutoTreadTarget(this.currentTreadSegment(now), { immediate: false });
-      if (this.freestyle.mode === 'rest' && this.freestyle.restCountdownSec != null) {
-        this.syncNativeCardio(false, now);
+      if (this.freestyle.mode === 'run' && this.hrAuto && this.isHrAutoEligible()) {
+        if (this.hrAuto.status.state === 'manual_override') this.speedDetachedByOverride = true;
+        this.hrAuto.notifyManualIncline(this.freestyle.runIncline, bikeFresh() ? live.incline : this.freestyle.runIncline, now);
+        this.syncHrAutoMeta();
       }
-    }
+      this.refreshFreestyleTimeline(true, this.active ? this.engine.elapsed(now) : 0);
+      if (this.engine.state === 'running') {
+        this.preRampedIndex = -1;
+        this.freePreRampedBlockStart = -1;
+        const beltMoving = this.runSource() === 'smart' && bikeFresh() && (live.spd / 1.609344) >= 0.45;
+        void this.treadDeck?.applyTarget(null, freestyleActiveIncline(this.freestyle), {
+          immediate: false,
+          running: true,
+          beltMoving,
+        });
+        if (this.freestyle.mode === 'rest' && this.freestyle.restCountdownSec != null) {
+          this.syncNativeCardio(false, now);
+        }
+      }
       this.loop();
       return;
     }
@@ -958,6 +1220,11 @@ class Hud {
     if (!res.changed) return;
     this.p = { ...this.p, segments: res.segments };
     this.engine.setProgram(this.p);
+    if (this.p.segments[idx]?.kind === 'steady' && this.hrAuto && this.isHrAutoEligible()) {
+      if (this.hrAuto.status.state === 'manual_override') this.speedDetachedByOverride = true;
+      this.hrAuto.notifyManualIncline(res.nextIncline, bikeFresh() ? live.incline : res.nextIncline, now);
+      this.syncHrAutoMeta();
+    }
     if (this.rec && !this.guest) {
       this.rec.meta.customSegments = this.p.segments;
       void putMeta(this.rec.meta);
@@ -965,7 +1232,12 @@ class Hud {
     this.refreshProfileBars();
     if (this.engine.state === 'running') {
       this.preRampedIndex = -1;
-      this.pushAutoTreadTarget(this.currentTreadSegment(now), { immediate: false });
+      const beltMoving = this.runSource() === 'smart' && bikeFresh() && (live.spd / 1.609344) >= 0.45;
+      void this.treadDeck?.applyTarget(null, res.nextIncline, {
+        immediate: false,
+        running: true,
+        beltMoving,
+      });
       this.syncNativeCardio(false, now);
     }
     this.loop();
@@ -1040,6 +1312,9 @@ class Hud {
     if (active && getSettings().haptics) buzz([60]);
     this.refreshFreestyleTimeline(true, elapsed);
     if (this.engine.state === 'running') {
+      if (this.freestyle.mode === 'run' && this.hrAuto && this.isHrAutoEligible()) {
+        this.hrAuto.notifyCommandedIncline(this.freestyle.runIncline, bikeFresh() ? live.incline : 0, now);
+      }
       this.pushAutoTreadTarget(this.currentTreadSegment(now), { immediate: true, force: true });
       this.syncNativeCardio(false, now);
     }
@@ -1138,6 +1413,7 @@ class Hud {
     const fromIndex = ready ? 0 : Math.max(0, loc.index);
     const clampedTarget = nextTarget != null ? clampProgramTarget(this.baseProgram, nextTarget) : this.sessionTarget;
     if (clampedTarget != null) this.sessionTarget = clampedTarget;
+    const prevSegNow = this.currentTreadSegment(now);
     this.p = applyProgramPhaseOverrides(this.p, clampedTarget, phaseOverrides, fromIndex, {
       activeIndex: ready ? -1 : loc.index,
       intoSec: ready ? 0 : loc.into,
@@ -1150,6 +1426,27 @@ class Hud {
     }
     this.preRampedIndex = -1;
     this.refreshProfileBars();
+    if (this.hrAuto && this.isHrAutoEligible()) {
+      const segNow = ready
+        ? (this.p.segments.find((g) => g.kind === 'steady') ?? this.currentTreadSegment(now))
+        : this.currentTreadSegment(now);
+      if (!ready && segNow?.kind === 'steady') {
+        if (segNow.incline != null && segNow.incline !== prevSegNow?.incline) {
+          this.hrAuto.notifyManualIncline(segNow.incline, bikeFresh() ? live.incline : segNow.incline, now);
+        } else if (segNow.mph != null && segNow.mph !== prevSegNow?.mph) {
+          this.hrAuto.notifyManualSpeed(now);
+        } else if (segNow.incline != null) {
+          this.hrAuto.notifyCommandedIncline(segNow.incline, bikeFresh() ? live.incline : 0, now);
+        }
+        this.syncHrAutoMeta();
+      } else if (segNow?.incline != null) {
+        this.hrAuto.notifyCommandedIncline(segNow.incline, bikeFresh() ? live.incline : 0, now, {
+          trackUsage: !ready && segNow.kind === 'steady',
+          resetUsageIfIdle: ready,
+        });
+      }
+      this.lastHrStatus = this.hrAuto.status;
+    }
     if (this.engine.state === 'running') {
       this.pushAutoTreadTarget(this.currentTreadSegment(now), { immediate: false });
       this.syncNativeCardio(false, now);
@@ -1182,13 +1479,25 @@ class Hud {
     this.clearHoldRepeaters();
     const on = (id: string, fn: () => void) => this.root.querySelector('#' + id)!.addEventListener('click', fn);
     on('skip', () => {
-      if (this.engine.skip(Date.now())) {
+      const now = Date.now();
+      if (this.engine.skip(now)) {
         if (this.rec && !this.guest) {
           this.rec.meta.releasedGates = this.engine.exportReleased();
           void putMeta(this.rec.meta);
         }
         this.preRampedIndex = -1;
-        this.pushAutoTreadTarget(this.currentTreadSegment(), { immediate: true, force: true });
+        this.lastIndex = this.engine.locate(now).index;
+        this.lockSince = null;
+        const nextSeg = this.currentTreadSegment(now);
+        if (nextSeg?.incline != null && this.hrAuto && this.isHrAutoEligible()) {
+          const isHrPhase = this.isFreeTread ? this.freestyle.mode === 'run' : nextSeg.kind === 'steady';
+          this.hrAuto.notifyCommandedIncline(nextSeg.incline, bikeFresh() ? live.incline : 0, now, {
+            trackUsage: isHrPhase,
+            resetUsageIfIdle: isHrPhase,
+          });
+          this.lastHrStatus = this.hrAuto.status;
+        }
+        this.pushAutoTreadTarget(nextSeg, { immediate: true, force: true });
         this.syncNativeCardio(false);
         if (getSettings().haptics) buzz([60]);
       }
@@ -1236,6 +1545,18 @@ class Hud {
         this.rec.meta.releasedGates = this.engine.exportReleased();
         if (!this.isFreeTread && this.p.segments.length) this.rec.meta.customSegments = this.p.segments;
         if (this.isFreeTread) this.rec.meta.freestyleState = this.freestyle;
+        if (this.hrAuto && this.isHrAutoEligible()) {
+          const cfg = this.hrAuto.config;
+          this.rec.meta.hrAutoMeta = {
+            enabled: cfg.enabled,
+            minBpm: cfg.minBpm,
+            maxBpm: cfg.maxBpm,
+            minInclinePct: cfg.minInclinePct,
+            maxInclinePct: cfg.maxInclinePct,
+            liveInclinePct: this.hrAuto.status.commandedInclinePct,
+            nudges: this.hrAuto.status.nudgeCount,
+          };
+        }
         return this.rec.meta;
       },
       onRenderPause: (now) => this.updatePauseModal(now),
@@ -1262,6 +1583,7 @@ class Hud {
     }
     if (this.eq === 'treadmill') {
       this.el.tnAuto?.addEventListener('click', () => this.toggleAutoTread());
+      this.el.tnHrAuto?.addEventListener('click', () => this.openHudHrSheet());
       this.root.querySelectorAll<HTMLElement>('[data-tspd]').forEach((b) =>
         this.wireHoldRepeat(b, () => this.adjustTreadSpeed(Number(b.dataset.tspd))));
       this.root.querySelectorAll<HTMLElement>('[data-tinc]').forEach((b) =>
@@ -1323,6 +1645,27 @@ class Hud {
     if (this.isFreeTread && meta.freestyleState) {
       this.freestyle = meta.freestyleState;
       this.refreshFreestyleTimeline(true, samples.length);
+    }
+    if (this.hrAuto) {
+      if (meta.hrAutoMeta) {
+        const hm = meta.hrAutoMeta;
+        this.hrAuto.hydrateRecovered({
+          enabled: hm.enabled,
+          minBpm: hm.minBpm,
+          maxBpm: hm.maxBpm,
+          minInclinePct: hm.minInclinePct,
+          maxInclinePct: hm.maxInclinePct,
+          liveInclinePct: hm.liveInclinePct,
+          nudges: hm.nudges,
+          elapsedSec: samples.length,
+          nowMs: Date.now(),
+        });
+        this.hrAuto.updateConfig({ athleteHrMax: s.hrMax }, Date.now());
+      } else {
+        this.hrAuto.updateConfig({ enabled: false, athleteHrMax: s.hrMax }, Date.now());
+      }
+      this.lastHrStatus = this.hrAuto.status;
+      this.hrUsedInSession = this.hrAuto.config.enabled;
     }
     this.rec = new Recorder(meta.id, meta.equipment, meta.programId, meta.name, meta.eventId, s.hrMax, { meta, samples }, meta.planSlot ?? null);
     if (this.eq === 'treadmill') {
@@ -1616,12 +1959,25 @@ class Hud {
     this.nativeHandledComplete = false;
     this.preRampedIndex = -1;
     this.freePreRampedBlockStart = -1;
+    this.speedDetachedByOverride = false;
     workoutKeepAlive.startWorkout('cardio', {
       title: this.guest ? `Guest · ${this.p.name}` : `Armory Fit · ${this.p.name}`,
       text: 'Starting…',
       startMs: now,
     });
     if (src === 'smart') this.treadLan?.start();
+    if (this.hrAuto && this.isHrAutoEligible()) {
+      const initInc = this.isFreeTread
+        ? this.freestyle.runIncline
+        : (this.p.segments.find((g) => g.kind === 'steady')?.incline ?? this.p.segments[0]?.incline ?? 0);
+      this.hrAuto.updateConfig({ athleteHrMax: s.hrMax }, now);
+      this.hrAuto.resetSession(initInc, bikeFresh() ? live.incline : 0, now);
+      this.lastHrStatus = this.hrAuto.status;
+      this.hrUsedInSession = this.hrAuto.config.enabled;
+      this.syncHrAutoMeta();
+    } else {
+      this.hrUsedInSession = false;
+    }
     this.treadDeck?.resetDedupe();
     this.pushAutoTreadTarget(this.currentTreadSegment(now), { immediate: true, force: true });
     this.syncNativeCardio(true, now);
@@ -1668,6 +2024,11 @@ class Hud {
     this.freePreRampedBlockStart = -1;
     audio.setMetronome(false, null);
     this.releaseErg();
+    if (this.hrAuto) {
+      this.hrAuto.onPause(now);
+      this.lastHrStatus = this.hrAuto.status;
+      this.syncHrAutoMeta();
+    }
     this.releaseAutoTread();
     this.treadLan?.stop();
     this.gps?.setActive(false);
@@ -1694,8 +2055,15 @@ class Hud {
     const src = this.runSource();
     if (src === 'smart') this.treadLan?.start();
     else if (src === 'gps') this.gps?.setActive(true);
-    this.treadDeck?.resetDedupe();
-    this.pushAutoTreadTarget(this.currentTreadSegment(now), { immediate: true, force: true });
+    if (this.hrAuto && this.isHrAutoEligible()) {
+      this.hrAuto.onResume(bikeFresh() ? live.incline : 0, now);
+      this.lastHrStatus = this.hrAuto.status;
+      this.syncHrAutoMeta();
+    }
+    if (this.hrAuto?.status.state !== 'manual_override') {
+      this.treadDeck?.resetDedupe();
+      this.pushAutoTreadTarget(this.currentTreadSegment(now), { immediate: true, force: true });
+    }
     this.syncNativeCardio(true, now);
     this.loop();
   }
@@ -1714,6 +2082,11 @@ class Hud {
       const src = this.runSource();
       if (src === 'smart') this.treadLan?.start();
       else if (src === 'gps') this.gps?.setActive(true);
+      if (this.hrAuto && this.isHrAutoEligible()) {
+        this.hrAuto.onResume(bikeFresh() ? live.incline : 0, now);
+        this.lastHrStatus = this.hrAuto.status;
+        this.syncHrAutoMeta();
+      }
       workoutKeepAlive.startWorkout('cardio', {
         title: this.guest ? `Guest · ${this.p.name}` : `Armory Fit · ${this.p.name}`,
         text: 'Resumed…',
@@ -1721,6 +2094,10 @@ class Hud {
       });
       if (this.freestyle.mode === 'rest') this.toggleFreestyle();
       else {
+        if (this.hrAuto?.status.state !== 'manual_override') {
+          this.treadDeck?.resetDedupe();
+          this.pushAutoTreadTarget(this.currentTreadSegment(now), { immediate: true, force: true });
+        }
         this.syncNativeCardio(true, now);
         this.loop();
       }
@@ -1763,6 +2140,11 @@ class Hud {
       const src = this.runSource();
       if (src === 'smart') this.treadLan?.start();
       else if (src === 'gps') this.gps?.setActive(true);
+      if (this.hrAuto && this.isHrAutoEligible()) {
+        this.hrAuto.onResume(bikeFresh() ? live.incline : 0, now);
+        this.lastHrStatus = this.hrAuto.status;
+        this.syncHrAutoMeta();
+      }
       this.treadDeck?.resetDedupe();
       this.pushAutoTreadTarget(this.currentTreadSegment(now), { immediate: true, force: true });
       this.syncNativeCardio(true, now);
@@ -1773,6 +2155,8 @@ class Hud {
   private async finish(): Promise<void> {
     if (this.finishing) return;
     this.finishing = true;
+    this.closeHrSheet?.();
+    this.closeHrSheet = null;
     const now = Date.now();
     this.engine.finish(now);
     this.guard.disarm();
@@ -1783,6 +2167,11 @@ class Hud {
     this.offRec = null;
     audio.setMetronome(false, null);
     this.releaseErg();
+    if (this.hrAuto) {
+      this.hrAuto.onPause(now);
+      this.lastHrStatus = this.hrAuto.status;
+      this.syncHrAutoMeta();
+    }
     this.releaseAutoTread();
     this.pauseCtl?.close();
     this.pauseCtl?.closeDone();
@@ -1801,12 +2190,15 @@ class Hud {
 
   private async discardActive(): Promise<void> {
     if (this.timer) { clearInterval(this.timer); this.timer = null; }
+    this.closeHrSheet?.();
+    this.closeHrSheet = null;
     this.engine.finish(Date.now());
     this.guard.dispose();
     this.offRec?.();
     this.offRec = null;
     audio.setMetronome(false, null);
     this.releaseErg();
+    this.hrAuto?.onPause(Date.now());
     this.releaseAutoTread();
     this.pauseCtl?.close();
     this.pauseCtl?.closeDone();
@@ -1976,6 +2368,13 @@ class Hud {
           }
           if (st.haptics) buzz(isEaseDown ? [120, 70, 120] : [220, 80, 220]);
         }
+        if (loc.seg?.incline != null && this.hrAuto && this.isHrAutoEligible()) {
+          this.hrAuto.notifyCommandedIncline(loc.seg.incline, bikeFresh() ? live.incline : 0, now, {
+            trackUsage: loc.seg.kind === 'steady',
+            resetUsageIfIdle: loc.seg.kind === 'steady',
+          });
+          this.lastHrStatus = this.hrAuto.status;
+        }
       }
       this.lastIndex = loc.index;
       this.lockSince = null;
@@ -2005,6 +2404,93 @@ class Hud {
       : isTread && src === 'gps'
         ? mphS
         : (!bike ? 0 : needleMs <= 0 ? (live.spd / 1.609344) : this.spdAvg.value(now, needleMs) ?? 0);
+
+    // Smart Treadmill: shared belt-start auto-retry + HR Auto-Incline (eligible programs only)
+    if (isTread && src === 'smart' && this.treadDeck) {
+      const liveMphRaw = bike ? (live.spd / 1.609344) : 0;
+      const liveIncRaw = bike ? live.incline : 0;
+      const beltMoving = bike && liveMphRaw >= 0.45;
+      this.treadDeck.tickBeltStart(beltMoving, running, now, (applied) => {
+        if (applied.incline != null && this.hrAuto && this.isHrAutoEligible()) {
+          const curSeg = this.currentTreadSegment(Date.now());
+          const isHrPhase = this.isFreeTread ? this.freestyle.mode === 'run' : curSeg?.kind === 'steady';
+          this.hrAuto.notifyCommandedIncline(applied.incline, liveIncRaw, Date.now(), {
+            trackUsage: isHrPhase,
+            resetUsageIfIdle: isHrPhase,
+          });
+        }
+      });
+      if (this.hrAuto && this.isHrAutoEligible()) {
+        const phaseEligible = this.isFreeTread
+          ? this.freestyle.mode === 'run'
+          : seg?.kind === 'steady';
+        const standbyLabel = !running
+          ? (this.engine.state === 'paused' ? 'PAUSED' : 'READY')
+          : this.isFreeTread
+            ? 'REST'
+            : (seg?.label || 'HOLD');
+        const hrRes = this.hrAuto.tick({
+          nowMs: now,
+          running,
+          phaseEligible,
+          standbyLabel,
+          autoTreadOnline: this.isAutoTreadActive(),
+          targetPending: this.treadDeck.hasPendingTarget(),
+          bikeFresh: bike,
+          liveMph: liveMphRaw,
+          liveInclinePct: liveIncRaw,
+          hrBpm: hrNow ?? 0,
+          hrFresh: hrFresh(now),
+        });
+        this.lastHrStatus = hrRes.status;
+        if (hrRes.status.active) this.hrUsedInSession = true;
+        if (hrRes.action.type === 'nudge') {
+          const nextInc = hrRes.action.nextInclinePct;
+          const delta = hrRes.action.deltaPct;
+          void this.treadDeck.applyTarget(null, nextInc, {
+            immediate: true,
+            force: true,
+            running: true,
+            beltMoving,
+            retryOnBeltStart: false,
+          }).then((ok) => {
+            if (this.dead || !this.hrAuto) return;
+            const tDone = Date.now();
+            if (ok) {
+              const curNow = this.currentTreadSegment(tDone);
+              const phaseOkNow = this.isFreeTread ? this.freestyle.mode === 'run' : curNow?.kind === 'steady';
+              const stillEligible = this.engine.state === 'running'
+                && this.hrAuto.config.enabled
+                && this.hrAuto.status.state !== 'manual_override'
+                && phaseOkNow;
+              if (!stillEligible) {
+                this.hrAuto.revertNudgeFailed(tDone);
+                this.lastHrStatus = this.hrAuto.status;
+                if (this.engine.state === 'running' && !phaseOkNow && curNow) {
+                  this.pushAutoTreadTarget(curNow, { immediate: true, force: true });
+                }
+                return;
+              }
+              this.hrAuto.confirmNudgeApplied(nextInc, tDone);
+              this.lastHrStatus = this.hrAuto.status;
+              this.applyHudLiveIncline(nextInc, tDone);
+              toast(`HR Auto ${delta > 0 ? '↑' : '↓'} ${nextInc.toFixed(1)}% grade`);
+            } else {
+              this.hrAuto.revertNudgeFailed(tDone);
+              this.lastHrStatus = this.hrAuto.status;
+            }
+          });
+        } else if (hrRes.action.type === 'console_override') {
+          const phys = hrRes.action.physicalInclinePct;
+          this.releaseAutoTread();
+          this.applyHudLiveIncline(phys, now);
+          toast(`Console incline changed to ${phys.toFixed(1)}% — HR Auto paused`);
+        } else if (hrRes.action.type === 'belt_restart_resync' && !this.treadDeck.hasPendingTarget()) {
+          this.treadDeck.resetDedupe();
+          this.pushAutoTreadTarget(this.currentTreadSegment(now), { immediate: true, force: true });
+        }
+      }
+    }
 
     const isErgSeg = seg?.watts != null;
     const isTreadSeg = seg?.mph != null;
@@ -2093,10 +2579,11 @@ class Hud {
       this.lastSvc = now;
       const hr = hrFresh() ? live.hr : 0;
       const incNow = src === 'manual' ? this.resolveManualPace(Math.floor(elapsed)).inclinePct : live.incline;
+      const hrAutoTag = this.isHrAutoEligible() && this.lastHrStatus?.active ? ` · ${this.lastHrStatus.pillText}` : '';
       const svcBody = this.eq === 'treadmill'
         ? (src === 'gps'
             ? `${mmss(elapsed)} · ${((this.rec?.lastDist ?? 0) / 1609.344).toFixed(2)} mi · ${mphS.toFixed(1)} mph · ${hr || '--'} BPM`
-            : `${mmss(elapsed)} · ${mphS.toFixed(1)} mph · ${incNow.toFixed(1)}% · ${hr || '--'} BPM`)
+            : `${mmss(elapsed)} · ${mphS.toFixed(1)} mph · ${incNow.toFixed(1)}% · ${hr || '--'} BPM${hrAutoTag}`)
         : `${mmss(elapsed)} · ${Math.round(wS)} W · ${hr || '--'} BPM`;
       workoutKeepAlive.updateWorkout('cardio', { title: `Armory Fit · ${this.p.name}`, text: svcBody });
     }
@@ -2225,10 +2712,12 @@ class Hud {
       e.tnPace.hidden = !treadModel.paceText;
       e.tnGradeWrap.hidden = src === 'gps';
       const gradeVal = shown?.incline ?? 0;
+      const hrActiveNow = this.isHrAutoEligible() && this.lastHrStatus?.active === true;
       e.tnGrade.textContent = `${gradeVal.toFixed(1)}%`;
       e.tnGradeWrap.classList.toggle('ok', treadModel.gradeState === 'ok');
-      e.tnGradeWrap.classList.toggle('warn', treadModel.gradeState === 'warn');
+      e.tnGradeWrap.classList.toggle('warn', !hrActiveNow && treadModel.gradeState === 'warn');
       this.paintAutoTreadPill();
+      paintHrAutoBar(e.tnHrAuto, this.lastHrStatus, this.isHrAutoEligible());
       e.tnProgFill.style.width = isTreadFree && (!isFreeRestTimed || ready)
         ? (ready ? '0.0%' : '100.0%')
         : `${treadModel.blockProgressPct.toFixed(1)}%`;
@@ -2359,7 +2848,10 @@ class Hud {
     // metrics
     e.hr.textContent = hr ? String(hr) : '--';
     const hz = hr ? hrZone(hr, st.hrMax) : null;
-    e.hrSub.textContent = hz ? `Z${hz.z} · ${Math.round(hz.pct * 100)}%` : 'bpm';
+    const hrAutoActive = this.isHrAutoEligible() && this.lastHrStatus?.active === true;
+    e.hrSub.textContent = hz
+      ? (hrAutoActive ? `Z${hz.z} · ${this.lastHrStatus!.minBpm}–${this.lastHrStatus!.maxBpm}` : `Z${hz.z} · ${Math.round(hz.pct * 100)}%`)
+      : (hrAutoActive ? `tgt ${this.lastHrStatus!.minBpm}–${this.lastHrStatus!.maxBpm}` : 'bpm');
     e.mHr.style.setProperty('--c', hz ? ZONE_COLOR[hz.z] : '#8a94a3');
     const distM = this.rec?.lastDist ?? 0;
     const avgMph = elapsed > 0 && distM > 0 ? (distM / elapsed) * 2.236936 : 0;
@@ -2397,7 +2889,7 @@ class Hud {
           : wbCadSub;
         e.mW.dataset.level = cue.level;
         e.mCad.dataset.level = running && bike && shown?.incline != null
-          ? (Math.abs(inc - shown.incline) >= 0.5 ? 'warn' : 'ok')
+          ? (Math.abs(inc - shown.incline) >= 0.5 ? (hrAutoActive ? 'idle' : 'warn') : 'ok')
           : 'idle';
       }
     } else {
@@ -2506,7 +2998,10 @@ class Hud {
       } else {
         const gs = this.gateState;
         const hrGateLimit = gs?.waiting && !gs.timerOnly ? gs.hrLimit : null;
-        const wbSig = `${this.engine.state}|${index}|${e.ph.textContent}|${e.tag.textContent}|${e.cd.textContent}|${targetText}|${cue.level}|${hrGateLimit ?? ''}|${this.wbProfileSegs.length}`;
+        const hrWbSig = hrAutoActive && this.lastHrStatus
+          ? `${this.lastHrStatus.state}:${this.lastHrStatus.commandedInclinePct}:${this.lastHrStatus.wallboardLabel}`
+          : '';
+        const wbSig = `${this.engine.state}|${index}|${e.ph.textContent}|${e.tag.textContent}|${e.cd.textContent}|${targetText}|${cue.level}|${hrGateLimit ?? ''}|${this.wbProfileSegs.length}|${hrWbSig}`;
         const nowMs = Date.now();
         if (wbSig !== this.lastWbSig || nowMs - this.lastWbPushAt >= 1000) {
           this.lastWbSig = wbSig;
@@ -2627,6 +3122,17 @@ class Hud {
             avgHr: Math.round(this.rec?.avgHr ?? 0),
             maxHr: Math.round(this.rec?.meta.maxHr ?? 0),
             hrGateLimit,
+            hrAuto: hrAutoActive && this.lastHrStatus
+              ? {
+                  active: true,
+                  state: this.lastHrStatus.state,
+                  minBpm: this.lastHrStatus.minBpm,
+                  maxBpm: this.lastHrStatus.maxBpm,
+                  targetInclinePct: this.lastHrStatus.commandedInclinePct,
+                  label: this.lastHrStatus.wallboardLabel,
+                  tone: this.lastHrStatus.wallboardTone,
+                }
+              : null,
             hrZones: mc.hrZones,
             ...(mc.repSplits ? { repSplits: mc.repSplits } : {}),
             ...(mc.z2Stats ? { z2Stats: mc.z2Stats } : {}),
@@ -2811,7 +3317,11 @@ class Hud {
       : this.engine.segments(this.engine.elapsed(Date.now()));
     const reps = repStats(finalSegs, rec.samples);
     const note = repNote(reps);
-    if (note && !this.guest) { meta.notes = note; void putMeta(meta); }
+    const hrNote = this.hrAuto && this.hrUsedInSession && this.lastHrStatus
+      ? formatHrAutoSummaryNote(this.lastHrStatus, true)
+      : '';
+    const combinedNote = [note, hrNote].filter(Boolean).join(' · ');
+    if (combinedNote && !this.guest) { meta.notes = combinedNote; void putMeta(meta); }
     const avgCad = rec.samples.length ? rec.samples.reduce((a, x) => a + x.cad, 0) / rec.samples.length : 0;
     let stats: [string, string][];
     if (this.eq === 'treadmill') {
@@ -2822,11 +3332,23 @@ class Hud {
       const incSamps = rec.samples.filter((x) => x.inc !== undefined);
       const avgInc = incSamps.length ? incSamps.reduce((a, x) => a + (x.inc ?? 0), 0) / incSamps.length : 0;
       const elevFt = computeRuckVertGainFt(rec.samples);
+      const hrBandStat: [string, string][] = this.hrAuto && this.hrUsedInSession && this.lastHrStatus
+        ? (() => {
+            const aero = computeRuckAerobicStats(rec.samples, getSettings().hrMax, {
+              minBpm: this.lastHrStatus!.minBpm,
+              maxBpm: this.lastHrStatus!.maxBpm,
+            });
+            return aero.z2HrPct != null
+              ? [['IN TARGET HR', `${aero.z2HrPct}% (${this.lastHrStatus!.minBpm}–${this.lastHrStatus!.maxBpm})`]]
+              : [];
+          })()
+        : [];
       stats = [
         ['AVG SPEED', `${avgMph.toFixed(1)} mph`],
         ['AVG PACE', `${paceStr} /mi`],
         ['DISTANCE', `${(distM / 1609.344).toFixed(2)} mi`],
         ...(hasGps ? [] : [['AVG INCLINE', `${avgInc.toFixed(1)}%`] as [string, string]]),
+        ...hrBandStat,
         ['ELEV GAIN', `${elevFt} ft`],
         ['AVG HR', meta.avgHr ? `${Math.round(meta.avgHr)}` : '--'],
         ['MAX HR', meta.maxHr ? `${Math.round(meta.maxHr)}` : '--'],

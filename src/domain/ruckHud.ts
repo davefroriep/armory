@@ -1,5 +1,6 @@
 import type { Sample } from '../types';
 import { M_PER_MILE, fmtMiles, fmtPace, paceSecPerMile } from './gps';
+import type { HrInclineStatus } from './hrIncline';
 import { CORRIDOR_MPH, OVERSHOOT_MPH, type Cue, type CueLevel, type GaugeModel } from './pacer';
 import type { RuckTarget } from './ruckTarget';
 import { DEFAULT_HR_MAX } from '../ui/hr';
@@ -110,15 +111,21 @@ export interface RuckAerobicStats {
   hrDriftPct: number | null;
 }
 
-/** Computes Zone 2 HR compliance (60–75% HRmax) and first-vs-second half speed/HR aerobic drift once >= 10 min. */
-export function computeRuckAerobicStats(samples: readonly Sample[], hrMax: number): RuckAerobicStats {
+/** Computes Zone 2 (or custom HR-band) compliance and first-vs-second half speed/HR aerobic drift once >= 10 min. */
+export function computeRuckAerobicStats(
+  samples: readonly Sample[],
+  hrMax: number,
+  hrBand?: { minBpm: number; maxBpm: number } | null,
+): RuckAerobicStats {
   const validHr = samples.filter((s) => s.hr > 30);
   const maxBpm = Math.max(100, hrMax || DEFAULT_HR_MAX);
   let z2HrPct: number | null = null;
   if (validHr.length >= 10) {
-    const lo = maxBpm * 0.60;
-    const hi = maxBpm * 0.75;
-    const inZ2 = validHr.filter((s) => s.hr >= lo && s.hr < hi).length;
+    const lo = hrBand ? hrBand.minBpm : maxBpm * 0.60;
+    const hi = hrBand ? hrBand.maxBpm : maxBpm * 0.75;
+    const inZ2 = hrBand
+      ? validHr.filter((s) => s.hr >= lo && s.hr <= hi).length
+      : validHr.filter((s) => s.hr >= lo && s.hr < hi).length;
     z2HrPct = Math.round((inZ2 / validHr.length) * 100);
   }
 
@@ -215,11 +222,16 @@ export function computeRuckHudModel(args: {
   vertGainFt: number;
   z2HrPct: number | null;
   lastSplit: RuckMileSplit | null;
+  effectiveIncline?: number | null;
+  hrAutoStatus?: HrInclineStatus | null;
 }): RuckHudModel {
   const {
     target, bodyWeightKg, state, elapsedSec, mph, liveIncline, bikeFresh,
     distM, cadenceSpm, gpsStatus, gpsAccM, vertGainFt, z2HrPct, lastSplit,
+    effectiveIncline, hrAutoStatus,
   } = args;
+  const effIncline = effectiveIncline !== undefined ? effectiveIncline : target.targetIncline;
+  const hrAutoActive = !!(target.mode === 'indoor' && hrAutoStatus?.active);
 
   const isIndoor = target.mode === 'indoor';
   const running = state === 'running';
@@ -349,9 +361,12 @@ export function computeRuckHudModel(args: {
     pillA = target.targetMph != null
       ? `${fmtPace(3600 / target.targetMph)} /mi`
       : mph >= 0.4 ? livePaceText : 'FREE PACE';
-    if (target.targetIncline != null) {
-      const tgt = target.targetIncline.toFixed(1);
-      if (bikeFresh && Math.abs(liveIncline - target.targetIncline) >= 0.5) {
+    if (effIncline != null) {
+      const tgt = effIncline.toFixed(1);
+      if (hrAutoActive) {
+        pillB = bikeFresh && Math.abs(liveIncline - effIncline) < 0.6 ? `✓ ${tgt}% GRADE` : `${tgt}% GRADE`;
+        pillBState = bikeFresh && Math.abs(liveIncline - effIncline) < 0.6 ? 'ok' : 'idle';
+      } else if (bikeFresh && Math.abs(liveIncline - effIncline) >= 0.5) {
         pillB = `SET ${tgt}% GRADE`;
         pillBState = 'warn';
       } else if (bikeFresh) {
@@ -458,15 +473,25 @@ export function computeRuckHudModel(args: {
     coachRightUnit = 'FT VERT';
   }
 
-  const metaParts = [
-    vertGainFt > 0 ? `+${vertGainFt} ft climb` : '',
-    vertRateFtHr > 0 ? `${vertRateFtHr} ft/hr` : '',
-    cadenceSpm > 0 ? `${Math.round(cadenceSpm)} spm` : '',
-    z2HrPct != null ? `Z2 ${z2HrPct}%` : '',
-    !vertGainFt && !cadenceSpm && z2HrPct == null
-      ? (bwPct != null ? `${target.packLb} lb (${bwPct}% BW)` : 'Bodyweight walk')
-      : '',
-  ].filter(Boolean);
+  const hrAlertMeta = hrAutoActive && hrAutoStatus && (
+    hrAutoStatus.state === 'manual_override'
+    || hrAutoStatus.state === 'no_hr'
+    || hrAutoStatus.state === 'at_max'
+    || hrAutoStatus.state === 'at_min'
+  )
+    ? hrAutoStatus.detailText
+    : '';
+  const metaParts = hrAlertMeta
+    ? [hrAlertMeta]
+    : [
+        vertGainFt > 0 ? `+${vertGainFt} ft climb` : '',
+        vertRateFtHr > 0 ? `${vertRateFtHr} ft/hr` : '',
+        cadenceSpm > 0 ? `${Math.round(cadenceSpm)} spm` : '',
+        z2HrPct != null ? `${hrAutoActive ? 'In-band' : 'Z2'} ${z2HrPct}%` : '',
+        !vertGainFt && !cadenceSpm && z2HrPct == null
+          ? (bwPct != null ? `${target.packLb} lb (${bwPct}% BW)` : 'Bodyweight walk')
+          : '',
+      ].filter(Boolean);
 
   return {
     bwPct,

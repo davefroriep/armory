@@ -808,7 +808,7 @@ function buildPhase2ToughRuckSteps(): PlanStep[] {
       ruckSlot(
         `Z2 Incline Ruck (${cfg.midMin}m · ${cfg.packLb} lb)`,
         cfg.midMin,
-        `Indoor Treadmill · ${cfg.midMin}m @ 3.0–3.3 mph · ${cfg.midGrade} grade · ${cfg.packLb} lb pack · steer grade ±1% to hold Z2 HR 120–135 bpm (or swap to Spin Z2 45m if feet feel beat up).`,
+        `Indoor Treadmill · ${cfg.midMin}m @ 3.0–3.3 mph · ${cfg.midGrade} grade · ${cfg.packLb} lb pack · HR Auto-Incline holds Z2 120–135 bpm (or swap to Spin Z2 45m if feet feel beat up).`,
       ),
     ]);
 

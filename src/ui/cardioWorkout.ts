@@ -2,7 +2,7 @@ import { classifyLocalModality, type AnalyticsModality } from '../domain/cardioA
 import { bodyProfile, kcalFromSamples } from '../domain/energy';
 import { fmtPace, paceSecPerMile } from '../domain/gps';
 import { routeFromSamples, routeSvg } from '../domain/route';
-import { computeRuckMileSplits, computeRuckVertGainFt } from '../domain/ruckHud';
+import { computeRuckAerobicStats, computeRuckMileSplits, computeRuckVertGainFt } from '../domain/ruckHud';
 import { RPE_STEPS, rpeLabel } from '../domain/rpe';
 import { hasKey } from '../intervals/api';
 import { allMeta, getMeta, getSamples, metaSaved, putMeta } from '../store/db';
@@ -163,6 +163,17 @@ export function cardioWorkoutScreen(root: HTMLElement, args: string[]): () => vo
         const avgMph = m.seconds > 0 && distM > 0 ? (distM / m.seconds) * 2.236936 : 0;
         const incSamps = samples.filter((x) => x.inc !== undefined);
         const avgInc = incSamps.length ? incSamps.reduce((a, x) => a + (x.inc ?? 0), 0) / incSamps.length : 0;
+        const hrAutoStat: [string, string][] = m.hrAutoMeta && (m.hrAutoMeta.enabled || (m.hrAutoMeta.nudges ?? 0) > 0)
+          ? (() => {
+              const aero = computeRuckAerobicStats(samples, settings.hrMax, {
+                minBpm: m.hrAutoMeta!.minBpm,
+                maxBpm: m.hrAutoMeta!.maxBpm,
+              });
+              return aero.z2HrPct != null
+                ? [['IN TARGET HR', `${aero.z2HrPct}% (${m.hrAutoMeta!.minBpm}–${m.hrAutoMeta!.maxBpm})`]]
+                : [];
+            })()
+          : [];
         statCards = [
           ['TIME', hms(m.seconds)],
           ['DIST', `${distMi.toFixed(2)} mi`],
@@ -170,6 +181,7 @@ export function cardioWorkoutScreen(root: HTMLElement, args: string[]): () => vo
           ['PACE /MI', fmtPace(paceSecPerMile(m.seconds, distM))],
           ...(vertFt > 0 || m.programId === 'ruck' || hasGps ? [['VERT GAIN', `+${vertFt} ft`] as [string, string]] : []),
           ...(hasGps ? [] : [['AVG INCLINE', `${avgInc.toFixed(1)}%`] as [string, string]]),
+          ...hrAutoStat,
           ['AVG HR', avgHr > 0 ? `${avgHr}` : '--'],
           ['MAX HR', maxHr > 0 ? `${maxHr}` : '--'],
           ['CAL', lastKcal > 0 ? `${lastKcal}` : '--'],

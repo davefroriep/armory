@@ -4,6 +4,7 @@ import { bikeFrame, live } from '../ble/telemetry';
 import { calendar } from '../intervals/calendar';
 import { wattsForRpm } from '../domain/airbikeCurve';
 import { fmtPace } from '../domain/gps';
+import { defaultHrInclineEnabledForProgram, type HrInclinePrefs } from '../domain/hrIncline';
 import { arrange, moveProgram, restoreOrder, toggleHidden } from '../domain/library';
 import {
   applyProgramPhaseOverrides, clampProgramTarget, defaultProgramTarget, effectiveProgramTarget,
@@ -29,6 +30,7 @@ function programCard(
   guest: boolean,
   todayPick?: string,
   last?: WorkoutMeta,
+  hrAutoPrefs?: HrInclinePrefs | null,
 ): string {
   const p = applyProgramPhaseOverrides(
     raw,
@@ -45,6 +47,9 @@ function programCard(
     chips.push(`${targetWatts(w)} W${w.rpm != null ? ` · ~${fmtRpm(w.rpm)} RPM` : ''}`);
   } else if (w?.rpm != null) {
     chips.push(`${fmtRpm(w.rpm)}${w.allOut ? '+' : ''} RPM${w.allOut ? '' : ` · ${targetWatts(w)} W`}`);
+  }
+  if (!guest && hrAutoPrefs && defaultHrInclineEnabledForProgram(raw)) {
+    chips.push(`HR Auto ${hrAutoPrefs.minBpm}–${hrAutoPrefs.maxBpm}`);
   }
   if (work && p.zone === 'Z5') chips.push(`${fmtDur(work)} Z5`);
   const plannedMi = eq === 'treadmill' ? plannedDistanceMiles(p) : 0;
@@ -201,11 +206,12 @@ function bikeEquipmentScreen(root: HTMLElement, eq: 'airbike' | 'spin' | 'treadm
     for (const r of rides) if (r.programId && !lastByProg.has(r.programId)) lastByProg.set(r.programId, r);
     const gated = st.recoveryMode === 'gated';
     const n = arranged.visible.length;
+    const hrPrefs = eq === 'treadmill' && st.runSource === 'smart' ? st.hrInclinePrefs : null;
     const list = editing && !guest
       ? arranged.visible.map((p, i) => editRow(p, i, n)).join('')
       : arranged.visible.map((p) => {
           const pick = todaySlotById.get(p.id);
-          return programCard(eq, p, !!pick, st.programTargets, st.programPhaseOverrides, gated, guest, pick, lastByProg.get(p.id));
+          return programCard(eq, p, !!pick, st.programTargets, st.programPhaseOverrides, gated, guest, pick, lastByProg.get(p.id), hrPrefs);
         }).join('');
     const hid = arranged.hidden.length
       ? `<details class="hid" ${editing ? 'open' : ''}><summary>HIDDEN · ${arranged.hidden.length}</summary>${arranged.hidden.map(hiddenRow).join('')}</details>`
