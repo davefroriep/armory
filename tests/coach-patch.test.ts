@@ -4,7 +4,9 @@ import { describe, expect, it } from 'vitest';
 import {
   PHASE1_DISNEY_10K_PLAN,
   PHASE1_PLAN,
+  PHASE2_TOUGH_RUCK_PLAN,
   applyPlanOverrides,
+  defaultQueueState,
   planById,
   projectPlan,
   registerCustomPlans,
@@ -718,5 +720,40 @@ describe('Remote Coach Patch Sync (zero-APK config & programming)', () => {
     // Input session untouched
     expect(base.exs).toHaveLength(2);
     expect(base.exs[0].exId).toBe('paused-squat');
+  });
+
+  it('live config/coach-patch.json Option B patch mirrors PHASE2_TOUGH_RUCK_PLAN with minBuild 277 and preserves live stepIndex', async () => {
+    const raw = readFileSync(resolve(process.cwd(), 'config/coach-patch.json'), 'utf8');
+    const feed = JSON.parse(raw) as CoachPatchFeed;
+    const optB = feed.patches.find((p) => p.id === '2026-12-31-disney-10k-option-b-sun-dress-v1');
+    expect(optB).toBeDefined();
+    expect(optB?.minBuild).toBe(277);
+    expect(optB?.queuePatch?.planId).toBe('phase2-toughruck');
+    expect(optB?.queuePatch?.stepIndex).toBeUndefined();
+    expect(optB?.queuePatch?.stagedDate).toBeUndefined();
+    expect(optB?.customPlans?.[0]?.steps).toEqual(PHASE2_TOUGH_RUCK_PLAN.steps);
+
+    // Simulating live phone on v0.278 at Step 33 with stale Dec 28 planStepOverrides -> projects Option B cleanly!
+    const h = makeHarness({
+      appliedCoachPatches: feed.patches.filter((p) => p.id !== '2026-12-31-disney-10k-option-b-sun-dress-v1').map((p) => p.id),
+      planStepOverrides: { 36: { title: 'Stale', slots: PHASE2_TOUGH_RUCK_PLAN.steps[36].slots } },
+      queue: {
+        ...defaultQueueState(),
+        planId: 'phase1-disney10k',
+        stepIndex: 33,
+        stagedDate: '2026-12-30',
+      },
+    });
+    const res = await applyCoachPatches(feed, { ...h.deps, todayYmd: () => '2026-12-31', appBuild: () => 278 });
+    expect(res.applied.map((p) => p.id)).toEqual(['2026-12-31-disney-10k-option-b-sun-dress-v1']);
+    const after = h.getState();
+    expect(after.queue.planId).toBe('phase2-toughruck');
+    expect(after.queue.stepIndex).toBe(33);
+    expect(after.planStepOverrides).toEqual({});
+    const proj = projectPlan(after.customPlans[0], after.queue, '2026-12-31', 0);
+    expect(proj[33].date).toBe('2026-12-31');
+    expect(proj[36].date).toBe('2027-01-03');
+    expect(proj[41].date).toBe('2027-01-08');
+    expect(proj[43].date).toBe('2027-01-11');
   });
 });

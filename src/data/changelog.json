@@ -1,5 +1,14 @@
 [
   {
+    "tag": "v0.279",
+    "date": "2026-12-31",
+    "title": "Option B Disney 10K Taper & Auto-Staged Pinned Sunday Workouts",
+    "changes": [
+      "Pinned Taper Run #2 (35m Outdoor GPS Dress Rehearsal) onto Sunday, Jan 3 with Monday, Jan 4 as your full rest day so Final Lower stays on Thu Dec 31, Disney 10K stays locked on Fri Jan 8, and Phase 2 Tough Ruck Wk 1 stays locked on Mon Jan 11.",
+      "Fixed rolling queue advancement so pinned Sunday dates (Sun Jan 3 Dress Rehearsal and Sun Apr 18 Tough Ruck Boston Race Day) stage directly onto Sunday automatically after Saturday's session instead of skipping to Monday."
+    ]
+  },
+  {
     "tag": "v0.278",
     "date": "2026-12-31",
     "title": "Hands-Off HR Auto-Incline for Smart Treadmill & Indoor Ruck",

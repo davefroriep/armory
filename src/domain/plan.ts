@@ -695,19 +695,19 @@ function buildPhase2ToughRuckSteps(): PlanStep[] {
     });
   };
 
-  // Steps 33–41: live Dec 28 Disney 10K peak taper baked in cleanly (Dec 30 – Fri Jan 8, 2027)
+  // Steps 33–41: Option B Disney 10K peak taper (Thu Dec 31 Final Lower → Sun Jan 3 Outdoor Dress Rehearsal → Mon Jan 4 Rest → Fri Jan 8 Race Day)
   pushStep(6, 3, 'Wk 6 · Day 3 — Final Lower (Lower 2 Trimmed)', [
-    strengthSlot(6, 3, 'Lower 2', 'FINAL LOWER LIFT (9d out) · Deadlift 2×5 @ 275–295 (RPE 6.5–7) · skip Split Squats · light 2×10 calves · 2×10 Cable Crunch (~30m).', 30),
+    strengthSlot(6, 3, 'Lower 2', 'FINAL LOWER LIFT (8d out) · Deadlift 2×5 @ 275–295 (RPE 6.5–7) · skip Split Squats · light 2×10 calves · 2×10 Cable Crunch (~30m).', 30),
   ]);
   pushStep(6, 4, 'Wk 6 · Day 4 — Taper Run #1 · Galloway 3:1 (30m)', [
-    runSlot('tread-galloway-3-1-30', 'Galloway 3:1 (30m)', 30, 'Taper Run #1 (Treadmill) · 6 × (3:00/1:00) · cap HR < 158 (5.0–5.2 mph on 3:1 or 2:1 @ 5.5).'),
+    runSlot('tread-galloway-3-1-30', 'Galloway 3:1 (30m)', 30, 'Taper Run #1 (Treadmill) · 6 × (3:00/1:00) · cap HR < 158 (5.0–5.2 mph on 3:1 or 2:1 @ 5.5) · includes last-rest T101 0%→1% deck check.'),
   ]);
   pushStep(7, 1, 'Wk 7 · Day 1 — Upper 1 (Taper)', [
     strengthSlot(7, 1, 'Upper 1', 'Holiday taper · 2 crisp working sets/ex @ RPE 7 (275×5, 5 bench · zero AMRAP grind · ~30m).', 30),
   ]);
   pushStep(7, 2, 'Wk 7 · Day 2 — Taper Run #2 · Dress Rehearsal (35m)', [
-    runSlot('tread-galloway-3-1-35', 'Galloway 3:1 Dress (35m)', 35, 'Taper Run #2 · Outdoor GPS in daylight (swap w/ Sun if needed) · 8 × (3:00/1:00) · race shoes, kit & sodium · cap HR < 160.'),
-  ]);
+    runSlot('tread-galloway-3-1-35', 'Galloway 3:1 Dress (35m)', 35, 'Taper Run #2 · Outdoor GPS in daylight (Sun Jan 3) · 8 × (3:00/1:00) · race shoes, kit & sodium · cap HR < 160.'),
+  ], '2027-01-03');
   pushStep(7, 3, 'Wk 7 · Day 3 — Full Rest (Optional 15m Walk)', [
     runSlot('tread-free', 'Rest Day (Optional 15m Walk)', 15, 'Absorb Dress Rehearsal · tap ⋯ → Remove workout for full rest (keeps Tue–Fri locked) or log an easy 15m walk.'),
   ]);
@@ -923,6 +923,7 @@ export function planById(planId?: string | null): RollingPlan {
 export interface PlanStepOverride {
   title?: string;
   slots: PlanSlot[];
+  fixedDate?: string;
 }
 
 /** Returns a RollingPlan with any remote coach step overrides applied immutably. */
@@ -939,6 +940,7 @@ export function applyPlanOverrides(
     return {
       ...st,
       ...(typeof ov.title === 'string' && ov.title.trim() ? { title: ov.title.trim() } : {}),
+      ...(typeof ov.fixedDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(ov.fixedDate) ? { fixedDate: ov.fixedDate } : {}),
       slots: ov.slots.map((sl) => ({ ...sl })),
     };
   });
@@ -1275,7 +1277,10 @@ export function reconcileQueue(args: {
       }
     }
     const nextBase = maxResolvedDate < today ? today : tomorrow;
-    stagedDate = stepIndex < plan.steps.length ? nextTrainingDate(nextBase, restDay) : null;
+    const nextStep = plan.steps[stepIndex];
+    stagedDate = nextStep
+      ? (nextStep.fixedDate && nextStep.fixedDate >= nextBase ? nextStep.fixedDate : nextTrainingDate(nextBase, restDay))
+      : null;
   }
 
   // Detect passive overnight rollovers for slots/carry-overs/extras that were scheduled strictly before today
@@ -1538,11 +1543,9 @@ export function projectPlan(plan: RollingPlan, state: QueueState, today: string,
       continue;
     }
 
-    cursor = step.fixedDate
-      ? step.fixedDate
-      : cursor === null
-        ? nextTrainingDate(shiftYmd(today, 1), restDay)
-        : nextTrainingDate(shiftYmd(cursor, 1), restDay);
+    const anchor: string = cursor ?? today;
+    const nextAuto: string = nextTrainingDate(shiftYmd(anchor, 1), restDay);
+    cursor = step.fixedDate && step.fixedDate > anchor ? step.fixedDate : nextAuto;
     const slotDates = resolvedDates.map((d, si) => carryMap.get(slotKey(i, si)) ?? d ?? cursor);
     out.push({ step, status: 'upcoming', date: cursor, slotDone, slotStates, slotDates });
   }

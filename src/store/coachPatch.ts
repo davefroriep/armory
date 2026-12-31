@@ -648,6 +648,7 @@ export async function applyCoachPatches(
         if (!Number.isInteger(idx) || idx < 0 || !ov || !Array.isArray(ov.slots) || ov.slots.length === 0) continue;
         nextOverrides[idx] = {
           ...(typeof ov.title === 'string' && ov.title.trim() ? { title: ov.title.trim() } : {}),
+          ...(typeof ov.fixedDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(ov.fixedDate) ? { fixedDate: ov.fixedDate } : {}),
           slots: ov.slots.map((sl) => ({ ...sl })),
         };
         mutatedSettings = true;

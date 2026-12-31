@@ -3,7 +3,7 @@ import {
   PHASE1_DISNEY_10K_PLAN, PHASE1_PLAN, PHASE2_TOUGH_RUCK_PLAN, UPPER1_FINISH_ITEMS, activityMatchesSlot, applyPlanOverrides,
   buildWeekGlimpse, defaultQueueState, fmtWeekLabel, fmtWeekSpan, isLiftItem, modalityOf, planById, projectPlan,
   reconcileQueue, shiftYmd, slotKey, sortStripModalities, todayItemsFromQueue,
-  type ExtraWorkout, type PlanStepOverride, type StripModality, type WeekDayCell,
+  type ExtraWorkout, type PlanStepOverride, type QueueState, type StripModality, type WeekDayCell,
 } from '../src/domain/plan';
 import { programById } from '../src/domain/programs';
 import { build20261221Disney10kMigration } from '../src/intervals/calendar';
@@ -1223,5 +1223,64 @@ describe('local rolling schedule & queue reconciliation', () => {
     expect(PHASE2_EXERCISE_CAMS['leg-extension']).toEqual(['Leg Machine Cam']);
     expect(PHASE2_EXERCISE_CAMS['cable-lateral-raise']).toEqual(['Rack Cam']);
     expect(PHASE2_EXERCISE_CAMS['cable-curl']).toEqual(['Rack Cam']);
+  });
+
+  it('Option B Disney 10K taper + reconcileQueue honors fixedDate on Sunday (Sun Jan 3 Dress Rehearsal & Sun Apr 18 Tough Ruck Boston)', () => {
+    const plan = planById('phase2-toughruck');
+    let q: QueueState = {
+      ...defaultQueueState(),
+      planId: plan.id,
+      stepIndex: 33,
+      stagedDate: '2026-12-30',
+    };
+
+    // Missed Wed Dec 30 -> opens on Thu Dec 31: Final Lower rolls to Thu 12/31, Dress Rehearsal stays pinned Sun Jan 3, Race Day stays Fri Jan 8!
+    const projThu = projectPlan(plan, q, '2026-12-31', 0);
+    expect(projThu[33].date).toBe('2026-12-31'); // Thu: Final Lower
+    expect(projThu[34].date).toBe('2027-01-01'); // Fri: Taper Run #1 (30m)
+    expect(projThu[35].date).toBe('2027-01-02'); // Sat: Upper 1 Taper
+    expect(projThu[36].date).toBe('2027-01-03'); // Sun: Outdoor GPS Dress Rehearsal (35m, fixedDate)
+    expect(projThu[37].date).toBe('2027-01-04'); // Mon: Full Rest (Optional 15m Walk)
+    expect(projThu[38].date).toBe('2027-01-05'); // Tue: Upper 2 Light Taper
+    expect(projThu[39].date).toBe('2027-01-06'); // Wed: Taper Run #3 Shakeout (20m)
+    expect(projThu[40].date).toBe('2027-01-07'); // Thu: Travel / Expo
+    expect(projThu[41].date).toBe('2027-01-08'); // Fri: Disney 10K Race Day
+    expect(projThu[42].date).toBe('2027-01-09'); // Sat: Post-Disney Recovery
+    expect(projThu[43].date).toBe('2027-01-11'); // Mon: Phase 2 Wk 1 Day 1
+
+    // Completing Sat Jan 2 Upper 1 (Step 35) must auto-stage Step 36 onto Sun Jan 3 even with restDay = 0!
+    q = {
+      ...q,
+      stepIndex: 35,
+      stagedDate: '2027-01-02',
+      completedSlots: [0],
+      completedSlotDates: { 0: '2027-01-02' },
+    };
+    q = reconcileQueue({ plan, state: q, today: '2027-01-02', tomorrow: '2027-01-03', restDay: 0 }).nextState;
+    expect(q.stepIndex).toBe(36);
+    expect(q.stagedDate).toBe('2027-01-03');
+
+    // Completing Sun Jan 3 Dress Rehearsal advances cleanly onto Mon Jan 4 Full Rest (Step 37)
+    q = {
+      ...q,
+      completedSlots: [0],
+      completedSlotDates: { 0: '2027-01-03' },
+    };
+    q = reconcileQueue({ plan, state: q, today: '2027-01-03', tomorrow: '2027-01-04', restDay: 0 }).nextState;
+    expect(q.stepIndex).toBe(37);
+    expect(q.stagedDate).toBe('2027-01-04');
+
+    // Same root-cause fix for Tough Ruck Boston: completing Sat Apr 17 Expo (Step 126) auto-stages Sun Apr 18 Race Day (Step 127)!
+    const expoDone: QueueState = {
+      ...defaultQueueState(),
+      planId: plan.id,
+      stepIndex: 126,
+      stagedDate: '2027-04-17',
+      completedSlots: [0],
+      completedSlotDates: { 0: '2027-04-17' },
+    };
+    const raceStaged = reconcileQueue({ plan, state: expoDone, today: '2027-04-17', tomorrow: '2027-04-18', restDay: 0 }).nextState;
+    expect(raceStaged.stepIndex).toBe(127);
+    expect(raceStaged.stagedDate).toBe('2027-04-18');
   });
 });

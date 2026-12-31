@@ -3290,6 +3290,2170 @@
       "queuePatch": {
         "planId": "phase2-toughruck"
       }
+    },
+    {
+      "id": "2026-12-31-disney-10k-option-b-sun-dress-v1",
+      "minBuild": 277,
+      "expiresAfter": "2027-01-10",
+      "label": "Locked Option B Disney 10K taper (Thu Final Lower · Sun Jan 3 Outdoor Dress Rehearsal · Mon Jan 4 Rest · Fri Jan 8 Race Day)",
+      "customPlans": [
+        {
+          "id": "phase2-toughruck",
+          "title": "Armory Hybrid: Phase 2 → Tough Ruck Boston",
+          "steps": [
+            {
+              "index": 0,
+              "week": 1,
+              "day": 1,
+              "title": "Wk 1 · Day 1 — Lower 1 (Squat + Smith RDL)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — Wk 1 · Day 1 Lower 1",
+                  "description": "Low Bar Squat · Smith RDL · Calf Raise / Cable Crunch (~60% ramp).",
+                  "seconds": 3300
+                }
+              ]
+            },
+            {
+              "index": 1,
+              "week": 1,
+              "day": 2,
+              "title": "Wk 1 · Day 2 — Upper 1 + Z5 #1",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — Wk 1 · Day 2 Upper 1",
+                  "description": "Triceps Iso Primer · Bench / Smith Row · DB OHP / Pull-Up · Lat Raise / Pushdown (~60%).",
+                  "seconds": 2700
+                },
+                {
+                  "equipment": "airbike",
+                  "programId": "v5x3",
+                  "intervalsType": "VirtualRide",
+                  "name": "AirBike Z5 — Classic VO2 5×3",
+                  "description": "5m WU + 5x3m @ 55 RPM (228 W) / 2m easy. Chase HR ≥ 90%.",
+                  "seconds": 1800
+                }
+              ]
+            },
+            {
+              "index": 2,
+              "week": 1,
+              "day": 3,
+              "title": "Wk 1 · Day 3 — Zone 2 Base",
+              "slots": [
+                {
+                  "equipment": "spin",
+                  "programId": "spin-z2",
+                  "intervalsType": "VirtualRide",
+                  "name": "Spin Bike Z2 (45m)",
+                  "description": "Zone 2 Spin: 45m @ 128-130 W (82-88 RPM, HR 122-132 bpm). No impact.",
+                  "seconds": 2700
+                }
+              ]
+            },
+            {
+              "index": 3,
+              "week": 1,
+              "day": 4,
+              "title": "Wk 1 · Day 4 — Lower 2 (Deadlift + Split Squat)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — Wk 1 · Day 4 Lower 2",
+                  "description": "Deadlift · DB Bulgarian Split Squat · Calf Raise / Cable Crunch (~60%).",
+                  "seconds": 3300
+                }
+              ]
+            },
+            {
+              "index": 4,
+              "week": 1,
+              "day": 5,
+              "title": "Wk 1 · Day 5 — Upper 2",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — Wk 1 · Day 5 Upper 2",
+                  "description": "Triceps Iso Primer · Smith OHP / Lat Pulldown · Chest Fly / DB Row · Rear Delt / Curl (~60%).",
+                  "seconds": 2700
+                }
+              ]
+            },
+            {
+              "index": 5,
+              "week": 1,
+              "day": 6,
+              "title": "Wk 1 · Day 6 — Z5 #2 + Ruck",
+              "slots": [
+                {
+                  "equipment": "airbike",
+                  "programId": "b6030",
+                  "intervalsType": "VirtualRide",
+                  "name": "AirBike Z5 — Billat 60/30",
+                  "description": "2x8x(60s @ 56 RPM / 30s float @ 40 RPM). Or 11.5m Z5 Snack.",
+                  "seconds": 1980
+                },
+                {
+                  "equipment": "strength",
+                  "programId": "ruck",
+                  "intervalsType": "Walk",
+                  "name": "Ruck",
+                  "description": "Weekly ruck. Set time or distance, pack weight and indoor/outdoor on the ruck screen.",
+                  "seconds": 1800
+                }
+              ]
+            },
+            {
+              "index": 6,
+              "week": 2,
+              "day": 1,
+              "title": "Wk 2 · Day 1 — Lower 1 (Squat + Smith RDL)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — Wk 2 · Day 1 Lower 1",
+                  "description": "Low Bar Squat · Smith RDL · Calf Raise / Cable Crunch (~65% ramp).",
+                  "seconds": 3300
+                }
+              ]
+            },
+            {
+              "index": 7,
+              "week": 2,
+              "day": 2,
+              "title": "Wk 2 · Day 2 — Upper 1 + Z5 #1",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — Wk 2 · Day 2 Upper 1",
+                  "description": "Triceps Iso Primer · Bench / Smith Row · DB OHP / Pull-Up · Lat Raise / Pushdown (~65%).",
+                  "seconds": 2700
+                },
+                {
+                  "equipment": "airbike",
+                  "programId": "n4x4",
+                  "intervalsType": "VirtualRide",
+                  "name": "AirBike Z5 — Norwegian 4×4",
+                  "description": "5m WU + 4x4m @ 54 RPM (218 W) / 3m easy. Chase HR ≥ 90%.",
+                  "seconds": 1980
+                }
+              ]
+            },
+            {
+              "index": 8,
+              "week": 2,
+              "day": 3,
+              "title": "Wk 2 · Day 3 — Zone 2 Base",
+              "slots": [
+                {
+                  "equipment": "spin",
+                  "programId": "spin-z2",
+                  "intervalsType": "VirtualRide",
+                  "name": "Spin Bike Z2 (45m)",
+                  "description": "Zone 2 Spin: 45m @ 128-130 W (82-88 RPM, HR 122-132 bpm). Final no-impact week.",
+                  "seconds": 2700
+                }
+              ]
+            },
+            {
+              "index": 9,
+              "week": 2,
+              "day": 4,
+              "title": "Wk 2 · Day 4 — Lower 2 (Deadlift + Split Squat)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — Wk 2 · Day 4 Lower 2",
+                  "description": "Deadlift · DB Bulgarian Split Squat · Calf Raise / Cable Crunch (~65%).",
+                  "seconds": 3300
+                }
+              ]
+            },
+            {
+              "index": 10,
+              "week": 2,
+              "day": 5,
+              "title": "Wk 2 · Day 5 — Upper 2",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — Wk 2 · Day 5 Upper 2",
+                  "description": "Triceps Iso Primer · Smith OHP / Lat Pulldown · Chest Fly / DB Row · Rear Delt / Curl (~65%).",
+                  "seconds": 2700
+                }
+              ]
+            },
+            {
+              "index": 11,
+              "week": 2,
+              "day": 6,
+              "title": "Wk 2 · Day 6 — Z5 #2 + Ruck",
+              "slots": [
+                {
+                  "equipment": "airbike",
+                  "programId": "v5x3",
+                  "intervalsType": "VirtualRide",
+                  "name": "AirBike Z5 — Classic VO2 5×3",
+                  "description": "5m WU + 5x3m @ 55 RPM (228 W) / 2m easy. Or 10.5m express Z5 snack.",
+                  "seconds": 1800
+                },
+                {
+                  "equipment": "strength",
+                  "programId": "ruck",
+                  "intervalsType": "Walk",
+                  "name": "Ruck",
+                  "description": "Weekly ruck. Set time or distance, pack weight and indoor/outdoor on the ruck screen.",
+                  "seconds": 1800
+                }
+              ]
+            },
+            {
+              "index": 12,
+              "week": 3,
+              "day": 1,
+              "title": "Wk 3 · Day 1 — Lower 1 (Squat + Smith RDL)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — Wk 3 · Day 1 Lower 1",
+                  "description": "Low Bar Squat · Smith RDL · Calf Raise / Cable Crunch (~70% ramp).",
+                  "seconds": 3300
+                }
+              ]
+            },
+            {
+              "index": 13,
+              "week": 3,
+              "day": 2,
+              "title": "Wk 3 · Day 2 — Upper 1 + Z5 #1",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — Wk 3 · Day 2 Upper 1",
+                  "description": "Triceps Iso Primer · Bench / Smith Row · DB OHP / Pull-Up · Lat Raise / Pushdown (~70%).",
+                  "seconds": 2700
+                },
+                {
+                  "equipment": "airbike",
+                  "programId": "n4x4",
+                  "intervalsType": "VirtualRide",
+                  "name": "AirBike Z5 — Norwegian 4×4",
+                  "description": "5m WU + 4x4m @ 54 RPM (218 W) / 3m easy. Chase HR ≥ 90%.",
+                  "seconds": 1980
+                }
+              ]
+            },
+            {
+              "index": 14,
+              "week": 3,
+              "day": 3,
+              "title": "Wk 3 · Day 3 — Galloway + Zone 2",
+              "slots": [
+                {
+                  "equipment": "treadmill",
+                  "programId": "tread-galloway-30-90",
+                  "intervalsType": "VirtualRun",
+                  "name": "Treadmill Galloway 30s/90s (20m)",
+                  "description": "FIRST GALLOWAY: 30s easy jog / 90s walk x 8 @ 1.0% incline, 170-180 spm.",
+                  "seconds": 1200
+                },
+                {
+                  "equipment": "spin",
+                  "programId": "spin-z2-25",
+                  "intervalsType": "VirtualRide",
+                  "name": "Spin Bike Z2 (25m)",
+                  "description": "Zone 2 Spin Top-Off: 25m @ 128-130 W (82-88 RPM, HR 122-132 bpm).",
+                  "seconds": 1500
+                }
+              ]
+            },
+            {
+              "index": 15,
+              "week": 3,
+              "day": 4,
+              "title": "Wk 3 · Day 4 — Lower 2 (Deadlift + Split Squat)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — Wk 3 · Day 4 Lower 2",
+                  "description": "Deadlift · DB Bulgarian Split Squat · Calf Raise / Cable Crunch (~70%).",
+                  "seconds": 3300
+                }
+              ]
+            },
+            {
+              "index": 16,
+              "week": 3,
+              "day": 5,
+              "title": "Wk 3 · Day 5 — Upper 2",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — Wk 3 · Day 5 Upper 2",
+                  "description": "Triceps Iso Primer · Smith OHP / Lat Pulldown · Chest Fly / DB Row · Rear Delt / Curl (~70%).",
+                  "seconds": 2700
+                }
+              ]
+            },
+            {
+              "index": 17,
+              "week": 3,
+              "day": 6,
+              "title": "Wk 3 · Day 6 — Z5 #2",
+              "slots": [
+                {
+                  "equipment": "airbike",
+                  "programId": "b6030",
+                  "intervalsType": "VirtualRide",
+                  "name": "AirBike Z5 — Billat 60/30",
+                  "description": "2x8x(60s @ 56 RPM / 30s float @ 40 RPM).",
+                  "seconds": 1980
+                }
+              ]
+            },
+            {
+              "index": 18,
+              "week": 4,
+              "day": 1,
+              "title": "Wk 4 · Day 1 — Lower 1 + Galloway 1:1 (20m)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — Wk 4 · Day 1 Lower 1",
+                  "description": "Low Bar Squat · Smith RDL · Calf Raise / Cable Crunch (~75% ramp · crisp RPE 7-8).",
+                  "seconds": 3300
+                },
+                {
+                  "equipment": "treadmill",
+                  "programId": "tread-galloway-1-1-20",
+                  "intervalsType": "VirtualRun",
+                  "name": "Galloway 1:1 (20m)",
+                  "description": "1:1 intro · 8 × (1:00 jog @ 5.5 mph / 1:00 walk @ 3.1 mph).",
+                  "seconds": 1200
+                }
+              ]
+            },
+            {
+              "index": 19,
+              "week": 4,
+              "day": 2,
+              "title": "Wk 4 · Day 2 — Upper 1",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — Wk 4 · Day 2 Upper 1",
+                  "description": "Triceps Iso Primer · Bench / Smith Row · DB OHP / Pull-Up · Lat Raise / Pushdown (~75%).",
+                  "seconds": 2700
+                }
+              ]
+            },
+            {
+              "index": 20,
+              "week": 4,
+              "day": 3,
+              "title": "Wk 4 · Day 3 — Galloway 1:1 Long (28m)",
+              "slots": [
+                {
+                  "equipment": "treadmill",
+                  "programId": "tread-galloway-1-1-28",
+                  "intervalsType": "VirtualRun",
+                  "name": "Galloway 1:1 (28m)",
+                  "description": "1:1 long · 12 × (1:00 jog @ 5.5 mph / 1:00 walk @ 3.1 mph).",
+                  "seconds": 1680
+                }
+              ]
+            },
+            {
+              "index": 21,
+              "week": 4,
+              "day": 4,
+              "title": "Wk 4 · Day 4 — Lower 2 (Deadlift + Split Squat)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — Wk 4 · Day 4 Lower 2",
+                  "description": "Deadlift · DB Bulgarian Split Squat · Calf Raise / Cable Crunch (~75% · crisp RPE 7-8).",
+                  "seconds": 3300
+                }
+              ]
+            },
+            {
+              "index": 22,
+              "week": 4,
+              "day": 5,
+              "title": "Wk 4 · Day 5 — Upper 2 + Galloway 1:1 (25m)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — Wk 4 · Day 5 Upper 2",
+                  "description": "Triceps Iso Primer · Smith OHP / Lat Pulldown · Chest Fly / DB Row · Rear Delt / Curl (~75%).",
+                  "seconds": 2700
+                },
+                {
+                  "equipment": "treadmill",
+                  "programId": "tread-galloway-1-1-25",
+                  "intervalsType": "VirtualRun",
+                  "name": "Galloway 1:1 (25m)",
+                  "description": "1:1 consolidation · 10 × (1:00 jog @ 5.5 mph / 1:00 walk @ 3.1 mph).",
+                  "seconds": 1500
+                }
+              ]
+            },
+            {
+              "index": 23,
+              "week": 4,
+              "day": 6,
+              "title": "Wk 4 · Day 6 — Z5 (Classic VO2 5×3)",
+              "slots": [
+                {
+                  "equipment": "airbike",
+                  "programId": "v5x3",
+                  "intervalsType": "VirtualRide",
+                  "name": "AirBike Z5 — Classic VO2 5×3",
+                  "description": "5m WU + 5x3m @ 58 RPM / 2m easy. Weekly VO2 stimulus.",
+                  "seconds": 1800
+                }
+              ]
+            },
+            {
+              "index": 24,
+              "week": 5,
+              "day": 1,
+              "title": "Wk 5 · Day 1 — Lower 1 + Galloway 2:1 (25m)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — Wk 5 · Day 1 Lower 1",
+                  "description": "Low Bar Squat · Smith RDL · Calf Raise / Cable Crunch (crisp RPE 7-8).",
+                  "seconds": 3300
+                },
+                {
+                  "equipment": "treadmill",
+                  "programId": "tread-galloway-2-1-25",
+                  "intervalsType": "VirtualRun",
+                  "name": "Galloway 2:1 (25m)",
+                  "description": "2:1 intro · 7 × (2:00 jog @ 5.5 mph / 1:00 walk @ 3.1 mph).",
+                  "seconds": 1500
+                }
+              ]
+            },
+            {
+              "index": 25,
+              "week": 5,
+              "day": 2,
+              "title": "Wk 5 · Day 2 — Upper 1",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — Wk 5 · Day 2 Upper 1",
+                  "description": "Triceps Iso Primer · Bench / Smith Row · DB OHP / Pull-Up · Lat Raise / Pushdown.",
+                  "seconds": 2700
+                }
+              ]
+            },
+            {
+              "index": 26,
+              "week": 5,
+              "day": 3,
+              "title": "Wk 5 · Day 3 — Galloway 2:1 Long (40m)",
+              "slots": [
+                {
+                  "equipment": "treadmill",
+                  "programId": "tread-galloway-2-1-40",
+                  "intervalsType": "VirtualRun",
+                  "name": "Galloway 2:1 Long (40m)",
+                  "description": "2:1 long run · 12 × (2:00 jog @ 5.5 mph / 1:00 walk @ 3.1 mph).",
+                  "seconds": 2400
+                }
+              ]
+            },
+            {
+              "index": 27,
+              "week": 5,
+              "day": 4,
+              "title": "Wk 5 · Day 4 — Lower 2 (Deadlift + Split Squat)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — Wk 5 · Day 4 Lower 2",
+                  "description": "Deadlift · DB Bulgarian Split Squat · Calf Raise / Cable Crunch (crisp RPE 7-8).",
+                  "seconds": 3300
+                }
+              ]
+            },
+            {
+              "index": 28,
+              "week": 5,
+              "day": 5,
+              "title": "Wk 5 · Day 5 — Upper 2 + Galloway 2:1 (30m)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — Wk 5 · Day 5 Upper 2",
+                  "description": "Triceps Iso Primer · Smith OHP / Lat Pulldown · Chest Fly / DB Row · Rear Delt / Curl.",
+                  "seconds": 2700
+                },
+                {
+                  "equipment": "treadmill",
+                  "programId": "tread-galloway-2-1-30",
+                  "intervalsType": "VirtualRun",
+                  "name": "Galloway 2:1 (30m)",
+                  "description": "2:1 consolidation · 9 × (2:00 jog @ 5.5 mph / 1:00 walk @ 3.1 mph).",
+                  "seconds": 1800
+                }
+              ]
+            },
+            {
+              "index": 29,
+              "week": 5,
+              "day": 6,
+              "title": "Wk 5 · Day 6 — Z5 (Norwegian 4×4)",
+              "slots": [
+                {
+                  "equipment": "airbike",
+                  "programId": "n4x4",
+                  "intervalsType": "VirtualRide",
+                  "name": "AirBike Z5 — Norwegian 4×4",
+                  "description": "5m WU + 4x4m @ 58 RPM / 3m easy. Weekly VO2 stimulus.",
+                  "seconds": 1980
+                }
+              ]
+            },
+            {
+              "index": 30,
+              "week": 6,
+              "day": 1,
+              "title": "Wk 6 · Day 1 — Galloway 3:1 (25m) + Lower 1",
+              "slots": [
+                {
+                  "equipment": "treadmill",
+                  "programId": "tread-galloway-3-1-25",
+                  "intervalsType": "VirtualRun",
+                  "name": "Galloway 3:1 (25m)",
+                  "description": "Run FIRST (ideal outdoor GPS test) · 5 × (3:00 jog @ 5.5 mph / 1:00 walk @ 3.1 mph).",
+                  "seconds": 1500
+                },
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — Wk 6 · Day 1 Lower 1",
+                  "description": "Low Bar Squat · Smith RDL · Calf Raise / Cable Crunch (cap 3 crisp sets @ RPE 7, no PRs).",
+                  "seconds": 3000
+                }
+              ]
+            },
+            {
+              "index": 31,
+              "week": 6,
+              "day": 2,
+              "title": "Wk 6 · Day 2 — Galloway 3:1 Peak (48m) + Upper 1",
+              "slots": [
+                {
+                  "equipment": "treadmill",
+                  "programId": "tread-galloway-3-1-48",
+                  "intervalsType": "VirtualRun",
+                  "name": "Galloway 3:1 Peak (48m)",
+                  "description": "KEYSTONE RUN FIRST · 11 × (3:00/1:00 @ 5.5/3.1 mph) · test race shoes, sodium & 1 gel @ ~30m.",
+                  "seconds": 2880
+                },
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — Wk 6 · Day 2 Upper 1",
+                  "description": "Triceps Iso Primer · Bench / Smith Row · DB OHP / Pull-Up · Lat Raise / Pushdown.",
+                  "seconds": 2700
+                }
+              ]
+            },
+            {
+              "index": 32,
+              "week": 6,
+              "day": 3,
+              "title": "Wk 6 · Day 3 — Lower 2 (Trimmed)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — Wk 6 · Day 3 Lower 2",
+                  "description": "Deadlift 2-3×5 @ 275-295 (RPE 6.5-7) · drop/halve Split Squats · light 2×10 calves · Cable Crunch.",
+                  "seconds": 2400
+                }
+              ]
+            },
+            {
+              "index": 33,
+              "week": 6,
+              "day": 3,
+              "title": "Wk 6 · Day 3 — Final Lower (Lower 2 Trimmed)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — Wk 6 · Day 3 Lower 2",
+                  "description": "FINAL LOWER LIFT (8d out) · Deadlift 2×5 @ 275–295 (RPE 6.5–7) · skip Split Squats · light 2×10 calves · 2×10 Cable Crunch (~30m).",
+                  "seconds": 1800
+                }
+              ]
+            },
+            {
+              "index": 34,
+              "week": 6,
+              "day": 4,
+              "title": "Wk 6 · Day 4 — Taper Run #1 · Galloway 3:1 (30m)",
+              "slots": [
+                {
+                  "equipment": "treadmill",
+                  "programId": "tread-galloway-3-1-30",
+                  "intervalsType": "VirtualRun",
+                  "name": "Galloway 3:1 (30m)",
+                  "description": "Taper Run #1 (Treadmill) · 6 × (3:00/1:00) · cap HR < 158 (5.0–5.2 mph on 3:1 or 2:1 @ 5.5) · includes last-rest T101 0%→1% deck check.",
+                  "seconds": 1800
+                }
+              ]
+            },
+            {
+              "index": 35,
+              "week": 7,
+              "day": 1,
+              "title": "Wk 7 · Day 1 — Upper 1 (Taper)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — Wk 7 · Day 1 Upper 1",
+                  "description": "Holiday taper · 2 crisp working sets/ex @ RPE 7 (275×5, 5 bench · zero AMRAP grind · ~30m).",
+                  "seconds": 1800
+                }
+              ]
+            },
+            {
+              "index": 36,
+              "week": 7,
+              "day": 2,
+              "title": "Wk 7 · Day 2 — Taper Run #2 · Dress Rehearsal (35m)",
+              "slots": [
+                {
+                  "equipment": "treadmill",
+                  "programId": "tread-galloway-3-1-35",
+                  "intervalsType": "VirtualRun",
+                  "name": "Galloway 3:1 Dress (35m)",
+                  "description": "Taper Run #2 · Outdoor GPS in daylight (Sun Jan 3) · 8 × (3:00/1:00) · race shoes, kit & sodium · cap HR < 160.",
+                  "seconds": 2100
+                }
+              ],
+              "fixedDate": "2027-01-03"
+            },
+            {
+              "index": 37,
+              "week": 7,
+              "day": 3,
+              "title": "Wk 7 · Day 3 — Full Rest (Optional 15m Walk)",
+              "slots": [
+                {
+                  "equipment": "treadmill",
+                  "programId": "tread-free",
+                  "intervalsType": "VirtualRun",
+                  "name": "Rest Day (Optional 15m Walk)",
+                  "description": "Absorb Dress Rehearsal · tap ⋯ → Remove workout for full rest (keeps Tue–Fri locked) or log an easy 15m walk.",
+                  "seconds": 900
+                }
+              ]
+            },
+            {
+              "index": 38,
+              "week": 7,
+              "day": 4,
+              "title": "Wk 7 · Day 4 — Upper 2 (Light Taper)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — Wk 7 · Day 4 Upper 2",
+                  "description": "Light taper · 2 crisp sets/ex @ RPE 6.5 (~25m, zero grind or soreness).",
+                  "seconds": 1500
+                }
+              ]
+            },
+            {
+              "index": 39,
+              "week": 7,
+              "day": 5,
+              "title": "Wk 7 · Day 5 — Taper Run #3 · Shakeout (20m)",
+              "slots": [
+                {
+                  "equipment": "treadmill",
+                  "programId": "tread-galloway-3-1-20",
+                  "intervalsType": "VirtualRun",
+                  "name": "Galloway 3:1 Shakeout (20m)",
+                  "description": "Taper Run #3 · 4 × (3:00/1:00) easy (~5.0–5.2 mph, HR < 148) · start carb + sodium top-off · bank 8h sleep.",
+                  "seconds": 1200
+                }
+              ]
+            },
+            {
+              "index": 40,
+              "week": 8,
+              "day": 1,
+              "title": "Wk 8 · Day 1 — Travel / Expo (Optional 15m Walk)",
+              "slots": [
+                {
+                  "equipment": "treadmill",
+                  "programId": "tread-free",
+                  "intervalsType": "VirtualRun",
+                  "name": "Travel / Expo (Optional 15m Walk)",
+                  "description": "Skip if flying/doing Expo · stay off feet, electrolytes + carbs, low-fiber dinner by 6 PM, early bed.",
+                  "seconds": 900
+                }
+              ]
+            },
+            {
+              "index": 41,
+              "week": 8,
+              "day": 2,
+              "title": "Wk 8 · Day 2 — Disney 10K Race Day (6.2 mi)",
+              "slots": [
+                {
+                  "equipment": "treadmill",
+                  "programId": "tread-disney-10k",
+                  "intervalsType": "VirtualRun",
+                  "name": "Disney 10K Race (3:1)",
+                  "description": "Race day 6.2 mi · Outdoor GPS · start easy (2:1 or 3:1 @ ~5.1–5.3 mph, HR < 160 Miles 1–3), open up after Mile 4 if fresh.",
+                  "seconds": 6000
+                }
+              ]
+            },
+            {
+              "index": 42,
+              "week": 8,
+              "day": 3,
+              "title": "Wk 8 · Day 3 — Post-Disney Recovery (Optional 15m Walk)",
+              "slots": [
+                {
+                  "equipment": "treadmill",
+                  "programId": "tread-free",
+                  "intervalsType": "VirtualRun",
+                  "name": "Post-Disney Flush Walk (15m)",
+                  "description": "Absorb Disney 10K · tap ⋯ → Remove workout for a full weekend off before Phase 2 starts Mon Jan 11.",
+                  "seconds": 900
+                }
+              ]
+            },
+            {
+              "index": 43,
+              "week": 9,
+              "day": 1,
+              "title": "P2 Wk 1 · Day 1 — P2 Lower 1",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 1 · Day 1 P2 Lower 1",
+                  "description": "Low Bar 1×3–5 → High Bar 2×8–10 · Lying Leg Curl 3 · Leg Ext 3 · Calf / Abs.",
+                  "seconds": 2700
+                }
+              ]
+            },
+            {
+              "index": 44,
+              "week": 9,
+              "day": 2,
+              "title": "P2 Wk 1 · Day 2 — P2 Upper 1 + AirBike Z5",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 1 · Day 2 P2 Upper 1",
+                  "description": "Triceps Iso · Bench 1×3–5 · Smith Incline / Row · Chest Fly / Pull-Up · Cable Lat Raise · Pushdown / Cable Curl.",
+                  "seconds": 3300
+                },
+                {
+                  "equipment": "airbike",
+                  "programId": "v5x3",
+                  "intervalsType": "VirtualRide",
+                  "name": "AirBike Z5 — Classic VO2 5×3",
+                  "description": "5m WU + 5×3m @ target RPM / 2m easy. Weekly VO2 stimulus.",
+                  "seconds": 1800
+                }
+              ]
+            },
+            {
+              "index": 45,
+              "week": 9,
+              "day": 3,
+              "title": "P2 Wk 1 · Day 3 — Midweek Z2 Incline Ruck (30m · 25 lb)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "programId": "ruck",
+                  "intervalsType": "Walk",
+                  "name": "Z2 Incline Ruck (30m · 25 lb)",
+                  "description": "Indoor Treadmill · 30m @ 3.0–3.3 mph · 5–6% grade · 25 lb pack · HR Auto-Incline holds Z2 120–135 bpm (or swap to Spin Z2 45m if feet feel beat up).",
+                  "seconds": 1800
+                }
+              ]
+            },
+            {
+              "index": 46,
+              "week": 9,
+              "day": 4,
+              "title": "P2 Wk 1 · Day 4 — P2 Lower 2",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 1 · Day 4 P2 Lower 2",
+                  "description": "Deadlift 1×3–5 · Smith RDL 3 · Smith BSS 3 · Lying Leg Curl 2 · Calf / Abs.",
+                  "seconds": 2700
+                }
+              ]
+            },
+            {
+              "index": 47,
+              "week": 9,
+              "day": 5,
+              "title": "P2 Wk 1 · Day 5 — P2 Upper 2",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 1 · Day 5 P2 Upper 2",
+                  "description": "Triceps Iso · Smith OHP / Lat Pulldown · Chest Fly / Cable Row · DB Lat Raise / Rear Delt · DB Curl / Pushdown.",
+                  "seconds": 3000
+                }
+              ]
+            },
+            {
+              "index": 48,
+              "week": 9,
+              "day": 6,
+              "title": "P2 Wk 1 · Day 6 — Long Ruck 4 mi @ 25 lb",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "programId": "ruck",
+                  "intervalsType": "Walk",
+                  "name": "Long Ruck — 4 mi @ 25 lb",
+                  "description": "Outdoor GPS · 4 mi @ 25 lb (~15:30–16:30/mi, Z2 feel 115–138 bpm).",
+                  "seconds": 3900
+                }
+              ]
+            },
+            {
+              "index": 49,
+              "week": 10,
+              "day": 1,
+              "title": "P2 Wk 2 · Day 1 — P2 Lower 1",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 2 · Day 1 P2 Lower 1",
+                  "description": "Low Bar 1×3–5 → High Bar 2×8–10 · Lying Leg Curl 3 · Leg Ext 3 · Calf / Abs.",
+                  "seconds": 2700
+                }
+              ]
+            },
+            {
+              "index": 50,
+              "week": 10,
+              "day": 2,
+              "title": "P2 Wk 2 · Day 2 — P2 Upper 1 + AirBike Z5",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 2 · Day 2 P2 Upper 1",
+                  "description": "Triceps Iso · Bench 1×3–5 · Smith Incline / Row · Chest Fly / Pull-Up · Cable Lat Raise · Pushdown / Cable Curl.",
+                  "seconds": 3300
+                },
+                {
+                  "equipment": "airbike",
+                  "programId": "n4x4",
+                  "intervalsType": "VirtualRide",
+                  "name": "AirBike Z5 — Norwegian 4×4",
+                  "description": "5m WU + 4×4m @ target RPM / 3m easy. Weekly VO2 stimulus.",
+                  "seconds": 1980
+                }
+              ]
+            },
+            {
+              "index": 51,
+              "week": 10,
+              "day": 3,
+              "title": "P2 Wk 2 · Day 3 — Midweek Z2 Incline Ruck (35m · 25 lb)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "programId": "ruck",
+                  "intervalsType": "Walk",
+                  "name": "Z2 Incline Ruck (35m · 25 lb)",
+                  "description": "Indoor Treadmill · 35m @ 3.0–3.3 mph · 5–7% grade · 25 lb pack · HR Auto-Incline holds Z2 120–135 bpm (or swap to Spin Z2 45m if feet feel beat up).",
+                  "seconds": 2100
+                }
+              ]
+            },
+            {
+              "index": 52,
+              "week": 10,
+              "day": 4,
+              "title": "P2 Wk 2 · Day 4 — P2 Lower 2",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 2 · Day 4 P2 Lower 2",
+                  "description": "Deadlift 1×3–5 · Smith RDL 3 · Smith BSS 3 · Lying Leg Curl 2 · Calf / Abs.",
+                  "seconds": 2700
+                }
+              ]
+            },
+            {
+              "index": 53,
+              "week": 10,
+              "day": 5,
+              "title": "P2 Wk 2 · Day 5 — P2 Upper 2",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 2 · Day 5 P2 Upper 2",
+                  "description": "Triceps Iso · Smith OHP / Lat Pulldown · Chest Fly / Cable Row · DB Lat Raise / Rear Delt · DB Curl / Pushdown.",
+                  "seconds": 3000
+                }
+              ]
+            },
+            {
+              "index": 54,
+              "week": 10,
+              "day": 6,
+              "title": "P2 Wk 2 · Day 6 — Long Ruck 5 mi @ 25 lb",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "programId": "ruck",
+                  "intervalsType": "Walk",
+                  "name": "Long Ruck — 5 mi @ 25 lb",
+                  "description": "Outdoor GPS · 5 mi @ 25 lb (~15:30–16:30/mi, Z2 feel 115–138 bpm).",
+                  "seconds": 4800
+                }
+              ]
+            },
+            {
+              "index": 55,
+              "week": 11,
+              "day": 1,
+              "title": "P2 Wk 3 · Day 1 — P2 Lower 1",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 3 · Day 1 P2 Lower 1",
+                  "description": "Low Bar 1×3–5 → High Bar 2×8–10 · Lying Leg Curl 3 · Leg Ext 3 · Calf / Abs.",
+                  "seconds": 2700
+                }
+              ]
+            },
+            {
+              "index": 56,
+              "week": 11,
+              "day": 2,
+              "title": "P2 Wk 3 · Day 2 — P2 Upper 1 + AirBike Z5",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 3 · Day 2 P2 Upper 1",
+                  "description": "Triceps Iso · Bench 1×3–5 · Smith Incline / Row · Chest Fly / Pull-Up · Cable Lat Raise · Pushdown / Cable Curl.",
+                  "seconds": 3300
+                },
+                {
+                  "equipment": "airbike",
+                  "programId": "b6030",
+                  "intervalsType": "VirtualRide",
+                  "name": "AirBike Z5 — Billat 60/30",
+                  "description": "2×8×(60s work / 30s float). Weekly VO2 stimulus.",
+                  "seconds": 1980
+                }
+              ]
+            },
+            {
+              "index": 57,
+              "week": 11,
+              "day": 3,
+              "title": "P2 Wk 3 · Day 3 — Midweek Z2 Incline Ruck (35m · 30 lb)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "programId": "ruck",
+                  "intervalsType": "Walk",
+                  "name": "Z2 Incline Ruck (35m · 30 lb)",
+                  "description": "Indoor Treadmill · 35m @ 3.0–3.3 mph · 5–7% grade · 30 lb pack · HR Auto-Incline holds Z2 120–135 bpm (or swap to Spin Z2 45m if feet feel beat up).",
+                  "seconds": 2100
+                }
+              ]
+            },
+            {
+              "index": 58,
+              "week": 11,
+              "day": 4,
+              "title": "P2 Wk 3 · Day 4 — P2 Lower 2",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 3 · Day 4 P2 Lower 2",
+                  "description": "Deadlift 1×3–5 · Smith RDL 3 · Smith BSS 3 · Lying Leg Curl 2 · Calf / Abs.",
+                  "seconds": 2700
+                }
+              ]
+            },
+            {
+              "index": 59,
+              "week": 11,
+              "day": 5,
+              "title": "P2 Wk 3 · Day 5 — P2 Upper 2",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 3 · Day 5 P2 Upper 2",
+                  "description": "Triceps Iso · Smith OHP / Lat Pulldown · Chest Fly / Cable Row · DB Lat Raise / Rear Delt · DB Curl / Pushdown.",
+                  "seconds": 3000
+                }
+              ]
+            },
+            {
+              "index": 60,
+              "week": 11,
+              "day": 6,
+              "title": "P2 Wk 3 · Day 6 — Long Ruck 6 mi @ 30 lb",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "programId": "ruck",
+                  "intervalsType": "Walk",
+                  "name": "Long Ruck — 6 mi @ 30 lb",
+                  "description": "Outdoor GPS · 6 mi @ 30 lb (~15:30–16:30/mi, Z2 feel 115–138 bpm).",
+                  "seconds": 5700
+                }
+              ]
+            },
+            {
+              "index": 61,
+              "week": 12,
+              "day": 1,
+              "title": "P2 Wk 4 · Day 1 — P2 Lower 1 (Cutback)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 4 · Day 1 P2 Lower 1",
+                  "description": "Cutback · Low Bar 1×3–5 · High Bar 2×8–10 · Leg Curl & Leg Ext trimmed to 2 sets · Calf / Abs.",
+                  "seconds": 2100
+                }
+              ]
+            },
+            {
+              "index": 62,
+              "week": 12,
+              "day": 2,
+              "title": "P2 Wk 4 · Day 2 — P2 Upper 1 + AirBike Z5",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 4 · Day 2 P2 Upper 1",
+                  "description": "Triceps Iso · Bench 1×3–5 · Smith Incline / Row · Chest Fly / Pull-Up · Cable Lat Raise · Pushdown / Cable Curl.",
+                  "seconds": 3300
+                },
+                {
+                  "equipment": "airbike",
+                  "programId": "v5x3",
+                  "intervalsType": "VirtualRide",
+                  "name": "AirBike Z5 — Classic VO2 5×3",
+                  "description": "5m WU + 5×3m @ target RPM / 2m easy. Weekly VO2 stimulus.",
+                  "seconds": 1800
+                }
+              ]
+            },
+            {
+              "index": 63,
+              "week": 12,
+              "day": 3,
+              "title": "P2 Wk 4 · Day 3 — Midweek Z2 Incline Ruck (30m · 30 lb)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "programId": "ruck",
+                  "intervalsType": "Walk",
+                  "name": "Z2 Incline Ruck (30m · 30 lb)",
+                  "description": "Indoor Treadmill · 30m @ 3.0–3.3 mph · 4–5% grade · 30 lb pack · HR Auto-Incline holds Z2 120–135 bpm (or swap to Spin Z2 45m if feet feel beat up).",
+                  "seconds": 1800
+                }
+              ]
+            },
+            {
+              "index": 64,
+              "week": 12,
+              "day": 4,
+              "title": "P2 Wk 4 · Day 4 — P2 Lower 2 (Cutback)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 4 · Day 4 P2 Lower 2",
+                  "description": "Cutback · Deadlift 1×3–5 · Smith RDL 2 · Smith BSS 2 · Leg Curl 2 · Calf / Abs.",
+                  "seconds": 2280
+                }
+              ]
+            },
+            {
+              "index": 65,
+              "week": 12,
+              "day": 5,
+              "title": "P2 Wk 4 · Day 5 — P2 Upper 2",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 4 · Day 5 P2 Upper 2",
+                  "description": "Triceps Iso · Smith OHP / Lat Pulldown · Chest Fly / Cable Row · DB Lat Raise / Rear Delt · DB Curl / Pushdown.",
+                  "seconds": 3000
+                }
+              ]
+            },
+            {
+              "index": 66,
+              "week": 12,
+              "day": 6,
+              "title": "P2 Wk 4 · Day 6 — Long Ruck 4 mi @ 30 lb (Cutback)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "programId": "ruck",
+                  "intervalsType": "Walk",
+                  "name": "Long Ruck — 4 mi @ 30 lb (Cutback)",
+                  "description": "Outdoor GPS · 4 mi @ 30 lb (~15:30–16:30/mi, Z2 feel 115–138 bpm).",
+                  "seconds": 3900
+                }
+              ]
+            },
+            {
+              "index": 67,
+              "week": 13,
+              "day": 1,
+              "title": "P2 Wk 5 · Day 1 — P2 Lower 1",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 5 · Day 1 P2 Lower 1",
+                  "description": "Low Bar 1×3–5 → High Bar 2×8–10 · Lying Leg Curl 3 · Leg Ext 3 · Calf / Abs.",
+                  "seconds": 2700
+                }
+              ]
+            },
+            {
+              "index": 68,
+              "week": 13,
+              "day": 2,
+              "title": "P2 Wk 5 · Day 2 — P2 Upper 1 + AirBike Z5",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 5 · Day 2 P2 Upper 1",
+                  "description": "Triceps Iso · Bench 1×3–5 · Smith Incline / Row · Chest Fly / Pull-Up · Cable Lat Raise · Pushdown / Cable Curl.",
+                  "seconds": 3300
+                },
+                {
+                  "equipment": "airbike",
+                  "programId": "n4x4",
+                  "intervalsType": "VirtualRide",
+                  "name": "AirBike Z5 — Norwegian 4×4",
+                  "description": "5m WU + 4×4m @ target RPM / 3m easy. Weekly VO2 stimulus.",
+                  "seconds": 1980
+                }
+              ]
+            },
+            {
+              "index": 69,
+              "week": 13,
+              "day": 3,
+              "title": "P2 Wk 5 · Day 3 — Midweek Z2 Incline Ruck (40m · 35 lb)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "programId": "ruck",
+                  "intervalsType": "Walk",
+                  "name": "Z2 Incline Ruck (40m · 35 lb)",
+                  "description": "Indoor Treadmill · 40m @ 3.0–3.3 mph · 5–7% grade · 35 lb pack · HR Auto-Incline holds Z2 120–135 bpm (or swap to Spin Z2 45m if feet feel beat up).",
+                  "seconds": 2400
+                }
+              ]
+            },
+            {
+              "index": 70,
+              "week": 13,
+              "day": 4,
+              "title": "P2 Wk 5 · Day 4 — P2 Lower 2",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 5 · Day 4 P2 Lower 2",
+                  "description": "Deadlift 1×3–5 · Smith RDL 3 · Smith BSS 3 · Lying Leg Curl 2 · Calf / Abs.",
+                  "seconds": 2700
+                }
+              ]
+            },
+            {
+              "index": 71,
+              "week": 13,
+              "day": 5,
+              "title": "P2 Wk 5 · Day 5 — P2 Upper 2",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 5 · Day 5 P2 Upper 2",
+                  "description": "Triceps Iso · Smith OHP / Lat Pulldown · Chest Fly / Cable Row · DB Lat Raise / Rear Delt · DB Curl / Pushdown.",
+                  "seconds": 3000
+                }
+              ]
+            },
+            {
+              "index": 72,
+              "week": 13,
+              "day": 6,
+              "title": "P2 Wk 5 · Day 6 — Long Ruck 7 mi @ 35 lb (Race Weight)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "programId": "ruck",
+                  "intervalsType": "Walk",
+                  "name": "Long Ruck — 7 mi @ 35 lb (Race Weight)",
+                  "description": "Outdoor GPS · 7 mi @ 35 lb (~15:30–16:30/mi, Z2 feel 115–138 bpm).",
+                  "seconds": 6900
+                }
+              ]
+            },
+            {
+              "index": 73,
+              "week": 14,
+              "day": 1,
+              "title": "P2 Wk 6 · Day 1 — P2 Lower 1",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 6 · Day 1 P2 Lower 1",
+                  "description": "Low Bar 1×3–5 → High Bar 2×8–10 · Lying Leg Curl 3 · Leg Ext 3 · Calf / Abs.",
+                  "seconds": 2700
+                }
+              ]
+            },
+            {
+              "index": 74,
+              "week": 14,
+              "day": 2,
+              "title": "P2 Wk 6 · Day 2 — P2 Upper 1 + AirBike Z5",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 6 · Day 2 P2 Upper 1",
+                  "description": "Triceps Iso · Bench 1×3–5 · Smith Incline / Row · Chest Fly / Pull-Up · Cable Lat Raise · Pushdown / Cable Curl.",
+                  "seconds": 3300
+                },
+                {
+                  "equipment": "airbike",
+                  "programId": "v5x3",
+                  "intervalsType": "VirtualRide",
+                  "name": "AirBike Z5 — Classic VO2 5×3",
+                  "description": "5m WU + 5×3m @ target RPM / 2m easy. Weekly VO2 stimulus.",
+                  "seconds": 1800
+                }
+              ]
+            },
+            {
+              "index": 75,
+              "week": 14,
+              "day": 3,
+              "title": "P2 Wk 6 · Day 3 — Midweek Z2 Incline Ruck (40m · 35 lb)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "programId": "ruck",
+                  "intervalsType": "Walk",
+                  "name": "Z2 Incline Ruck (40m · 35 lb)",
+                  "description": "Indoor Treadmill · 40m @ 3.0–3.3 mph · 6–7% grade · 35 lb pack · HR Auto-Incline holds Z2 120–135 bpm (or swap to Spin Z2 45m if feet feel beat up).",
+                  "seconds": 2400
+                }
+              ]
+            },
+            {
+              "index": 76,
+              "week": 14,
+              "day": 4,
+              "title": "P2 Wk 6 · Day 4 — P2 Lower 2",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 6 · Day 4 P2 Lower 2",
+                  "description": "Deadlift 1×3–5 · Smith RDL 3 · Smith BSS 3 · Lying Leg Curl 2 · Calf / Abs.",
+                  "seconds": 2700
+                }
+              ]
+            },
+            {
+              "index": 77,
+              "week": 14,
+              "day": 5,
+              "title": "P2 Wk 6 · Day 5 — P2 Upper 2",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 6 · Day 5 P2 Upper 2",
+                  "description": "Triceps Iso · Smith OHP / Lat Pulldown · Chest Fly / Cable Row · DB Lat Raise / Rear Delt · DB Curl / Pushdown.",
+                  "seconds": 3000
+                }
+              ]
+            },
+            {
+              "index": 78,
+              "week": 14,
+              "day": 6,
+              "title": "P2 Wk 6 · Day 6 — Long Ruck 9 mi @ 35 lb",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "programId": "ruck",
+                  "intervalsType": "Walk",
+                  "name": "Long Ruck — 9 mi @ 35 lb",
+                  "description": "Outdoor GPS · 9 mi @ 35 lb (~15:30–16:30/mi, Z2 feel 115–138 bpm).",
+                  "seconds": 8700
+                }
+              ]
+            },
+            {
+              "index": 79,
+              "week": 15,
+              "day": 1,
+              "title": "P2 Wk 7 · Day 1 — P2 Lower 1",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 7 · Day 1 P2 Lower 1",
+                  "description": "Low Bar 1×3–5 → High Bar 2×8–10 · Lying Leg Curl 3 · Leg Ext 3 · Calf / Abs.",
+                  "seconds": 2700
+                }
+              ]
+            },
+            {
+              "index": 80,
+              "week": 15,
+              "day": 2,
+              "title": "P2 Wk 7 · Day 2 — P2 Upper 1 + AirBike Z5",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 7 · Day 2 P2 Upper 1",
+                  "description": "Triceps Iso · Bench 1×3–5 · Smith Incline / Row · Chest Fly / Pull-Up · Cable Lat Raise · Pushdown / Cable Curl.",
+                  "seconds": 3300
+                },
+                {
+                  "equipment": "airbike",
+                  "programId": "b6030",
+                  "intervalsType": "VirtualRide",
+                  "name": "AirBike Z5 — Billat 60/30",
+                  "description": "2×8×(60s work / 30s float). Weekly VO2 stimulus.",
+                  "seconds": 1980
+                }
+              ]
+            },
+            {
+              "index": 81,
+              "week": 15,
+              "day": 3,
+              "title": "P2 Wk 7 · Day 3 — Midweek Z2 Incline Ruck (45m · 35 lb)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "programId": "ruck",
+                  "intervalsType": "Walk",
+                  "name": "Z2 Incline Ruck (45m · 35 lb)",
+                  "description": "Indoor Treadmill · 45m @ 3.0–3.3 mph · 6–8% grade · 35 lb pack · HR Auto-Incline holds Z2 120–135 bpm (or swap to Spin Z2 45m if feet feel beat up).",
+                  "seconds": 2700
+                }
+              ]
+            },
+            {
+              "index": 82,
+              "week": 15,
+              "day": 4,
+              "title": "P2 Wk 7 · Day 4 — P2 Lower 2",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 7 · Day 4 P2 Lower 2",
+                  "description": "Deadlift 1×3–5 · Smith RDL 3 · Smith BSS 3 · Lying Leg Curl 2 · Calf / Abs.",
+                  "seconds": 2700
+                }
+              ]
+            },
+            {
+              "index": 83,
+              "week": 15,
+              "day": 5,
+              "title": "P2 Wk 7 · Day 5 — P2 Upper 2",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 7 · Day 5 P2 Upper 2",
+                  "description": "Triceps Iso · Smith OHP / Lat Pulldown · Chest Fly / Cable Row · DB Lat Raise / Rear Delt · DB Curl / Pushdown.",
+                  "seconds": 3000
+                }
+              ]
+            },
+            {
+              "index": 84,
+              "week": 15,
+              "day": 6,
+              "title": "P2 Wk 7 · Day 6 — Long Ruck 11 mi @ 35 lb",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "programId": "ruck",
+                  "intervalsType": "Walk",
+                  "name": "Long Ruck — 11 mi @ 35 lb",
+                  "description": "Outdoor GPS · 11 mi @ 35 lb (~15:30–16:30/mi, Z2 feel 115–138 bpm).",
+                  "seconds": 10800
+                }
+              ]
+            },
+            {
+              "index": 85,
+              "week": 16,
+              "day": 1,
+              "title": "P2 Wk 8 · Day 1 — P2 Lower 1 (Cutback)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 8 · Day 1 P2 Lower 1",
+                  "description": "Cutback · Low Bar 1×3–5 · High Bar 2×8–10 · Leg Curl & Leg Ext trimmed to 2 sets · Calf / Abs.",
+                  "seconds": 2100
+                }
+              ]
+            },
+            {
+              "index": 86,
+              "week": 16,
+              "day": 2,
+              "title": "P2 Wk 8 · Day 2 — P2 Upper 1 + AirBike Z5",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 8 · Day 2 P2 Upper 1",
+                  "description": "Triceps Iso · Bench 1×3–5 · Smith Incline / Row · Chest Fly / Pull-Up · Cable Lat Raise · Pushdown / Cable Curl.",
+                  "seconds": 3300
+                },
+                {
+                  "equipment": "airbike",
+                  "programId": "v5x3",
+                  "intervalsType": "VirtualRide",
+                  "name": "AirBike Z5 — Short Sharpener (3–4×3)",
+                  "description": "Cutback sharpener · 3–4 × 3:00 @ RPE 7.5–8 (or swap to 20m Z2 Spin).",
+                  "seconds": 1440
+                }
+              ]
+            },
+            {
+              "index": 87,
+              "week": 16,
+              "day": 3,
+              "title": "P2 Wk 8 · Day 3 — Midweek Z2 Incline Ruck (30m · 35 lb)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "programId": "ruck",
+                  "intervalsType": "Walk",
+                  "name": "Z2 Incline Ruck (30m · 35 lb)",
+                  "description": "Indoor Treadmill · 30m @ 3.0–3.3 mph · 5% grade · 35 lb pack · HR Auto-Incline holds Z2 120–135 bpm (or swap to Spin Z2 45m if feet feel beat up).",
+                  "seconds": 1800
+                }
+              ]
+            },
+            {
+              "index": 88,
+              "week": 16,
+              "day": 4,
+              "title": "P2 Wk 8 · Day 4 — P2 Lower 2 (Cutback)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 8 · Day 4 P2 Lower 2",
+                  "description": "Cutback · Deadlift 1×3–5 · Smith RDL 2 · Smith BSS 2 · Leg Curl 2 · Calf / Abs.",
+                  "seconds": 2280
+                }
+              ]
+            },
+            {
+              "index": 89,
+              "week": 16,
+              "day": 5,
+              "title": "P2 Wk 8 · Day 5 — P2 Upper 2",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 8 · Day 5 P2 Upper 2",
+                  "description": "Triceps Iso · Smith OHP / Lat Pulldown · Chest Fly / Cable Row · DB Lat Raise / Rear Delt · DB Curl / Pushdown.",
+                  "seconds": 3000
+                }
+              ]
+            },
+            {
+              "index": 90,
+              "week": 16,
+              "day": 6,
+              "title": "P2 Wk 8 · Day 6 — Long Ruck 6 mi @ 35 lb (Cutback)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "programId": "ruck",
+                  "intervalsType": "Walk",
+                  "name": "Long Ruck — 6 mi @ 35 lb (Cutback)",
+                  "description": "Outdoor GPS · 6 mi @ 35 lb (~15:30–16:30/mi, Z2 feel 115–138 bpm).",
+                  "seconds": 5700
+                }
+              ]
+            },
+            {
+              "index": 91,
+              "week": 17,
+              "day": 1,
+              "title": "P2 Wk 9 · Day 1 — P2 Lower 1",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 9 · Day 1 P2 Lower 1",
+                  "description": "Low Bar 1×3–5 → High Bar 2×8–10 · Lying Leg Curl 3 · Leg Ext 3 · Calf / Abs.",
+                  "seconds": 2700
+                }
+              ]
+            },
+            {
+              "index": 92,
+              "week": 17,
+              "day": 2,
+              "title": "P2 Wk 9 · Day 2 — P2 Upper 1 + AirBike Z5",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 9 · Day 2 P2 Upper 1",
+                  "description": "Triceps Iso · Bench 1×3–5 · Smith Incline / Row · Chest Fly / Pull-Up · Cable Lat Raise · Pushdown / Cable Curl.",
+                  "seconds": 3300
+                },
+                {
+                  "equipment": "airbike",
+                  "programId": "n4x4",
+                  "intervalsType": "VirtualRide",
+                  "name": "AirBike Z5 — Norwegian 4×4",
+                  "description": "5m WU + 4×4m @ target RPM / 3m easy. Weekly VO2 stimulus.",
+                  "seconds": 1980
+                }
+              ]
+            },
+            {
+              "index": 93,
+              "week": 17,
+              "day": 3,
+              "title": "P2 Wk 9 · Day 3 — Midweek Z2 Incline Ruck (45m · 35 lb)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "programId": "ruck",
+                  "intervalsType": "Walk",
+                  "name": "Z2 Incline Ruck (45m · 35 lb)",
+                  "description": "Indoor Treadmill · 45m @ 3.0–3.3 mph · 6–8% grade · 35 lb pack · HR Auto-Incline holds Z2 120–135 bpm (or swap to Spin Z2 45m if feet feel beat up).",
+                  "seconds": 2700
+                }
+              ]
+            },
+            {
+              "index": 94,
+              "week": 17,
+              "day": 4,
+              "title": "P2 Wk 9 · Day 4 — P2 Lower 2",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 9 · Day 4 P2 Lower 2",
+                  "description": "Deadlift 1×3–5 · Smith RDL 3 · Smith BSS 3 · Lying Leg Curl 2 · Calf / Abs.",
+                  "seconds": 2700
+                }
+              ]
+            },
+            {
+              "index": 95,
+              "week": 17,
+              "day": 5,
+              "title": "P2 Wk 9 · Day 5 — P2 Upper 2",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 9 · Day 5 P2 Upper 2",
+                  "description": "Triceps Iso · Smith OHP / Lat Pulldown · Chest Fly / Cable Row · DB Lat Raise / Rear Delt · DB Curl / Pushdown.",
+                  "seconds": 3000
+                }
+              ]
+            },
+            {
+              "index": 96,
+              "week": 17,
+              "day": 6,
+              "title": "P2 Wk 9 · Day 6 — Long Ruck 13 mi @ 35 lb (Kit & Fuel)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "programId": "ruck",
+                  "intervalsType": "Walk",
+                  "name": "Long Ruck — 13 mi @ 35 lb (Kit & Fuel)",
+                  "description": "Outdoor GPS · 13 mi @ 35 lb (~15:30–16:30/mi, Z2 feel 115–138 bpm) · practice race boots, socks, 250–300 kcal/hr carbs & sodium.",
+                  "seconds": 12600
+                }
+              ]
+            },
+            {
+              "index": 97,
+              "week": 18,
+              "day": 1,
+              "title": "P2 Wk 10 · Day 1 — P2 Lower 1 (Maint)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 10 · Day 1 P2 Lower 1",
+                  "description": "Lower Maint · Low Bar 1×3–5 · High Bar 2×8 · Leg Curl 2 · Leg Ext 2 · light Calf / Abs (~35m).",
+                  "seconds": 2100
+                }
+              ]
+            },
+            {
+              "index": 98,
+              "week": 18,
+              "day": 2,
+              "title": "P2 Wk 10 · Day 2 — P2 Upper 1 + AirBike Z5",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 10 · Day 2 P2 Upper 1",
+                  "description": "Triceps Iso · Bench 1×3–5 · Smith Incline / Row · Chest Fly / Pull-Up · Cable Lat Raise · Pushdown / Cable Curl.",
+                  "seconds": 3300
+                },
+                {
+                  "equipment": "airbike",
+                  "programId": "v5x3",
+                  "intervalsType": "VirtualRide",
+                  "name": "AirBike Z5 — Classic VO2 5×3",
+                  "description": "5m WU + 5×3m @ target RPM / 2m easy. Weekly VO2 stimulus.",
+                  "seconds": 1800
+                }
+              ]
+            },
+            {
+              "index": 99,
+              "week": 18,
+              "day": 3,
+              "title": "P2 Wk 10 · Day 3 — Midweek Z2 Incline Ruck (40m · 35 lb)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "programId": "ruck",
+                  "intervalsType": "Walk",
+                  "name": "Z2 Incline Ruck (40m · 35 lb)",
+                  "description": "Indoor Treadmill · 40m @ 3.0–3.3 mph · 5–7% grade · 35 lb pack · HR Auto-Incline holds Z2 120–135 bpm (or swap to Spin Z2 45m if feet feel beat up).",
+                  "seconds": 2400
+                }
+              ]
+            },
+            {
+              "index": 100,
+              "week": 18,
+              "day": 4,
+              "title": "P2 Wk 10 · Day 4 — P2 Lower 2 (Maint)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 10 · Day 4 P2 Lower 2",
+                  "description": "Lower Maint · Deadlift 1×3–5 · Smith RDL 2 · skip BSS · Leg Curl 2 · light Calf / Abs (~35m).",
+                  "seconds": 1800
+                }
+              ]
+            },
+            {
+              "index": 101,
+              "week": 18,
+              "day": 5,
+              "title": "P2 Wk 10 · Day 5 — P2 Upper 2",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 10 · Day 5 P2 Upper 2",
+                  "description": "Triceps Iso · Smith OHP / Lat Pulldown · Chest Fly / Cable Row · DB Lat Raise / Rear Delt · DB Curl / Pushdown.",
+                  "seconds": 3000
+                }
+              ]
+            },
+            {
+              "index": 102,
+              "week": 18,
+              "day": 6,
+              "title": "P2 Wk 10 · Day 6 — Long Ruck 15 mi @ 35 lb",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "programId": "ruck",
+                  "intervalsType": "Walk",
+                  "name": "Long Ruck — 15 mi @ 35 lb",
+                  "description": "Outdoor GPS · 15 mi @ 35 lb (~15:30–16:30/mi, Z2 feel 115–138 bpm) · practice race boots, socks, 250–300 kcal/hr carbs & sodium.",
+                  "seconds": 14700
+                }
+              ]
+            },
+            {
+              "index": 103,
+              "week": 19,
+              "day": 1,
+              "title": "P2 Wk 11 · Day 1 — P2 Lower 1 (Maint)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 11 · Day 1 P2 Lower 1",
+                  "description": "Lower Maint · Low Bar 1×3–5 · High Bar 2×8 · Leg Curl 2 · Leg Ext 2 · light Calf / Abs (~35m).",
+                  "seconds": 2100
+                }
+              ]
+            },
+            {
+              "index": 104,
+              "week": 19,
+              "day": 2,
+              "title": "P2 Wk 11 · Day 2 — P2 Upper 1",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 11 · Day 2 P2 Upper 1",
+                  "description": "Triceps Iso · Bench 1×3–5 · Smith Incline / Row · Chest Fly / Pull-Up · Cable Lat Raise · Pushdown / Cable Curl.",
+                  "seconds": 3300
+                }
+              ]
+            },
+            {
+              "index": 105,
+              "week": 19,
+              "day": 3,
+              "title": "P2 Wk 11 · Day 3 — Midweek Z2 Incline Ruck (35m · 35 lb)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "programId": "ruck",
+                  "intervalsType": "Walk",
+                  "name": "Z2 Incline Ruck (35m · 35 lb)",
+                  "description": "Indoor Treadmill · 35m @ 3.0–3.3 mph · 5% grade · 35 lb pack · HR Auto-Incline holds Z2 120–135 bpm (or swap to Spin Z2 45m if feet feel beat up).",
+                  "seconds": 2100
+                }
+              ]
+            },
+            {
+              "index": 106,
+              "week": 19,
+              "day": 4,
+              "title": "P2 Wk 11 · Day 4 — P2 Lower 2 (No DL)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 11 · Day 4 P2 Lower 2",
+                  "description": "PEAK WEEK · Skip Deadlift before Sat 18-mi ruck · Smith RDL 2×8 · Leg Curl 2 · light Abs (~25m).",
+                  "seconds": 1800
+                }
+              ]
+            },
+            {
+              "index": 107,
+              "week": 19,
+              "day": 5,
+              "title": "P2 Wk 11 · Day 5 — P2 Upper 2",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 11 · Day 5 P2 Upper 2",
+                  "description": "Triceps Iso · Smith OHP / Lat Pulldown · Chest Fly / Cable Row · DB Lat Raise / Rear Delt · DB Curl / Pushdown.",
+                  "seconds": 3000
+                }
+              ]
+            },
+            {
+              "index": 108,
+              "week": 19,
+              "day": 6,
+              "title": "P2 Wk 11 · Day 6 — Long Ruck 18 mi @ 35 lb (PEAK Dress)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "programId": "ruck",
+                  "intervalsType": "Walk",
+                  "name": "Long Ruck — 18 mi @ 35 lb (PEAK Dress)",
+                  "description": "Outdoor GPS · 18 mi @ 35 lb (~15:30–16:30/mi, Z2 feel 115–138 bpm) · practice race boots, socks, 250–300 kcal/hr carbs & sodium.",
+                  "seconds": 17700
+                }
+              ]
+            },
+            {
+              "index": 109,
+              "week": 20,
+              "day": 1,
+              "title": "P2 Wk 12 · Day 1 — P2 Lower 1 (Maint)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 12 · Day 1 P2 Lower 1",
+                  "description": "Lower Maint · Low Bar 1×3–5 · High Bar 2×8 · Leg Curl 2 · Leg Ext 2 · light Calf / Abs (~35m).",
+                  "seconds": 2100
+                }
+              ]
+            },
+            {
+              "index": 110,
+              "week": 20,
+              "day": 2,
+              "title": "P2 Wk 12 · Day 2 — P2 Upper 1",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 12 · Day 2 P2 Upper 1",
+                  "description": "Triceps Iso · Bench 1×3–5 · Smith Incline / Row · Chest Fly / Pull-Up · Cable Lat Raise · Pushdown / Cable Curl.",
+                  "seconds": 3300
+                }
+              ]
+            },
+            {
+              "index": 111,
+              "week": 20,
+              "day": 3,
+              "title": "P2 Wk 12 · Day 3 — Midweek Z2 Incline Ruck (35m · 35 lb)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "programId": "ruck",
+                  "intervalsType": "Walk",
+                  "name": "Z2 Incline Ruck (35m · 35 lb)",
+                  "description": "Indoor Treadmill · 35m @ 3.0–3.3 mph · 5% grade · 35 lb pack · HR Auto-Incline holds Z2 120–135 bpm (or swap to Spin Z2 45m if feet feel beat up).",
+                  "seconds": 2100
+                }
+              ]
+            },
+            {
+              "index": 112,
+              "week": 20,
+              "day": 4,
+              "title": "P2 Wk 12 · Day 4 — P2 Lower 2 (Maint)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 12 · Day 4 P2 Lower 2",
+                  "description": "Lower Maint · Deadlift 1×3–5 · Smith RDL 2 · skip BSS · Leg Curl 2 · light Calf / Abs (~35m).",
+                  "seconds": 1800
+                }
+              ]
+            },
+            {
+              "index": 113,
+              "week": 20,
+              "day": 5,
+              "title": "P2 Wk 12 · Day 5 — P2 Upper 2",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 12 · Day 5 P2 Upper 2",
+                  "description": "Triceps Iso · Smith OHP / Lat Pulldown · Chest Fly / Cable Row · DB Lat Raise / Rear Delt · DB Curl / Pushdown.",
+                  "seconds": 3000
+                }
+              ]
+            },
+            {
+              "index": 114,
+              "week": 20,
+              "day": 6,
+              "title": "P2 Wk 12 · Day 6 — Long Ruck 12 mi @ 35 lb (Absorb Peak)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "programId": "ruck",
+                  "intervalsType": "Walk",
+                  "name": "Long Ruck — 12 mi @ 35 lb (Absorb Peak)",
+                  "description": "Outdoor GPS · 12 mi @ 35 lb (~15:30–16:30/mi, Z2 feel 115–138 bpm) · practice race boots, socks, 250–300 kcal/hr carbs & sodium.",
+                  "seconds": 11700
+                }
+              ]
+            },
+            {
+              "index": 115,
+              "week": 21,
+              "day": 1,
+              "title": "P2 Wk 13 · Day 1 — P2 Lower 1 (Taper)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 13 · Day 1 P2 Lower 1",
+                  "description": "Taper · Low Bar 1×3 @ RPE 7 · High Bar 1×8 · 2 crisp sets Leg Curl & Leg Ext (~30m).",
+                  "seconds": 1800
+                }
+              ]
+            },
+            {
+              "index": 116,
+              "week": 21,
+              "day": 2,
+              "title": "P2 Wk 13 · Day 2 — P2 Upper 1",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 13 · Day 2 P2 Upper 1",
+                  "description": "Triceps Iso · Bench 1×3–5 · Smith Incline / Row · Chest Fly / Pull-Up · Cable Lat Raise · Pushdown / Cable Curl.",
+                  "seconds": 3300
+                }
+              ]
+            },
+            {
+              "index": 117,
+              "week": 21,
+              "day": 3,
+              "title": "P2 Wk 13 · Day 3 — Midweek Z2 Incline Ruck (30m · 35 lb)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "programId": "ruck",
+                  "intervalsType": "Walk",
+                  "name": "Z2 Incline Ruck (30m · 35 lb)",
+                  "description": "Indoor Treadmill · 30m @ 3.0–3.3 mph · 4–5% grade · 35 lb pack · HR Auto-Incline holds Z2 120–135 bpm (or swap to Spin Z2 45m if feet feel beat up).",
+                  "seconds": 1800
+                }
+              ]
+            },
+            {
+              "index": 118,
+              "week": 21,
+              "day": 4,
+              "title": "P2 Wk 13 · Day 4 — P2 Lower 2 (Final Lower)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 13 · Day 4 P2 Lower 2",
+                  "description": "FINAL LOWER LIFT (T-10d) · Deadlift 1×3 @ RPE 6.5–7 · Smith RDL 2×8 · skip BSS · light Abs (~25m).",
+                  "seconds": 1800
+                }
+              ]
+            },
+            {
+              "index": 119,
+              "week": 21,
+              "day": 5,
+              "title": "P2 Wk 13 · Day 5 — P2 Upper 2",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 13 · Day 5 P2 Upper 2",
+                  "description": "Triceps Iso · Smith OHP / Lat Pulldown · Chest Fly / Cable Row · DB Lat Raise / Rear Delt · DB Curl / Pushdown.",
+                  "seconds": 3000
+                }
+              ]
+            },
+            {
+              "index": 120,
+              "week": 21,
+              "day": 6,
+              "title": "P2 Wk 13 · Day 6 — Long Ruck 8 mi @ 35 lb (Final Loaded)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "programId": "ruck",
+                  "intervalsType": "Walk",
+                  "name": "Long Ruck — 8 mi @ 35 lb (Final Loaded)",
+                  "description": "Outdoor GPS · 8 mi @ 35 lb (~15:30–16:30/mi, Z2 feel 115–138 bpm).",
+                  "seconds": 7800
+                }
+              ]
+            },
+            {
+              "index": 121,
+              "week": 22,
+              "day": 1,
+              "title": "P2 Wk 14 · Day 1 — P2 Upper 1 (Race Taper)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 14 · Day 1 P2 Upper 1",
+                  "description": "Race-week taper · 2 crisp sets/ex @ RPE 6.5–7 (~30m, zero grind).",
+                  "seconds": 1800
+                }
+              ]
+            },
+            {
+              "index": 122,
+              "week": 22,
+              "day": 2,
+              "title": "P2 Wk 14 · Day 2 — Easy Shakeout Ruck (30m · 20 lb)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "programId": "ruck",
+                  "intervalsType": "Walk",
+                  "name": "Shakeout Ruck (30m · 20 lb)",
+                  "description": "Flat & easy 30m @ 20 lb · keep legs loose, HR < 120 bpm.",
+                  "seconds": 1800
+                }
+              ]
+            },
+            {
+              "index": 123,
+              "week": 22,
+              "day": 3,
+              "title": "P2 Wk 14 · Day 3 — P2 Upper 2 (Light Taper)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "intervalsType": "WeightTraining",
+                  "name": "Strength Train — P2 Wk 14 · Day 3 P2 Upper 2",
+                  "description": "Light race-week flush · 2 crisp sets/ex @ RPE 6.5 (~25m, zero soreness).",
+                  "seconds": 1500
+                }
+              ]
+            },
+            {
+              "index": 124,
+              "week": 22,
+              "day": 4,
+              "title": "P2 Wk 14 · Day 4 — Easy Unloaded Walk (20m)",
+              "slots": [
+                {
+                  "equipment": "treadmill",
+                  "programId": "tread-free",
+                  "intervalsType": "VirtualRun",
+                  "name": "Easy Unloaded Walk (20m)",
+                  "description": "20m easy leg flush · begin carb + sodium loading · bank 8+ h sleep.",
+                  "seconds": 1200
+                }
+              ]
+            },
+            {
+              "index": 125,
+              "week": 22,
+              "day": 5,
+              "title": "P2 Wk 14 · Day 5 — Full Rest / Travel to Boston",
+              "slots": [
+                {
+                  "equipment": "treadmill",
+                  "programId": "tread-free",
+                  "intervalsType": "VirtualRun",
+                  "name": "Rest / Travel (Optional 15m Walk)",
+                  "description": "Tap ⋯ → Remove workout for full rest · hydrate, electrolytes, stay off feet.",
+                  "seconds": 900
+                }
+              ]
+            },
+            {
+              "index": 126,
+              "week": 22,
+              "day": 6,
+              "title": "P2 Wk 14 · Day 6 — Boston Expo & Gear Check (15m)",
+              "slots": [
+                {
+                  "equipment": "treadmill",
+                  "programId": "tread-free",
+                  "intervalsType": "VirtualRun",
+                  "name": "Expo / Gear Check Walk (15m)",
+                  "description": "Weigh pack (35 lb dry), check boots/socks/blister tape, low-fiber high-carb dinner early, lights out.",
+                  "seconds": 900
+                }
+              ]
+            },
+            {
+              "index": 127,
+              "week": 22,
+              "day": 7,
+              "title": "P2 Wk 14 · Day 7 — Tough Ruck Boston (26.2 mi @ 35 lb)",
+              "slots": [
+                {
+                  "equipment": "strength",
+                  "programId": "ruck",
+                  "intervalsType": "Walk",
+                  "name": "Tough Ruck Boston — 26.2 mi @ 35 lb",
+                  "description": "RACE DAY · Outdoor GPS · 26.2 mi w/ 35 lb pack · steady 15:30–16:30/mi pace, fuel every 45m, stay ahead of sodium & water.",
+                  "seconds": 26100
+                }
+              ],
+              "fixedDate": "2027-04-18"
+            }
+          ]
+        }
+      ],
+      "queuePatch": {
+        "planId": "phase2-toughruck",
+        "clearPlanStepOverrides": true
+      }
     }
   ]
 }

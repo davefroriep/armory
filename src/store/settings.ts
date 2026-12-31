@@ -288,6 +288,7 @@ function sanitizePlanStepOverrides(raw: unknown): Record<number, PlanStepOverrid
     if (!Array.isArray(rec.slots) || rec.slots.length === 0) continue;
     out[idx] = {
       ...(typeof rec.title === 'string' && rec.title.trim() ? { title: rec.title.trim() } : {}),
+      ...(typeof rec.fixedDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rec.fixedDate) ? { fixedDate: rec.fixedDate } : {}),
       slots: rec.slots,
     };
   }
