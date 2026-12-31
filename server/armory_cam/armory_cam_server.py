@@ -4551,7 +4551,7 @@ def measure_rack_right_border_spill(
 
 
 _FAN_TREAD_TARGET_RE = re.compile(
-    r"^(?:(?:smart\s*)?(?:tread\s*mill|treadmill|tread|thread)|smart\s*red|run(?:ning)?|gym|armory)?\s*fans?$",
+    r"^(?:(?:smart\s*)?(?:tread\s*mill|treadmill|tread|thread)|smart\s*red|run(?:ning)?)\s*fans?$",
     re.IGNORECASE,
 )
 _FAN_BIKE_TARGET_RE = re.compile(
@@ -4561,7 +4561,7 @@ _FAN_BIKE_TARGET_RE = re.compile(
 
 
 def parse_fan_voice_command(transcript: str, *, wake_word: str = "hey jarvis") -> dict[str, Any] | None:
-    """Parse spoken gym fan commands ('tread fan', 'smarttread fan', 'treadmill fan', 'fan', 'spin fan')."""
+    """Parse spoken gym fan commands ('tread fan', 'smarttread fan', 'treadmill fan', 'spin/bike/airbike fan')."""
     stripped = strip_wake_word(transcript, wake_word)
     if stripped == str(transcript or "").strip() and wake_word.strip().lower() != "hey jarvis":
         stripped = strip_wake_word(transcript, "hey jarvis")

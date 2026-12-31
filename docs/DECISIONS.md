@@ -507,9 +507,13 @@
 
 ## strength-ui
 
-- ✅ **D202** (2026-12-31) **Jarvis & Google Home voice control for SmartTread Fan** — Added parse_fan_voice_command() in armory_cam_server.py plus ASR prompts/hotwords/arbiter vocabulary (room_voice.py, voice_arbiter.py, nightly_voice_audit.py) so Hey Jarvis handles 'tread fan', 'smarttread fan', 'smart tread fan', 'smart thread fan', 'treadmill fan', and 'fan' (on/off/toggle) both idle and during workouts via direct LAN Matter, plus published active Google Home voice alias automations (Tread Fan Voice ON/OFF) with YAML backup.
+- ♻️ **D202** (2026-12-31) **Jarvis & Google Home voice control for SmartTread Fan** — Added parse_fan_voice_command() in armory_cam_server.py plus ASR prompts/hotwords/arbiter vocabulary (room_voice.py, voice_arbiter.py, nightly_voice_audit.py) so Hey Jarvis handles 'tread fan', 'smarttread fan', 'smart tread fan', 'smart thread fan', 'treadmill fan', and 'fan' (on/off/toggle) both idle and during workouts via direct LAN Matter, plus published active Google Home voice alias automations (Tread Fan Voice ON/OFF) with YAML backup.
   - Evidence: 31/31 Python room+arbiter tests passing; live voice->hub tests for treadmill/smarttread/tread fan ON/OFF verified; Google Home ON/OFF automations VALID & ACTIVE.
   - Files: server/armory_cam/armory_cam_server.py, server/armory_cam/room_voice.py, server/armory_cam/voice_arbiter.py, server/armory_cam/nightly_voice_audit.py, server/armory_cam/test_armory_cam.py
+- ✅ **D203** (2026-12-31) **Jarvis & Google Home voice control for SmartTread Fan (explicit target required)** — Tightened parse_fan_voice_command() to require explicit fan prefix (tread/smarttread/smart tread/treadmill/run -> tread_fan; spin/bike/airbike/air -> bike_fan) and reject bare 'fan' or 'gym fan' so upcoming Spin/AirBike fan never collides with Tread Fan.
+  - Evidence: Room/fan unit test verified bare 'fan'/'gym fan' rejected; live voice->hub verified.
+  - Files: server/armory_cam/armory_cam_server.py, server/armory_cam/test_armory_cam.py
+  - Supersedes: D202
 
 ## strength_ui
 

@@ -10334,7 +10334,6 @@ class ArmoryCamTests(unittest.TestCase):
                 "Hey Jarvis, turn on the treadmill fan",
                 "Hey Jarvis, treadmill fan on",
                 "Hey Jarvis, start the treadmill fan",
-                "Hey Jarvis, turn on the fan",
             ]
             for phrase in on_phrases:
                 parsed = ac.parse_fan_voice_command(phrase, wake_word="hey jarvis")
@@ -10350,7 +10349,6 @@ class ArmoryCamTests(unittest.TestCase):
                 "Hey Jarvis, turn off the treadmill fan",
                 "Hey Jarvis, treadmill fan off",
                 "Hey Jarvis, shut off the tread fan",
-                "Hey Jarvis, fan off",
             ]
             for phrase in off_phrases:
                 parsed = ac.parse_fan_voice_command(phrase, wake_word="hey jarvis")
@@ -10360,6 +10358,9 @@ class ArmoryCamTests(unittest.TestCase):
 
             self.assertEqual(ac.parse_fan_voice_command("Hey Jarvis, toggle the treadmill fan")["action"], "toggle")
             self.assertEqual(ac.parse_fan_voice_command("Hey Jarvis, turn on the spin fan")["id"], "bike_fan")
+            self.assertIsNone(ac.parse_fan_voice_command("Hey Jarvis, turn on the fan"))
+            self.assertIsNone(ac.parse_fan_voice_command("Hey Jarvis, fan off"))
+            self.assertIsNone(ac.parse_fan_voice_command("Hey Jarvis, turn on the gym fan"))
             self.assertIsNone(ac.parse_fan_voice_command("Hey Jarvis, treadmill mode"))
             self.assertIsNone(ac.parse_fan_voice_command("Hey Jarvis, look up best treadmill fan"))
             self.assertIsNone(ac.parse_fan_voice_command("Hey Jarvis, I am a big fan"))
