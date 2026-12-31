@@ -56,12 +56,11 @@ Instead of pointing the 32" TV at the Pixel's changing DHCP IP (`:8765`), the 32
 1. **Workout Start on Pixel (`v0.61+`):** When Dave hits **Start Workout** (Lift, AirBike, or Spin), Armory Fit pushes live `WallboardState` (`HR`, `rest timer`, `1A <-> 1B` superset progression, watts/RPM) to OptiPlex `:8766/api/wallboard/wake`.
 2. **OptiPlex WoL + ADB Auto-Wake:** OptiPlex spawns `adb.exe` silently (`CREATE_NO_WINDOW`) over LAN (`adb connect 192.168.1.204:5555`). If deep sleep caused `adbd` to go offline, `FireTvAdbController` fires Wake-on-LAN magic packets to `08:97:98:1f:4c:2b` / `08:97:98:22:59:6b` and retries ADB connect; once connected, it sends `KEYCODE_WAKEUP`, locks `screensaver_enabled = 0`, `sleep_timeout = 0`, and `wifi_sleep_policy = 2`, and launches `com.froriep.armorywallboard/.WallboardActivity` (`singleTask` fullscreen WebView, `FLAG_KEEP_SCREEN_ON`, zero URL bar, zero cursor, 3 s auto-retry, live SSE updates).
 3. **Auto-Sleep When Done:** Finishing or pausing a workout schedules `KEYCODE_SLEEP` after `30 s` (and restores `screensaver_enabled = 1`), with a `10 min` idle watchdog if Wi-Fi drops.
-4. **Device Hardening:** Family-room bloatware uninstalled, `str.auto_wake_up_enabled = 1`, `str.auto_wake_up_always = 1`, and `wifi_sleep_policy = 2` applied on the TV.
+4. **Device Hardening:** Family-room bloatware disabled (`D181`), `str.auto_wake_up_enabled = 1`, `str.auto_wake_up_always = 1`, and `wifi_sleep_policy = 2` applied on the TV. **No physical remote exists for the 32" Wallboard TV** — never instruct Dave to use a remote or TV Settings menus for recovery; if `adbd` ever wedges, power-cycle via the TV's physical power button or unplug/replug, and ensure every ADB caller runs `adb disconnect 192.168.1.204:5555` before the TV sleeps.
 
 ### One-Time 32" Fire TV Re-Setup / Recovery Reference
-1. Connect the 32" Fire TV to home Wi-Fi or Ethernet (reserve `192.168.1.204` in router DHCP alongside `.13`, `.14`, `.15`, `.152`).
-2. **Settings -> My Fire TV -> About -> click TV name 7 times** -> enable **Developer Options -> ADB Debugging**.
-3. Build & install the kiosk APK via `.\wallboard-tv\build_wallboard_apk.ps1 -Install -Serial 192.168.1.204:5555` (uses `wallboard-tv/` without touching `android/` or Pixel `rev.json`), or pair in `http://192.168.1.152:8766/` -> **32" Fire TV Wallboard**.
+1. **Stuck `adbd` / Offline Recovery (no remote):** Power-cycle the 32" Toshiba TV via its physical power button or unplug/replug the power cord.
+2. **Fresh Factory Re-Setup Only** *(requires a temporary Fire TV app or replacement remote if factory-reset)*: Reserve `192.168.1.204` in router DHCP, enable Developer Options -> ADB Debugging, and install the kiosk APK via `.\wallboard-tv\build_wallboard_apk.ps1 -Install -Serial 192.168.1.204:5555` (uses `wallboard-tv/` without touching `android/` or Pixel `rev.json`), or pair in `http://192.168.1.152:8766/` -> **32" Fire TV Wallboard**.
 
 ---
 

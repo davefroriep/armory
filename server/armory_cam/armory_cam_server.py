@@ -2935,8 +2935,8 @@ class FireTvAdbController:
         if self._probe_tcp_adbd_locked(ser):
             return (
                 f"Wallboard TV is awake on LAN ({ser} port open) but adbd is locked on a stale "
-                "deep-sleep session — toggle ADB Debugging OFF/ON or reboot the 32\" TV once; "
-                "future wakes now auto-disconnect cleanly."
+                "deep-sleep session — power-cycle the 32\" Toshiba TV once (physical power button "
+                "or unplug/replug; no remote); future wakes & nightly reboots auto-disconnect cleanly."
             )
         return f"Fire TV unreachable at {ser}: {detail}"
 
