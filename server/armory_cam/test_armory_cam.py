@@ -16960,7 +16960,7 @@ class TestTonightFixesRegression(unittest.TestCase):
                     return (
                         0,
                         "mWakefulness=Awake\nDisplay Power: state=ON\n---ACT---\n"
-                        "mResumedActivity: ActivityRecord{u0 com.froriep.armorywallboard/.WallboardActivity}\n",
+                        "mResumedActivity: ActivityRecord{u0 com.amazon.cloud9/.BrowserActivity}\n",
                         "",
                     )
                 return orig_runner(cmd, timeout)
