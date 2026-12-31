@@ -142,6 +142,11 @@ except ImportError:
     import clip_analytics as ca
 
 try:
+    from . import plate_reader as pr
+except ImportError:
+    import plate_reader as pr
+
+try:
     from .house_audio import (
         CUBE_DENON_INPUTS,
         HouseAudioConfig,
@@ -429,15 +434,25 @@ CALIBRATION_MILESTONES = (5, 15, 50)
 DEFAULT_NTFY_TOPIC = "FroriepAntigravity"
 
 
-def send_ntfy_alert(topic: str, title: str, message: str, tags: str = "movie_camera,bell") -> bool:
+def send_ntfy_alert(
+    topic: str,
+    title: str,
+    message: str,
+    tags: str = "movie_camera,bell",
+    *,
+    click_url: str = "",
+) -> bool:
     """Send a push notification via ntfy.sh (best-effort, non-blocking failure)."""
     clean = topic.strip()
     if not clean:
         return False
+    headers = {"Title": title, "Tags": tags, "Priority": "default"}
+    if click_url.strip():
+        headers["Click"] = click_url.strip()
     req = urllib.request.Request(
         f"https://ntfy.sh/{urllib.parse.quote(clean)}",
         data=message.encode("utf-8"),
-        headers={"Title": title, "Tags": tags, "Priority": "default"},
+        headers=headers,
         method="POST",
     )
     try:
@@ -12094,6 +12109,50 @@ class ArmoryCamService:
             )
             if not doc or not out_path.is_file():
                 return None
+            # Read-only weight verification (Cable Stack live alerts; Barbell/Smith shadow-only until painted)
+            weight_check: dict[str, Any] | None = None
+            try:
+                raw_lw = idx_row.get("weightLb") if idx_row.get("weightLb") is not None else idx_row.get("loggedWeightLb")
+                logged_lb: float | None = None
+                if raw_lw is not None and raw_lw != "":
+                    try:
+                        wv = float(raw_lw)
+                        if math.isfinite(wv) and wv > 0:
+                            logged_lb = wv
+                    except (TypeError, ValueError):
+                        pass
+                if logged_lb is None:
+                    logged_lb = self._lookup_wallboard_logged_weight_lb(
+                        set_id=str(idx_row.get("setId") or ""),
+                        ex_name=ex_name,
+                    )
+                weight_check = pr.evaluate_clip_weight(
+                    out_path,
+                    ex_id=ex_id,
+                    ex_name=ex_name,
+                    camera=camera,
+                    logged_lb=logged_lb,
+                )
+                if isinstance(weight_check, dict):
+                    doc["weightCheck"] = weight_check
+                    if weight_check.get("shouldNotify") and self.ntfy_topic:
+                        det_lb = weight_check.get("detectedLb")
+                        delta_lb = weight_check.get("deltaLb")
+                        sign = "+" if (delta_lb or 0) > 0 else ""
+                        msg = (
+                            f"{ex_name or ex_id or 'Lift'} ({camera}): video looks like "
+                            f"{det_lb} lb vs logged {int(round(logged_lb or 0))} lb "
+                            f"({sign}{int(round(delta_lb or 0))} lb). Nothing auto-changed — tap to check."
+                        )
+                        threading.Thread(
+                            target=send_ntfy_alert,
+                            args=(self.ntfy_topic, "Armory Cam: Weight Mismatch", msg, "warning,scales"),
+                            kwargs={"click_url": "http://192.168.1.152:8766/clip-audit"},
+                            name="ntfy-weight-mismatch",
+                            daemon=True,
+                        ).start()
+            except Exception as exc_wc:
+                self.log.warning("Weight check failed for %s: %s", out_path.name, exc_wc)
             with self.lock:
                 backup_dir = self.drive_backup_dir.strip() or None
             ca.save_clip_analytics(out_path, doc, drive_backup_dir=backup_dir)
@@ -12107,6 +12166,11 @@ class ArmoryCamService:
                     "detectedReps": doc.get("detectedReps"),
                     **({"avgUpSec": doc["avgUpSec"]} if doc.get("avgUpSec") is not None else {}),
                     **({"slowdownPct": doc["slowdownPct"]} if doc.get("slowdownPct") is not None else {}),
+                    **(
+                        {"detectedWeightLb": weight_check["detectedLb"]}
+                        if isinstance(weight_check, dict) and weight_check.get("detectedLb") is not None
+                        else {}
+                    ),
                 }
                 self._update_clip_index_row(out_path.name, rel_url, updated)
             self.log.info(
@@ -12412,6 +12476,65 @@ class ArmoryCamService:
                             done_reps.append(val)
                 if done_reps:
                     return done_reps[-1]
+        return None
+
+    def _lookup_wallboard_logged_weight_lb(
+        self,
+        set_id: str | None = None,
+        ex_name: str | None = None,
+    ) -> float | None:
+        """Read-only lookup of logged set weight (lb) from live wallboard state."""
+        state: dict[str, Any] = {}
+        if self.role == "clips":
+            hub_wb = MESH.get_json("hub", "/internal/hub/wallboard-state", timeout=0.35, default=None)
+            if isinstance(hub_wb, dict) and isinstance(hub_wb.get("state"), dict):
+                state = hub_wb["state"]
+        if not state:
+            try:
+                raw = self.wallboard.current_state_json()
+                state = json.loads(raw) if raw else {}
+            except Exception:
+                return None
+        if not isinstance(state, dict):
+            return None
+
+        clean_sid = (set_id or "").strip()
+        ex_low = (ex_name or "").strip().lower()
+        remote = state.get("remote") if isinstance(state.get("remote"), dict) else {}
+        unit = str(remote.get("unit") or "lb").lower()
+        mult = 2.20462262 if unit == "kg" else 1.0
+        ex_list = remote.get("exercises") or []
+        if clean_sid:
+            for ex in ex_list:
+                if not isinstance(ex, dict):
+                    continue
+                for st in ex.get("sets") or []:
+                    if isinstance(st, dict) and str(st.get("id") or "").strip() == clean_sid:
+                        wd = st.get("wDisp")
+                        if isinstance(wd, (int, float)) and float(wd) > 0:
+                            return round(float(wd) * mult, 1)
+        if ex_low:
+            for ex in ex_list:
+                if not isinstance(ex, dict) or str(ex.get("name") or "").strip().lower() != ex_low:
+                    continue
+                done_w: list[float] = []
+                for st in ex.get("sets") or []:
+                    if isinstance(st, dict) and st.get("done"):
+                        wd = st.get("wDisp")
+                        if isinstance(wd, (int, float)) and float(wd) > 0:
+                            done_w.append(round(float(wd) * mult, 1))
+                if done_w:
+                    return done_w[-1]
+        lift = state.get("lift") if isinstance(state.get("lift"), dict) else {}
+        if clean_sid:
+            for ex in lift.get("allExercises") or []:
+                if not isinstance(ex, dict):
+                    continue
+                for st in ex.get("sets") or []:
+                    if isinstance(st, dict) and str(st.get("id") or "").strip() == clean_sid:
+                        wk = st.get("w")
+                        if isinstance(wk, (int, float)) and float(wk) > 0:
+                            return round(float(wk) * 2.20462262, 1)
         return None
 
     @staticmethod
