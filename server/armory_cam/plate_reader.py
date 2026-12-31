@@ -42,7 +42,7 @@ CABLE_CAL_POINTS: tuple[tuple[float, float], ...] = (
 CABLE_MIN_LB = 10.0
 CABLE_MAX_LB = 200.0
 CABLE_STACK_MIN_CONF = 0.92
-MISMATCH_MIN_DELTA_LB = 10.0
+MISMATCH_MIN_DELTA_LB = 1.0
 
 _CABLE_EX_KEYS = (
     "lat pulldown",

@@ -77,8 +77,10 @@ class TestPlateReader(unittest.TestCase):
     def test_mismatch_notify_gate(self) -> None:
         ok_res = {"status": "ok", "station": "cable_stack", "detectedLb": 110, "confidence": 0.96}
         self.assertEqual(pr.should_notify_weight_mismatch(ok_res, 140.0), (True, -30.0))
+        self.assertEqual(pr.should_notify_weight_mismatch(ok_res, 113.0), (True, -3.0))
+        self.assertEqual(pr.should_notify_weight_mismatch(ok_res, 115.0), (True, -5.0))
         self.assertEqual(pr.should_notify_weight_mismatch(ok_res, 110.0), (False, 0.0))
-        self.assertEqual(pr.should_notify_weight_mismatch(ok_res, 115.0), (False, -5.0))
+        self.assertEqual(pr.should_notify_weight_mismatch(ok_res, 110.4), (False, -0.4))
         # Low confidence stays silent
         low_c = {**ok_res, "confidence": 0.72}
         self.assertEqual(pr.should_notify_weight_mismatch(low_c, 140.0), (False, None))
