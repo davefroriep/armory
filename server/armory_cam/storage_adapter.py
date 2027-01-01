@@ -138,6 +138,13 @@ class LocalDiskStore:
         if dest.is_dir():
             raise IsADirectoryError(f"Refusing to delete directory via delete_file: {key!r}")
         dest.unlink()
+        parent = dest.parent
+        while parent != self.root_dir and parent.is_relative_to(self.root_dir):
+            try:
+                parent.rmdir()
+            except OSError:
+                break
+            parent = parent.parent
         return True
 
 

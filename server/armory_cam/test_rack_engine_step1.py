@@ -711,6 +711,122 @@ class TestStorageAdapterAndRackEngineContracts(unittest.TestCase):
         self.assertEqual(sum(seen_chunks), 20)
         self.assertLessEqual(max(seen_chunks), 4, f"legacy_rep_verifier exceeded batch=4 on yolo11x: {seen_chunks}")
 
+    def test_validators_reject_bool_and_non_finite_values(self) -> None:
+        rc_valid = re_mod.build_clip_sidecar(
+            clip_id="c_val",
+            session_id="s_val",
+            file_name="clip.mp4",
+            duration_sec=10.0,
+            trim_start_sec=1.0,
+            trim_end_sec=9.0,
+        )
+        self.assertTrue(re_mod.validate_clip_sidecar(rc_valid)[0])
+
+        for bad_val in (True, False, float("nan"), float("inf"), float("-inf"), -0.5):
+            bad_ts = dict(rc_valid, window={**rc_valid["window"], "trimStartSec": bad_val})
+            self.assertFalse(re_mod.validate_clip_sidecar(bad_ts)[0], f"trimStartSec={bad_val!r} must fail")
+            bad_te = dict(rc_valid, window={**rc_valid["window"], "trimEndSec": bad_val})
+            self.assertFalse(re_mod.validate_clip_sidecar(bad_te)[0], f"trimEndSec={bad_val!r} must fail")
+        # Both NaN / both Inf / both True must also fail
+        for bad_pair in ((True, True), (False, True), (float("nan"), float("nan")), (float("inf"), float("inf"))):
+            bad_both = dict(rc_valid, window={**rc_valid["window"], "trimStartSec": bad_pair[0], "trimEndSec": bad_pair[1]})
+            self.assertFalse(re_mod.validate_clip_sidecar(bad_both)[0], f"trim pair {bad_pair!r} must fail")
+        self.assertFalse(re_mod.validate_clip_sidecar(dict(rc_valid, v=True))[0])
+
+        rr_valid = re_mod.build_load_sidecar(
+            clip_id="c_val",
+            status="ok",
+            equipment="bb",
+            bar_tare_lb=45.0,
+            plates_per_side_lb=[45.0],
+            confidence=0.95,
+        )
+        self.assertTrue(re_mod.validate_load_sidecar(rr_valid)[0])
+
+        for bad_tare in (True, False, float("nan"), float("inf"), float("-inf"), -1.0):
+            bad_rr = dict(rr_valid, barTareLb=bad_tare)
+            self.assertFalse(re_mod.validate_load_sidecar(bad_rr)[0], f"barTareLb={bad_tare!r} must fail")
+        for bad_plate in (True, float("nan"), float("inf"), 0.0, -25.0):
+            bad_rr_p = dict(rr_valid, platesPerSideLb=[bad_plate])
+            self.assertFalse(re_mod.validate_load_sidecar(bad_rr_p)[0], f"plate={bad_plate!r} must fail")
+        self.assertFalse(re_mod.validate_load_sidecar(dict(rr_valid, v=True))[0])
+        self.assertFalse(re_mod.validate_load_sidecar(dict(rr_valid, confidence=float("nan")))[0])
+        self.assertFalse(re_mod.validate_load_sidecar(dict(rr_valid, totalLb=True))[0])
+
+        ra_valid = {"schema": re_mod.ANALYTICS_SCHEMA_ID, "v": 1, "mode": "reps", "detectedReps": 1, "reps": []}
+        self.assertTrue(re_mod.validate_analytics_sidecar(ra_valid)[0])
+        self.assertFalse(re_mod.validate_analytics_sidecar(dict(ra_valid, v=True))[0])
+        self.assertFalse(re_mod.validate_analytics_sidecar(dict(ra_valid, detectedReps=True))[0])
+
+    def test_analyze_clip_skips_fallback_pose_bar_path_on_hold_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            store = sa.LocalDiskStore(root / "rackclip_sessions")
+            fake_mp4 = root / "dead_hang.mp4"
+            fake_mp4.write_bytes(b"fake-hold-video")
+
+            engine = re_mod.RackEngine(storage=store)
+            fake_be = SimpleNamespace(name="yolo11n-pose", provider="PyTorch:cuda:0")
+            hold_payload = {
+                "v": 1,
+                "method": "hold_timer",
+                "mode": "hold",
+                "detectedReps": 0,
+                "confidence": 1.0,
+                "reps": [],
+                "workDurSec": 30.0,
+                "analyzedAtMs": 123456,
+            }
+            with mock.patch.object(pb, "get_pose_backend", return_value=fake_be):
+                with mock.patch.object(re_mod, "_probe_video_geometry", return_value={"fps": 24.0, "width": 1920, "height": 1080, "durationSec": 30.0, "bytes": 15}):
+                    with mock.patch.object(ca, "analyze_clip_file", return_value=hold_payload):
+                        with mock.patch.object(ca, "_read_pose_frames") as mock_read_pose:
+                            res = engine.analyze_clip(
+                                fake_mp4,
+                                clip_id="hold1",
+                                session_id="s_hold",
+                                ex_id="dead-hang",
+                                ex_name="Dead Hang",
+                                ex_type="time",
+                                include_bar_path=True,
+                                persist=False,
+                            )
+                            mock_read_pose.assert_not_called()
+
+            self.assertEqual(res["analytics"]["mode"], "hold")
+            self.assertNotIn("barPath", res["analytics"])
+            self.assertTrue(res["clip"]["detection"]["isHold"])
+
+    def test_local_disk_store_delete_prunes_empty_parents_strictly_below_root(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "rackclip_sessions"
+            store = sa.LocalDiskStore(root)
+
+            # Two sessions under sessions/
+            k1a = store.save_file("sessions/s1/c1/clip.json", b"{}")
+            k1b = store.save_file("sessions/s1/c1/analytics.json", b"{}")
+            k2 = store.save_file("sessions/s2/c2/clip.json", b"{}")
+            k_root = store.save_file("top_level.json", b"{}")
+
+            # Deleting one of two files leaves c1/ intact
+            self.assertTrue(store.delete_file(k1a))
+            self.assertTrue((root / "sessions" / "s1" / "c1").is_dir())
+
+            # Deleting last file in s1/c1 prunes c1 and s1, but keeps sessions/ (s2 still present)
+            self.assertTrue(store.delete_file(k1b))
+            self.assertFalse((root / "sessions" / "s1" / "c1").exists())
+            self.assertFalse((root / "sessions" / "s1").exists())
+            self.assertTrue((root / "sessions" / "s2" / "c2" / "clip.json").is_file())
+
+            # Deleting last file in sessions/s2/c2 prunes c2, s2, and sessions/, but NEVER deletes root_dir
+            self.assertTrue(store.delete_file(k2))
+            self.assertFalse((root / "sessions").exists())
+            self.assertTrue(root.is_dir())
+
+            # Deleting root-level file leaves root_dir intact
+            self.assertTrue(store.delete_file(k_root))
+            self.assertTrue(root.is_dir())
+
 
 if __name__ == "__main__":
     unittest.main()

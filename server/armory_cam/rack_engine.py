@@ -498,13 +498,18 @@ def from_plate_reader_result(
 # Strict Sidecar Validators (`(ok, errors)`)
 # ---------------------------------------------------------------------------
 
+def _is_finite_number(raw: Any) -> bool:
+    """Return True strictly for finite int/float values (explicitly rejecting bool/NaN/Inf)."""
+    return not isinstance(raw, bool) and isinstance(raw, (int, float)) and math.isfinite(float(raw))
+
+
 def validate_clip_sidecar(doc: Any) -> tuple[bool, list[str]]:
     errs: list[str] = []
     if not isinstance(doc, dict):
         return False, ["clip.json must be a JSON object"]
     if doc.get("schema") != CLIP_SCHEMA_ID:
         errs.append(f"schema must be {CLIP_SCHEMA_ID!r}")
-    if doc.get("v") != SCHEMA_VERSION:
+    if isinstance(doc.get("v"), bool) or doc.get("v") != SCHEMA_VERSION:
         errs.append(f"v must be {SCHEMA_VERSION}")
     if doc.get("module") != "RC":
         errs.append("module must be 'RC'")
@@ -524,8 +529,14 @@ def validate_clip_sidecar(doc: Any) -> tuple[bool, list[str]]:
     else:
         ts = win.get("trimStartSec")
         te = win.get("trimEndSec")
-        if not isinstance(ts, (int, float)) or not isinstance(te, (int, float)) or float(te) < float(ts):
-            errs.append("window.trimEndSec must be >= window.trimStartSec")
+        if not _is_finite_number(ts) or not _is_finite_number(te):
+            errs.append("window.trimStartSec and window.trimEndSec must be finite numbers")
+        elif float(ts) < 0.0 or float(te) < float(ts):
+            errs.append("window.trimEndSec must be >= window.trimStartSec >= 0")
+        for opt_k in ("unrackSec", "rerackSec"):
+            ov = win.get(opt_k)
+            if ov is not None and (not _is_finite_number(ov) or float(ov) < 0.0):
+                errs.append(f"window.{opt_k} must be a finite number >= 0")
     det = doc.get("detection")
     if not isinstance(det, dict):
         errs.append("detection object is required")
@@ -538,11 +549,11 @@ def validate_analytics_sidecar(doc: Any) -> tuple[bool, list[str]]:
         return False, ["analytics.json must be a JSON object"]
     if doc.get("schema") not in (None, ANALYTICS_SCHEMA_ID):
         errs.append(f"schema must be {ANALYTICS_SCHEMA_ID!r} (or omitted for legacy v1)")
-    if not isinstance(doc.get("v"), int) or int(doc["v"]) < 1:
+    if isinstance(doc.get("v"), bool) or not isinstance(doc.get("v"), int) or int(doc["v"]) < 1:
         errs.append("v must be an integer >= 1")
     if doc.get("mode") not in VALID_ANALYTICS_MODES:
         errs.append(f"mode must be one of {VALID_ANALYTICS_MODES}")
-    if not isinstance(doc.get("detectedReps"), int) or int(doc["detectedReps"]) < 0:
+    if isinstance(doc.get("detectedReps"), bool) or not isinstance(doc.get("detectedReps"), int) or int(doc["detectedReps"]) < 0:
         errs.append("detectedReps must be an integer >= 0")
     reps = doc.get("reps")
     if not isinstance(reps, list):
@@ -554,7 +565,7 @@ def validate_analytics_sidecar(doc: Any) -> tuple[bool, list[str]]:
                 continue
             for k in ("n", "startSec", "turnSec", "endSec", "durSec", "upSec", "downSec", "pauseSec"):
                 v = r.get(k)
-                if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)):
+                if not _is_finite_number(v):
                     errs.append(f"reps[{idx}].{k} must be a finite number")
     bp = doc.get("barPath")
     if bp is not None:
@@ -567,19 +578,19 @@ def validate_analytics_sidecar(doc: Any) -> tuple[bool, list[str]]:
                     continue
                 for k in ("t", "x", "y", "conf"):
                     v = pt.get(k)
-                    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)):
+                    if not _is_finite_number(v):
                         errs.append(f"barPath[{idx}].{k} must be a finite number")
                 tv = pt.get("t")
-                if not isinstance(tv, bool) and isinstance(tv, (int, float)) and math.isfinite(float(tv)) and float(tv) < 0.0:
+                if _is_finite_number(tv) and float(tv) < 0.0:
                     errs.append(f"barPath[{idx}].t must be >= 0")
                 xv = pt.get("x")
-                if not isinstance(xv, bool) and isinstance(xv, (int, float)) and math.isfinite(float(xv)) and not (0.0 <= float(xv) <= 1.0):
+                if _is_finite_number(xv) and not (0.0 <= float(xv) <= 1.0):
                     errs.append(f"barPath[{idx}].x must be in [0, 1]")
                 yv = pt.get("y")
-                if not isinstance(yv, bool) and isinstance(yv, (int, float)) and math.isfinite(float(yv)) and not (0.0 <= float(yv) <= 1.0):
+                if _is_finite_number(yv) and not (0.0 <= float(yv) <= 1.0):
                     errs.append(f"barPath[{idx}].y must be in [0, 1]")
                 cv = pt.get("conf")
-                if not isinstance(cv, bool) and isinstance(cv, (int, float)) and math.isfinite(float(cv)) and not (0.0 <= float(cv) <= 1.0):
+                if _is_finite_number(cv) and not (0.0 <= float(cv) <= 1.0):
                     errs.append(f"barPath[{idx}].conf must be in [0, 1]")
                 if pt.get("source") not in VALID_BAR_PATH_SOURCES:
                     errs.append(f"barPath[{idx}].source invalid: {pt.get('source')!r}")
@@ -592,7 +603,7 @@ def validate_load_sidecar(doc: Any) -> tuple[bool, list[str]]:
         return False, ["load.json must be a JSON object"]
     if doc.get("schema") != LOAD_SCHEMA_ID:
         errs.append(f"schema must be {LOAD_SCHEMA_ID!r}")
-    if doc.get("v") != SCHEMA_VERSION:
+    if isinstance(doc.get("v"), bool) or doc.get("v") != SCHEMA_VERSION:
         errs.append(f"v must be {SCHEMA_VERSION}")
     if doc.get("module") != "RR":
         errs.append("module must be 'RR'")
@@ -602,10 +613,23 @@ def validate_load_sidecar(doc: Any) -> tuple[bool, list[str]]:
         errs.append(f"status must be one of {VALID_LOAD_STATUSES}")
     if doc.get("equipment") not in VALID_EQUIPMENT:
         errs.append(f"equipment must be one of {VALID_EQUIPMENT}")
-    if not isinstance(doc.get("barTareLb"), (int, float)) or float(doc["barTareLb"]) < 0:
-        errs.append("barTareLb must be numeric >= 0")
-    if not isinstance(doc.get("platesPerSideLb"), list):
+    tare = doc.get("barTareLb")
+    if not _is_finite_number(tare) or float(tare) < 0.0:
+        errs.append("barTareLb must be a finite number >= 0")
+    plates = doc.get("platesPerSideLb")
+    if not isinstance(plates, list):
         errs.append("platesPerSideLb must be a list")
+    else:
+        for idx, pv in enumerate(plates):
+            if not _is_finite_number(pv) or float(pv) <= 0.0:
+                errs.append(f"platesPerSideLb[{idx}] must be a finite number > 0")
+    for opt_k in ("totalLb", "rawLb", "loggedWeightLb"):
+        ov = doc.get(opt_k)
+        if ov is not None and (not _is_finite_number(ov) or float(ov) < 0.0):
+            errs.append(f"{opt_k} must be a finite number >= 0")
+    conf = doc.get("confidence")
+    if conf is not None and (not _is_finite_number(conf) or not (0.0 <= float(conf) <= 1.0)):
+        errs.append("confidence must be a finite number in [0, 1]")
     return len(errs) == 0, errs
 
 
@@ -745,7 +769,7 @@ class RackEngine:
                     logged_reps=eff_logged_reps,
                 )
 
-            if include_bar_path:
+            if include_bar_path and raw_analytics.get("mode") != "hold":
                 meth = str(raw_analytics.get("method") or "")
                 if meth.startswith("bar_tracker:") and artifacts.get("bar_track") is not None:
                     bar_path = extract_bar_path_from_track(artifacts["bar_track"])
