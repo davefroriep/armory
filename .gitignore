@@ -1,6 +1,7 @@
 # Dependencies & build outputs
 node_modules/
 dist/
+dist-buddy/
 .vite/
 
 # Android / Capacitor build artifacts

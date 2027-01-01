@@ -1,5 +1,16 @@
 [
   {
+    "tag": "v0.285",
+    "date": "2027-01-01",
+    "title": "RackClip Buddy Cam Web Beta",
+    "changes": [
+      "New standalone RackClip Buddy Cam web page for training partners: open the link on any phone, tap the red button to film a set, and the clip uploads while you record, then comes back in about 15–20 seconds with rep count, down/up timing per rep, and the bar path drawn on the video. No login or invite code, and clips auto-delete after 7 days.",
+      "It lives completely separate from Armory Fit (its own page, its own storage, nothing shared with your workouts) and is served from OptiPlex at https://optiplex.tail985e99.ts.net:8443/api/rackclip/buddy/app/ over the existing secure link.",
+      "Built to survive real gym conditions: dropped Wi-Fi retries automatically, switching apps mid-set saves what was filmed, reloading the page recovers the interrupted clip, and double-tapping the record button never creates duplicate clips.",
+      "Behind the scenes, the shared RackClip client now passes along detailed server error info (like which upload parts are missing), and the OptiPlex upload service can now save the intact start of a clip and recover clips left stuck after a restart."
+    ]
+  },
+  {
     "tag": "v0.284",
     "date": "2027-01-01",
     "title": "RackClip Buddy Upload API & Shared Client Layer",

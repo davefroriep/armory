@@ -542,6 +542,9 @@ class BuddyService:
         self._queued_set: set[tuple[str, str]] = set()
         self._cancelled: set[tuple[str, str]] = set()
         self._jobs: dict[tuple[str, str], dict[str, Any]] = {}
+        # Finalizes actually running in THIS process. A persisted `status == "finalizing"` without an entry here is
+        # stale (service restarted / crashed mid-transcode) and must not 409 the clip forever.
+        self._finalizing_inflight: set[tuple[str, str]] = set()
         self._stop_event = threading.Event()
         self._worker_thread: threading.Thread | None = None
 
@@ -857,9 +860,12 @@ class BuddyService:
                     urls["load"] = self.store.get_url(f"{prefix}/load.json")
             except Exception:
                 pass
+            raw_status = str(cmeta.get("status") or "uploading")
+            if raw_status == "finalizing" and (sid, cid) not in self._finalizing_inflight:
+                raw_status = "uploading"  # stale (restart mid-transcode): chunks are intact, client can re-finalize
             items.append({
                 "clipId": cid,
-                "status": job_view["state"] if job_view else str(cmeta.get("status") or "uploading"),
+                "status": job_view["state"] if job_view else raw_status,
                 "createdAtMs": int(cmeta.get("createdAtMs") or 0),
                 "mime": str(cmeta.get("mime") or ""),
                 "totalBytes": int(cmeta.get("totalBytes") or 0),
@@ -1045,6 +1051,10 @@ class BuddyService:
         lift_fields = self._parse_optional_lift_fields(payload)
 
         total_chunks_req = payload.get("totalChunks")
+        truncate = payload.get("truncate")
+        if truncate is not None and not isinstance(truncate, bool):
+            raise BuddyError(400, "truncate must be a boolean")
+        truncate = bool(truncate)
         if total_chunks_req is not None:
             if isinstance(total_chunks_req, bool) or not isinstance(total_chunks_req, int) or total_chunks_req < 1:
                 raise BuddyError(400, "totalChunks must be an integer >= 1")
@@ -1073,7 +1083,11 @@ class BuddyService:
                     "job": existing_job,
                 }, 200
             if cur_status == "finalizing":
-                raise BuddyError(409, "Clip is currently finalizing")
+                if (sid, cid) in self._finalizing_inflight:
+                    raise BuddyError(409, "Clip is currently finalizing")
+                self.log.warning("Buddy clip %s/%s was stuck in 'finalizing' (no live transcode) — re-finalizing", sid, cid)
+                cmeta["status"] = "uploading"
+                cur_status = "uploading"
 
             allowed, retry_after = self._rate.allow(
                 f"finalize:{sid}",
@@ -1091,18 +1105,23 @@ class BuddyService:
             expected_n = total_chunks_req if total_chunks_req is not None else (uploaded_indices[-1] + 1)
             missing = [i for i in range(expected_n) if str(i) not in chunks_map]
             extra = [i for i in uploaded_indices if i >= expected_n]
-            if missing or extra:
+            if truncate and total_chunks_req is None:
+                raise BuddyError(400, "truncate requires totalChunks")
+            if missing or (extra and not truncate):
                 raise BuddyError(
                     400,
                     "Uploaded chunks are not contiguous",
                     extra={"missingChunks": missing[:64], "unexpectedChunks": extra[:64], "expectedChunks": expected_n},
                 )
+            # `truncate`: reload / lost-chunk recovery keeps the intact head and drops chunks stranded past a gap
+            stranded_chunks = list(extra) if truncate else []
 
             # Merge any finalize-time metadata overrides
             for k in ("mime", "exId", "exName", "exType", "equipment", "loggedReps", "loggedWeightLb", "poseBackend"):
                 if k in lift_fields:
                     cmeta[k] = lift_fields[k]
             cmeta["status"] = "finalizing"
+            self._finalizing_inflight.add((sid, cid))
             self._save_session_raw(sid, doc)
             chunk_count = expected_n
             mime_hint = str(cmeta.get("mime") or "").lower()
@@ -1166,6 +1185,8 @@ class BuddyService:
                     self._save_session_raw(sid, doc_err)
             raise BuddyError(422, str(exc)) from exc
         finally:
+            with self._meta_lock:
+                self._finalizing_inflight.discard((sid, cid))
             try:
                 if work_dir.exists():
                     shutil.rmtree(work_dir, ignore_errors=True)
@@ -1173,7 +1194,7 @@ class BuddyService:
                 pass
 
         # Clean up temporary chunk files now that clip.mp4 is durably saved
-        for idx in range(chunk_count):
+        for idx in list(range(chunk_count)) + stranded_chunks:
             try:
                 self.store.delete_file(self._chunk_key(sid, cid, idx))
             except Exception:

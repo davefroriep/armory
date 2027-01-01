@@ -26106,6 +26106,59 @@ def create_app(service: ArmoryCamService) -> Flask:
     def buddy_serve_clip_file(session_id: str, clip_id: str, filename: str) -> tuple[Response, int] | Response:
         return _serve_buddy_relpath(f"sessions/{session_id}/{clip_id}/{filename}")
 
+    # ------------------------------------------------------------------
+    # Buddy Web Beta static UI (`npm run build:buddy` -> dist-buddy/), served same-origin with the Buddy API on
+    # LAN :8766 and the EXISTING Funnel path https://<host>:8443/api/rackclip/buddy/app/ (no new public route).
+    # ------------------------------------------------------------------
+    _buddy_web_root = Path(
+        os.environ.get("RACKCLIP_BUDDY_WEB_DIR") or (Path(__file__).resolve().parents[2] / "dist-buddy")
+    ).resolve()
+    _buddy_web_mime = {
+        ".html": "text/html; charset=utf-8",
+        ".js": "text/javascript; charset=utf-8",
+        ".mjs": "text/javascript; charset=utf-8",
+        ".css": "text/css; charset=utf-8",
+        ".svg": "image/svg+xml",
+        ".png": "image/png",
+        ".ico": "image/x-icon",
+        ".webmanifest": "application/manifest+json",
+        ".json": "application/json; charset=utf-8",
+        ".woff2": "font/woff2",
+    }
+
+    @app.get("/api/rackclip/buddy/app")
+    def buddy_web_redirect() -> Response:
+        # Relative Location keeps the public Funnel host/port intact.
+        return Response(status=308, headers={"Location": "app/", "Cache-Control": "no-store"})
+
+    @app.get("/api/rackclip/buddy/app/")
+    @app.get("/api/rackclip/buddy/app/<path:asset>")
+    def buddy_web_app(asset: str = "") -> tuple[Response, int] | Response:
+        rel = (asset or "index.html").replace("\\", "/")
+        if any(part in ("", ".", "..") for part in rel.split("/")):
+            return jsonify({"ok": False, "error": "Invalid path"}), 404
+        target = (_buddy_web_root / rel).resolve()
+        if _buddy_web_root not in target.parents:
+            return jsonify({"ok": False, "error": "Invalid path"}), 404
+        if not target.is_file():
+            if rel == "index.html":
+                return jsonify({"ok": False, "error": "Buddy web UI is not built yet (run `npm run build:buddy`)"}), 503
+            return jsonify({"ok": False, "error": "Not found"}), 404
+        ext = target.suffix.lower()
+        mime = _buddy_web_mime.get(ext)
+        if mime is None:
+            return jsonify({"ok": False, "error": "Not found"}), 404
+        resp = Response(target.read_bytes(), status=200, mimetype=mime.split(";", 1)[0])
+        resp.headers["Content-Type"] = mime
+        hashed_asset = rel.startswith("assets/") and ext in (".js", ".css", ".woff2", ".svg", ".png")
+        resp.headers["Cache-Control"] = "public, max-age=31536000, immutable" if hashed_asset else "no-cache"
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        resp.headers["Referrer-Policy"] = "no-referrer"
+        resp.headers["Permissions-Policy"] = "camera=(self), microphone=(self), screen-wake-lock=(self)"
+        if ext == ".html":
+            resp.headers["X-Frame-Options"] = "DENY"
+        return resp
+
     return app
 
 

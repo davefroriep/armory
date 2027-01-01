@@ -53,19 +53,42 @@ export class RackClipError extends Error {
   readonly status?: number;
   readonly url?: string;
   readonly issues?: string[];
+  /** Structured server extras from an error reply (e.g. `missingChunks`, `retryAfterSec`), minus `ok`/`error`. */
+  readonly details?: Record<string, unknown>;
 
-  constructor(kind: RackClipErrorKind, message: string, extra?: { status?: number; url?: string; issues?: string[]; cause?: unknown }) {
+  constructor(
+    kind: RackClipErrorKind,
+    message: string,
+    extra?: { status?: number; url?: string; issues?: string[]; details?: Record<string, unknown>; cause?: unknown },
+  ) {
     super(message);
     this.name = 'RackClipError';
     this.kind = kind;
     if (extra?.status !== undefined) this.status = extra.status;
     if (extra?.url !== undefined) this.url = extra.url;
     if (extra?.issues?.length) this.issues = extra.issues;
+    if (extra?.details && Object.keys(extra.details).length) this.details = extra.details;
     if (extra?.cause !== undefined) (this as { cause?: unknown }).cause = extra.cause;
   }
 }
 
 export const isRackClipError = (err: unknown): err is RackClipError => err instanceof RackClipError;
+
+/** Chunk indices the Buddy finalize endpoint reported as missing (`400 { missingChunks }`), else `null`. */
+export function rackClipMissingChunks(err: unknown): number[] | null {
+  if (!isRackClipError(err) || err.kind !== 'http' || !err.details) return null;
+  const raw = err.details.missingChunks;
+  if (!Array.isArray(raw)) return null;
+  const out = raw.filter((v): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0);
+  return out.length ? [...new Set(out)].sort((a, b) => a - b) : null;
+}
+
+/** Server-advised back-off (`429 { retryAfterSec }`) in ms, else `null`. */
+export function rackClipRetryAfterMs(err: unknown): number | null {
+  if (!isRackClipError(err) || !err.details) return null;
+  const v = err.details.retryAfterSec;
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.round(v * 1000) : null;
+}
 
 /** Short plain-English description for toasts / status lines. */
 export function describeRackClipError(err: unknown): string {
@@ -119,6 +142,8 @@ export interface BuddyUploadChunkOptions extends RackCallOptions {
 
 export interface BuddyFinalizeClipRequest {
   totalChunks?: number;
+  /** Save only chunks `[0, totalChunks)` and discard any stranded past a gap (reload / lost-chunk recovery). */
+  truncate?: boolean;
   mime?: string;
   exId?: string;
   exName?: string;
@@ -705,6 +730,9 @@ export class RackClipClient {
       if (req.totalChunks !== undefined && (typeof req.totalChunks !== 'number' || !Number.isInteger(req.totalChunks) || req.totalChunks < 1)) {
         throw new RackClipError('request', 'totalChunks must be an integer >= 1');
       }
+      if (req.truncate !== undefined && typeof req.truncate !== 'boolean') {
+        throw new RackClipError('request', 'truncate must be a boolean');
+      }
     }
     const { body, url } = await this.requestJsonAbsolute(this.buddyApiUrl(`/sessions/${sid}/clips/${cid}/finalize`), {
       method: 'POST',
@@ -897,9 +925,17 @@ export class RackClipClient {
       }
       const body = isObj(parsed) ? parsed : null;
       const serverMsg = body && typeof body.error === 'string' && body.error.trim() ? body.error.trim() : '';
+      const errDetails = (): Record<string, unknown> | undefined => {
+        if (!body) return undefined;
+        const { ok: _ok, error: _error, ...rest } = body;
+        return Object.keys(rest).length ? rest : undefined;
+      };
 
       if (!res.ok) {
-        throw new RackClipError('http', serverMsg || `Server error (HTTP ${res.status})`, { url, status: res.status });
+        const details = errDetails();
+        throw new RackClipError('http', serverMsg || `Server error (HTTP ${res.status})`, {
+          url, status: res.status, ...(details ? { details } : {}),
+        });
       }
       if (!body) {
         throw new RackClipError('parse', parseErr ? 'Reply was not valid JSON' : 'Reply was empty or not a JSON object', {
@@ -907,7 +943,10 @@ export class RackClipClient {
         });
       }
       if (init.expectOkField !== false && body.ok !== true) {
-        throw new RackClipError('http', serverMsg || 'Server reported ok=false', { url, status: res.status });
+        const details = errDetails();
+        throw new RackClipError('http', serverMsg || 'Server reported ok=false', {
+          url, status: res.status, ...(details ? { details } : {}),
+        });
       }
       return { body, url };
     } finally {

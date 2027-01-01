@@ -5,12 +5,13 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host",
-    "build": "tsc --noEmit && node scripts/bump-rev.mjs && vite build",
+    "build": "tsc --noEmit && node scripts/bump-rev.mjs && vite build && vite build --mode buddy",
     "preview": "vite preview --host",
     "build:ci": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "icons": "python scripts/make_icons.py"
+    "icons": "python scripts/make_icons.py",
+    "build:buddy": "vite build --mode buddy"
   },
   "devDependencies": {
     "@capacitor/android": "^8.6.2",

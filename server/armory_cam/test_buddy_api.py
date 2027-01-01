@@ -257,6 +257,32 @@ class TestBuddyApiEndToEndAndIsolation(unittest.TestCase):
             pass
         self._td.cleanup()
 
+    def test_buddy_web_app_static_route_is_contained_and_cache_safe(self) -> None:
+        web = self.root / "dist-buddy"
+        (web / "assets").mkdir(parents=True)
+        (web / "index.html").write_text("<!doctype html><title>Buddy</title>", encoding="utf-8")
+        (web / "assets" / "index-abc123.js").write_text("console.log(1)", encoding="utf-8")
+        (self.root / "secret.txt").write_text("nope", encoding="utf-8")
+        with mock.patch.dict(os.environ, {"RACKCLIP_BUDDY_WEB_DIR": str(web)}):
+            client = acs.create_app(self.svc).test_client()
+        r_redir = client.get("/api/rackclip/buddy/app")
+        self.assertEqual(r_redir.status_code, 308)
+        self.assertEqual(r_redir.headers["Location"].rsplit("/", 2)[-2:], ["app", ""])
+        r_idx = client.get("/api/rackclip/buddy/app/")
+        self.assertEqual(r_idx.status_code, 200)
+        self.assertIn("text/html", r_idx.headers["Content-Type"])
+        self.assertEqual(r_idx.headers["Cache-Control"], "no-cache")
+        self.assertIn("camera=(self)", r_idx.headers["Permissions-Policy"])
+        r_js = client.get("/api/rackclip/buddy/app/assets/index-abc123.js")
+        self.assertEqual(r_js.status_code, 200)
+        self.assertIn("javascript", r_js.headers["Content-Type"])
+        self.assertIn("immutable", r_js.headers["Cache-Control"])
+        for bad in ("/api/rackclip/buddy/app/../secret.txt", "/api/rackclip/buddy/app/%2e%2e/secret.txt", "/api/rackclip/buddy/app/missing.js"):
+            self.assertIn(client.get(bad).status_code, (404, 308), bad)
+        with mock.patch.dict(os.environ, {"RACKCLIP_BUDDY_WEB_DIR": str(self.root / "not-built")}):
+            unbuilt = acs.create_app(self.svc).test_client()
+        self.assertEqual(unbuilt.get("/api/rackclip/buddy/app/").status_code, 503)
+
     def test_auth_cross_session_traversal_and_armory_field_rejection(self) -> None:
         r_a = self.client.post("/api/rackclip/buddy/sessions", json={"label": "Alex"})
         self.assertEqual(r_a.status_code, 201)
@@ -412,6 +438,16 @@ class TestBuddyApiEndToEndAndIsolation(unittest.TestCase):
         self.assertEqual(r_gap.status_code, 400)
         self.assertEqual(r_gap.get_json()["missingChunks"], [1])
 
+        # Prefix finalize without `truncate` still refuses stranded chunks past the prefix
+        r_pref = self.client.post(f"/api/rackclip/buddy/sessions/{sid}/clips/{cid}/finalize", headers=hdr, json={"totalChunks": 1})
+        self.assertEqual(r_pref.status_code, 400)
+        self.assertEqual(r_pref.get_json()["unexpectedChunks"], [2])
+        # `truncate` must be a boolean and requires an explicit totalChunks
+        r_bad = self.client.post(f"/api/rackclip/buddy/sessions/{sid}/clips/{cid}/finalize", headers=hdr, json={"totalChunks": 1, "truncate": "yes"})
+        self.assertEqual(r_bad.status_code, 400)
+        r_nototal = self.client.post(f"/api/rackclip/buddy/sessions/{sid}/clips/{cid}/finalize", headers=hdr, json={"truncate": True})
+        self.assertEqual(r_nototal.status_code, 400)
+
         # Cumulative clip byte cap (900 + 900 + 500 > 2048) -> 413
         r1_over = self.client.put(f"/api/rackclip/buddy/sessions/{sid}/clips/{cid}/chunks/1", headers=hdr, data=b"B" * 500)
         self.assertEqual(r1_over.status_code, 413)
@@ -554,6 +590,56 @@ class TestBuddyApiEndToEndAndIsolation(unittest.TestCase):
         # Strict zero-leak assertion outside rackclip_sessions/sessions/buddy-*
         snap_after = _snapshot_tree(self.root, exclude_prefix=buddy_root)
         self.assertEqual(snap_before, snap_after)
+
+    def test_truncate_finalize_saves_prefix_and_drops_stranded_chunks(self) -> None:
+        buddy = self.svc.get_buddy_service()
+
+        def _fake_analyze(video_path, *, clip_id=None, session_id="standalone", ex_id="", ex_type="", **kw):
+            return _make_stub_analyze_result(
+                buddy.store, session_id=session_id, clip_id=str(clip_id), video_path=Path(video_path), ex_id=ex_id, ex_type=ex_type,
+            )
+
+        with mock.patch.object(buddy.engine, "analyze_clip", side_effect=_fake_analyze):
+            s_doc = self.client.post("/api/rackclip/buddy/sessions", json={}).get_json()
+            sid, tok = s_doc["sessionId"], s_doc["token"]
+            hdr = {"Authorization": f"Bearer {tok}"}
+            with tempfile.TemporaryDirectory() as media_td:
+                raw = _generate_test_video(Path(media_td) / "a.webm", vcodec="libvpx", acodec="libopus").read_bytes()
+            cid = self.client.post(f"/api/rackclip/buddy/sessions/{sid}/clips", headers=hdr, json={"mime": "video/webm"}).get_json()["clipId"]
+            half = len(raw) // 2
+            for idx, part in ((0, raw[:half]), (1, raw[half:]), (3, b"stranded-after-gap")):
+                r = self.client.put(f"/api/rackclip/buddy/sessions/{sid}/clips/{cid}/chunks/{idx}", headers=hdr, data=part)
+                self.assertEqual(r.status_code, 200)
+            fin = self.client.post(
+                f"/api/rackclip/buddy/sessions/{sid}/clips/{cid}/finalize", headers=hdr, json={"totalChunks": 2, "truncate": True},
+            )
+            self.assertEqual(fin.status_code, 202, fin.get_data(as_text=True))
+            chunks_dir = self.root / "rackclip_sessions" / "sessions" / sid / cid / "_chunks"
+            self.assertFalse(chunks_dir.exists() and any(chunks_dir.iterdir()), "stranded chunk must be cleaned up")
+            self.client.delete(f"/api/rackclip/buddy/sessions/{sid}/clips/{cid}", headers=hdr)
+
+    def test_stale_finalizing_after_restart_is_recoverable(self) -> None:
+        buddy = self.svc.get_buddy_service()
+        s_doc = self.client.post("/api/rackclip/buddy/sessions", json={}).get_json()
+        sid, tok = s_doc["sessionId"], s_doc["token"]
+        hdr = {"Authorization": f"Bearer {tok}"}
+        cid = self.client.post(f"/api/rackclip/buddy/sessions/{sid}/clips", headers=hdr, json={}).get_json()["clipId"]
+        self.assertEqual(self.client.put(f"/api/rackclip/buddy/sessions/{sid}/clips/{cid}/chunks/0", headers=hdr, data=b"x" * 10).status_code, 200)
+        # Simulate a crash mid-transcode: status persisted as finalizing, no live transcode in this process
+        with buddy._meta_lock:
+            doc = buddy._load_session_raw(sid)
+            doc["clips"][cid]["status"] = "finalizing"
+            buddy._save_session_raw(sid, doc)
+        lst = self.client.get(f"/api/rackclip/buddy/sessions/{sid}", headers=hdr).get_json()
+        self.assertEqual(lst["clips"][0]["status"], "uploading")
+        # A live in-flight finalize still 409s
+        buddy._finalizing_inflight.add((sid, cid))
+        self.assertEqual(self.client.post(f"/api/rackclip/buddy/sessions/{sid}/clips/{cid}/finalize", headers=hdr, json={"totalChunks": 1}).status_code, 409)
+        buddy._finalizing_inflight.discard((sid, cid))
+        # Stale: finalize proceeds (junk bytes -> ffmpeg 422, proving it got past the 409 gate) instead of 409 forever
+        r = self.client.post(f"/api/rackclip/buddy/sessions/{sid}/clips/{cid}/finalize", headers=hdr, json={"totalChunks": 1})
+        self.assertNotEqual(r.status_code, 409, r.get_data(as_text=True))
+        self.assertNotIn((sid, cid), buddy._finalizing_inflight)
 
     def test_nvenc_fallback_to_libx264(self) -> None:
         with tempfile.TemporaryDirectory() as td:
