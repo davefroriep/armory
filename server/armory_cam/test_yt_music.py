@@ -1897,6 +1897,108 @@ class TestTrackAMusicEngineAndVoice(unittest.TestCase):
         svc._ensure_denon_workout_preset_sync("cardio:treadmill:galloway", "treadmill")
         self.assertEqual(sum(1 for c in disp_calls if c == ("spin", "off")), 1)
 
+    def test_cube_search_play_replaces_stale_queue_and_guards_empty_nowplaying(self) -> None:
+        from server.armory_cam import cube_youtube as cy
+        import threading
+        import time
+
+        sent_cmds: list[tuple[str, dict[str, Any] | None]] = []
+
+        cube = cy.CubeYouTubeClient(host_fn=lambda: "192.168.1.151", allow_network=False)
+        cube._connected = True
+        cube._video_id = "PspOB-3ldDU"
+        old_queue = ["PspOB-3ldDU", "RHY6emeCyV4", "7UeAKajMmKs", "forgBk8giYA"]
+        cube._queue_ids = list(old_queue)
+        cube._play_state = 1
+        cube.ensure_connected = lambda auto_launch=True: {"ok": True, "screenId": "scr1"}  # type: ignore[method-assign]
+
+        def fake_run_coro(coro: Any, timeout: float = 12.0) -> bool:
+            try:
+                coro.close()
+            except Exception:
+                pass
+            return True
+
+        async def fake_send_cmd(command: str, params: dict[str, Any] | None = None) -> bool:
+            sent_cmds.append((command, dict(params) if isinstance(params, dict) else params))
+            return True
+
+        cube._send_cmd_async = fake_send_cmd  # type: ignore[method-assign]
+        # Execute fake_send_cmd synchronously inside fake_run_coro so sent_cmds records exact Lounge payloads
+        def sync_run_coro(coro: Any, timeout: float = 12.0) -> bool:
+            import asyncio
+            return bool(asyncio.run(coro))
+
+        cube._run_coro = sync_run_coro  # type: ignore[method-assign]
+
+        radio_ready = threading.Event()
+
+        class _FakeYtm:
+            def get_watch_playlist(self, videoId: str, limit: int = 50, radio: bool = True) -> dict[str, Any]:
+                radio_ready.wait(timeout=2.0)
+                return {
+                    "tracks": [
+                        {"videoId": "NjNn4bbbgSw", "title": "Cumbersome", "artists": [{"name": "Seven Mary Three"}]},
+                        {"videoId": "nspxAG12Cpc", "title": "Sober", "artists": [{"name": "TOOL"}]},
+                        {"videoId": "MLeIyy2ipps", "title": "45", "artists": [{"name": "Shinedown"}]},
+                    ]
+                }
+
+        mgr = ytm.YtMusicManager(
+            root_dir=self.tmp,
+            cube_client=cube,
+            allow_network=False,
+            ytm_factory=lambda: _FakeYtm(),
+        )
+
+        # 1) Play new searched song while old Big Bootie Mix queue is active
+        res = mgr.play_video("an0VNmQrO0k", mode="now")
+        self.assertTrue(res["ok"])
+        self.assertEqual(cube._video_id, "an0VNmQrO0k")
+        self.assertEqual(cube._queue_ids, ["an0VNmQrO0k"])
+
+        # 2) Delayed stale nowPlaying from previous song + blank playlistModified must NOT corrupt new queue
+        cube._handle_lounge_event(
+            "nowPlaying",
+            [{"videoId": "PspOB-3ldDU", "mdxExpandedReceiverVideoIdList": ",".join(old_queue), "state": "1"}],
+        )
+        self.assertEqual(cube._video_id, "an0VNmQrO0k")
+        self.assertEqual(cube._queue_ids, ["an0VNmQrO0k"])
+
+        cube._handle_lounge_event("playlistModified", [{}])
+        self.assertEqual(cube._queue_ids, ["an0VNmQrO0k"])
+
+        # 3) 1-track nowPlaying omitting mdxExpandedReceiverVideoIdList must keep [new_vid] (never stale old_queue)
+        cube._handle_lounge_event("nowPlaying", [{"videoId": "an0VNmQrO0k", "state": "1", "currentTime": "2"}])
+        self.assertEqual(cube._queue_ids, ["an0VNmQrO0k"])
+
+        # 4) Release background radio fetch -> must replace Up Next strictly off Water's Edge with 0 old tracks
+        radio_ready.set()
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and len(cube._queue_ids) < 4:
+            time.sleep(0.02)
+        self.assertEqual(cube._queue_ids, ["an0VNmQrO0k", "NjNn4bbbgSw", "nspxAG12Cpc", "MLeIyy2ipps"])
+        for old_v in old_queue:
+            self.assertNotIn(old_v, cube._queue_ids)
+
+        # 5) Stale generation guard: late radio append from an old track must abort cleanly
+        stale_gen = cube._playlist_gen - 1
+        stale_res = cube.append_videos(["E2Oe5YKhzCE"], replace_queue=True, expected_vid="an0VNmQrO0k", expected_gen=stale_gen)
+        self.assertFalse(stale_res["ok"])
+        self.assertTrue(stale_res.get("stale"))
+
+        # 6) Also verify empty mdxExpandedReceiverVideoIdList resets unrelated _queue_ids on track change
+        cube._queue_ids = list(old_queue)
+        cube._pending_play_vid = ""
+        cube._handle_lounge_event("nowPlaying", [{"videoId": "an0VNmQrO0k", "state": "1"}])
+        self.assertEqual(cube._queue_ids, ["an0VNmQrO0k"])
+
+        # 7) Verify Wallboard music UI cross-clears and auto-dismisses playback status banners
+        page_ts = (Path(__file__).resolve().parents[2] / "src" / "wallboard" / "page.ts").read_text(encoding="utf-8")
+        self.assertIn("if (el === muQuickMsg) clearMsg(muSearchMsg);", page_ts)
+        self.assertIn("else if (el === muSearchMsg) clearMsg(muQuickMsg);", page_ts)
+        self.assertIn("el.__muMsgTimer = setTimeout", page_ts)
+
 
 if __name__ == "__main__":
     unittest.main()

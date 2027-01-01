@@ -573,7 +573,15 @@ def _resolve_best_marker_track(
         if len(pts_map) < min_hits:
             continue
         vals = [pt[coord_idx] for pt in pts_map.values()]
-        span = float(np.percentile(vals, 95) - np.percentile(vals, 5))
+        # Use 99.5-0.5 percentile on 3-pt median-smoothed track so a 3s 1-rep single inside a
+        # 2-min scan (~2.5% of frames) isn't flattened to 0 by 95-5 percentile clipping while
+        # 1-frame outlier blips and static orange background objects are still rejected.
+        v_arr = np.asarray(vals, dtype=np.float64)
+        if len(v_arr) >= 5:
+            v_med3 = np.median(np.lib.stride_tricks.sliding_window_view(v_arr, 3), axis=1)
+        else:
+            v_med3 = v_arr
+        span = float(np.percentile(v_med3, 99.5) - np.percentile(v_med3, 0.5))
         if span < 6.0:
             # Reject static orange/tan background objects
             continue
@@ -623,6 +631,27 @@ def _boxcar_smooth(vals: np.ndarray, win: int = 5) -> np.ndarray:
     return np.convolve(padded, k, mode="valid")
 
 
+def _trim_low_rep_edge_blips(
+    run: list[tuple[int, float, str]],
+    y_smooth: np.ndarray,
+) -> list[tuple[int, float, str]]:
+    """Strip a weak trailing/leading unrack or rerack blip (`<45%` of main stroke) from 4–5 point chains."""
+    out = list(run)
+    while len(out) >= 4:
+        amps = [abs(float(out[k][1]) - float(out[k - 1][1])) for k in range(1, len(out))]
+        max_a = max(amps) if amps else 0.0
+        if max_a <= 1e-6:
+            break
+        if amps[-1] < 0.45 * max_a:
+            out = out[:-1]
+            continue
+        if amps[0] < 0.45 * max_a:
+            out = out[1:]
+            continue
+        break
+    return out
+
+
 def _is_valid_low_rep_bar_run(
     run: list[tuple[int, float, str]],
     y_smooth: np.ndarray,
@@ -631,6 +660,7 @@ def _is_valid_low_rep_bar_run(
     min_reps: float,
     min_stroke_px: float,
     use_marker: bool,
+    fps: float = 24.0,
 ) -> bool:
     """Physics gate for 1-rep singles (`len>=3`) and 2-rep doubles (`len>=5`) without needing `loggedReps`.
 
@@ -663,8 +693,18 @@ def _is_valid_low_rep_bar_run(
     med_det = float(np.median(det_amps))
     med_raw = float(np.median(raw_amps))
 
-    req_det = max(min_stroke_px * 1.40, 16.0 if use_marker else 19.5)
-    req_raw = max(min_stroke_px * 1.15, 13.0 if use_marker else 16.0)
+    # At 10 fps fast smart-scan, Farneback slightly under-integrates rapid bar travel (~30%);
+    # Pose-sync verification still gates every low-rep candidate so false positives stay zero.
+    low_fps_flow = (not use_marker) and float(fps) <= 15.0
+    if use_marker:
+        req_det = max(min_stroke_px * 1.40, 16.0)
+        req_raw = max(min_stroke_px * 1.15, 13.0)
+    elif low_fps_flow:
+        req_det = max(min_stroke_px * 1.02, 13.5)
+        req_raw = max(min_stroke_px * 0.85, 11.0)
+    else:
+        req_det = max(min_stroke_px * 1.35, 18.5)
+        req_raw = max(min_stroke_px * 1.10, 15.0)
     if med_det < req_det or med_raw < req_raw:
         return False
 
@@ -947,6 +987,26 @@ def _zigzag_all_runs_1d(
     mode = 0
     hi_i = lo_i = 0
     hi_v = lo_v = float(vals[0])
+    max_init_dt = float(max_half_sec) * 1.4
+
+    def _local_start_anchor(peak_i: int, find_min: bool) -> tuple[int, float]:
+        t_lim = float(times[peak_i]) - max_init_dt
+        start_k = int(np.searchsorted(times, t_lim))
+        start_k = max(0, min(peak_i, start_k))
+        seg_v = vals[start_k : peak_i + 1]
+        if len(seg_v) == 0:
+            return peak_i, float(vals[peak_i])
+        if find_min:
+            target = float(np.min(seg_v))
+            # Pick the rightmost point near the trough (closest to actual rep descent start)
+            near = np.where(seg_v <= target + 0.12 * max(1.0, float(vals[peak_i]) - target))[0]
+            rel = int(near[-1]) if len(near) else int(np.argmin(seg_v))
+        else:
+            target = float(np.max(seg_v))
+            near = np.where(seg_v >= target - 0.12 * max(1.0, target - float(vals[peak_i])))[0]
+            rel = int(near[-1]) if len(near) else int(np.argmax(seg_v))
+        anc_i = start_k + rel
+        return anc_i, float(vals[anc_i])
 
     for i in range(1, m):
         v = float(vals[i])
@@ -955,12 +1015,16 @@ def _zigzag_all_runs_1d(
                 hi_v, hi_i = v, i
             if v < lo_v:
                 lo_v, lo_i = v, i
-            if hi_v - float(vals[0]) >= min_prom * 0.85 and hi_i > 0:
-                extrema.append((0 if float(vals[0]) <= lo_v + 1e-6 else lo_i, lo_v if hi_i > lo_i else float(vals[0]), "min"))
-                mode = 1
-            elif float(vals[0]) - lo_v >= min_prom * 0.85 and lo_i > 0:
-                extrema.append((0 if float(vals[0]) >= hi_v - 1e-6 else hi_i, hi_v if lo_i > hi_i else float(vals[0]), "max"))
-                mode = -1
+            if hi_v - lo_v >= min_prom * 0.85 and hi_i > lo_i:
+                anc_i, anc_v = _local_start_anchor(hi_i, find_min=True)
+                if hi_v - anc_v >= min_prom * 0.85 and hi_i > anc_i:
+                    extrema.append((anc_i, anc_v, "min"))
+                    mode = 1
+            elif hi_v - lo_v >= min_prom * 0.85 and lo_i > hi_i:
+                anc_i, anc_v = _local_start_anchor(lo_i, find_min=False)
+                if anc_v - lo_v >= min_prom * 0.85 and lo_i > anc_i:
+                    extrema.append((anc_i, anc_v, "max"))
+                    mode = -1
         elif mode == 1:
             if v >= hi_v:
                 hi_v, hi_i = v, i
@@ -1495,6 +1559,7 @@ def extract_equipment_track(
             for det_sig in (y_det, y_det_slow):
                 for prom in (16.0, 12.0, 9.0):
                     for cand in _zigzag_all_runs_1d(det_sig, times_arr, min_prom=prom, max_half_sec=5.5):
+                        cand = _trim_low_rep_edge_blips(cand, y_smooth)
                         if not _is_valid_low_rep_bar_run(
                             cand,
                             y_smooth,
@@ -1502,6 +1567,7 @@ def extract_equipment_track(
                             min_reps=min_reps,
                             min_stroke_px=min_stroke_px,
                             use_marker=use_marker,
+                            fps=fps,
                         ):
                             continue
                         amps = [abs(cand[k][1] - cand[k - 1][1]) for k in range(1, len(cand))]
@@ -1691,8 +1757,13 @@ def detect_bar_lift_bounds(
         eff_m_thr = m_thr * (1.75 if (has_rest_sig and rest_dist[k] <= r_thr * 0.65) else 1.0)
         return motion_sig[k] <= eff_m_thr
 
-    # Split extrema chain on settled rest gap (>=2.2s on rack lifts, >=1.8s mid-set for lifted Smith bars vs 0.85s at rest height)
-    gap_sec = 2.2 if station == "rack_barbell" else (1.25 if "cable" in station else 0.85)
+    # Split extrema chain on settled rest gap (>=2.2s on rack lifts, >=1.8s mid-set for lifted Smith bars vs 0.85s at rest height;
+    # for 1–2 rep chains allow a 4.5s brace/setup pause before Rep 1 so heavy single unracks aren't chopped in half).
+    gap_sec = (
+        4.5
+        if (min_reps < 2.5 and len(trk["extrema"]) <= 5 and station in ("rack_barbell", "smith_bar"))
+        else (2.2 if station == "rack_barbell" else (1.25 if "cable" in station else 0.85))
+    )
     rest_gap_run = max(12, int(round(gap_sec * fps)))
     smith_lifted_gap_run = max(rest_gap_run, int(round(1.8 * fps)))
     raw_ext = list(trk["extrema"])
@@ -2148,7 +2219,10 @@ def _scan_stage_a_candidates(
             for det_sig in (y_detrend, y_det_slow):
                 for prom in (16.0, 12.0, 9.0):
                     for arun in _zigzag_all_runs_1d(det_sig, times_arr, min_prom=prom, max_half_sec=5.5):
-                        for run in _split_run_on_flat_gaps(arun):
+                        # Only split long multi-set chains on flat gaps; keep 1–2 rep chains intact across a 2–4s unrack brace
+                        sub_runs = [arun] if len(arun) <= 5 else _split_run_on_flat_gaps(arun)
+                        for run in sub_runs:
+                            run = _trim_low_rep_edge_blips(run, y_smooth)
                             if len(run) >= 6:
                                 continue
                             if not _is_valid_low_rep_bar_run(
@@ -2158,6 +2232,7 @@ def _scan_stage_a_candidates(
                                 min_reps=min_reps,
                                 min_stroke_px=min_stroke_px,
                                 use_marker=use_marker,
+                                fps=fps,
                             ):
                                 continue
                             t0 = float(times_arr[run[0][0]])

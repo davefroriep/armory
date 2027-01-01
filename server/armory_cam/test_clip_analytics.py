@@ -232,6 +232,62 @@ class TestClipAnalyticsCore(unittest.TestCase):
             self.assertEqual(peek["totalReps"], 4)
             self.assertIn("middle", peek["presets"])
 
+    def test_complete_head_extremum_restores_first_rep_and_low_rep_physics_gate(self) -> None:
+        import bar_tracker as bt
+
+        # 1) Head anchor restore: 10 extrema starting on Rep 1 turnaround (e.g. walkout pause pruned top) -> 11 (5 reps)
+        times = np.linspace(0.0, 28.0, 281)
+        y = np.zeros_like(times)
+        # 5 squat cycles peaking at 10.8, 13.8, 16.9, 20.3, 24.0 with top at ~8.0
+        for i, t in enumerate(times):
+            if 8.0 <= t <= 26.0:
+                y[i] = -30.0 * np.cos((t - 8.0) * (2.0 * np.pi / 3.4))
+        ext_missing_head = [
+            (int(round(9.7 * 10)), float(y[97]), "max"),
+            (int(round(11.4 * 10)), float(y[114]), "min"),
+            (int(round(13.1 * 10)), float(y[131]), "max"),
+            (int(round(14.8 * 10)), float(y[148]), "min"),
+            (int(round(16.5 * 10)), float(y[165]), "max"),
+            (int(round(18.2 * 10)), float(y[182]), "min"),
+            (int(round(19.9 * 10)), float(y[199]), "max"),
+            (int(round(21.6 * 10)), float(y[216]), "min"),
+            (int(round(23.3 * 10)), float(y[233]), "max"),
+            (int(round(25.0 * 10)), float(y[250]), "min"),
+        ]
+        restored = ca._complete_head_extremum(ext_missing_head, y, times, logged_reps=None)
+        self.assertEqual(len(restored), 11)
+        self.assertEqual(restored[0][2], "min")
+
+        # 2) Low-rep physics gate accepts clean 1-rep single & 2-rep double, rejects 1-way J-cup move & tiny bumps
+        ts_lr = np.linspace(0.0, 20.0, 201)
+        y_single = np.zeros_like(ts_lr)
+        for i, t in enumerate(ts_lr):
+            if 8.0 <= t <= 11.0:
+                y_single[i] = 32.0 * np.sin(np.pi * (t - 8.0) / 3.0)
+        run_single = [(80, 0.0, "min"), (95, 32.0, "max"), (110, 0.0, "min")]
+        self.assertTrue(
+            bt._is_valid_low_rep_bar_run(run_single, y_single, ts_lr, min_reps=1.0, min_stroke_px=13.5, use_marker=False, fps=10.0)
+        )
+
+        # 1-way J-cup move (drops 30px, rises only 6px -> asymmetric) must be rejected
+        y_jcup = np.zeros_like(ts_lr)
+        y_jcup[80:95] = np.linspace(0.0, 30.0, 15)
+        y_jcup[95:] = 24.0
+        run_jcup = [(80, 0.0, "min"), (95, 30.0, "max"), (110, 24.0, "min")]
+        self.assertFalse(
+            bt._is_valid_low_rep_bar_run(run_jcup, y_jcup, ts_lr, min_reps=1.0, min_stroke_px=13.5, use_marker=False, fps=10.0)
+        )
+
+        # Small 8px bump must be rejected
+        y_bump = np.zeros_like(ts_lr)
+        for i, t in enumerate(ts_lr):
+            if 8.0 <= t <= 11.0:
+                y_bump[i] = 8.0 * np.sin(np.pi * (t - 8.0) / 3.0)
+        run_bump = [(80, 0.0, "min"), (95, 8.0, "max"), (110, 0.0, "min")]
+        self.assertFalse(
+            bt._is_valid_low_rep_bar_run(run_bump, y_bump, ts_lr, min_reps=1.0, min_stroke_px=13.5, use_marker=False, fps=10.0)
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

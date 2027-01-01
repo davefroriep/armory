@@ -269,8 +269,11 @@ def _complete_head_extremum(
     if float(times[first_i] - times[start_i]) < 0.25:
         return ext
     start_v = float(y[start_i])
-    next_amp = abs(float(ext[1][1]) - first_v)
-    if abs(first_v - start_v) < 0.38 * max(1e-6, next_amp):
+    amps_all = [abs(float(ext[k][1]) - float(ext[k - 1][1])) for k in range(1, len(ext))]
+    med_amp = float(np.median(amps_all)) if amps_all else abs(float(ext[1][1]) - first_v)
+    if med_amp > 1e-6 and abs(float(ext[1][1]) - first_v) < 0.50 * med_amp:
+        return ext
+    if abs(first_v - start_v) < 0.40 * max(1e-6, med_amp):
         return ext
     return [(start_i, start_v, opp_k), *ext]
 
@@ -308,7 +311,11 @@ def _complete_tail_extremum(
     if float(times[end_i] - times[last_i]) < 0.25:
         end_i = len(times) - 1
     end_v = float(y[end_i])
+    amps_all = [abs(float(ext[k][1]) - float(ext[k - 1][1])) for k in range(1, len(ext))]
+    med_amp = float(np.median(amps_all)) if amps_all else abs(last_v - float(ext[-2][1]))
     prev_amp = abs(last_v - float(ext[-2][1]))
+    if med_amp > 1e-6 and prev_amp < 0.50 * med_amp:
+        return ext
     if abs(end_v - last_v) < 0.25 * max(1e-6, prev_amp):
         return ext
     return [*ext, (end_i, end_v, opp_k)]
