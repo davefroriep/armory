@@ -5454,6 +5454,27 @@
         "planId": "phase2-toughruck",
         "clearPlanStepOverrides": true
       }
+    },
+    {
+      "id": "2027-01-01-dec19-smith-incline-set3-9reps-v1",
+      "label": "Corrected Dec 19 Smith Machine Incline Press Set 3 from 4 to 9 reps",
+      "patchLiftSessions": [
+        {
+          "sessionId": "mxuzgjqwyo69h",
+          "exs": [
+            {
+              "uid": "mxuzgjqut0m2p",
+              "exId": "smith-machine-incline-press",
+              "sets": [
+                {
+                  "setId": "mxv0j52ffzox7",
+                  "r": 9
+                }
+              ]
+            }
+          ]
+        }
+      ]
     }
   ]
 }
