@@ -352,4 +352,71 @@ describe('Room API helpers and store', () => {
     expect(wbTs).toContain('id="wbRmMusicLink" href="/music"');
     expect(wbTs).toContain('window.__armoryOpenMusic = openMusic;');
   });
+
+  it('holds Room pill across a single transient 503/network blip and auto-recovers when OptiPlex returns', async () => {
+    const okState = {
+      ok: true,
+      audio: { ok: true, power: 'ON', volumeAbs: 54, volumeDb: -26, volumeMaxAbs: 80, activePreset: 'music_5ch' },
+      lights: [{ id: 'armory_lights', label: 'Gym Lights', type: 'toggle', on: true, available: true }],
+      fans: [{ id: 'tread_fan', label: 'Tread Fan', type: 'toggle', on: false, available: true }],
+      displays: {
+        hdmiOut: '1',
+        mainTv: { label: 'Hisense', available: true, power: 'on' },
+        spinTv: { label: 'Spin TV', available: true, power: 'PowerOff' },
+        wallboard: { label: 'Wallboard', available: true, power: 'on' },
+      },
+    };
+
+    let mode: 'ok' | '503' | 'net_err' = 'ok';
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = String(input);
+      if (url.includes('/api/ping')) {
+        if (mode === 'ok') {
+          return Promise.resolve(new Response(JSON.stringify({ service: 'armory-cam', cameras: ['Rack Cam'] }), { status: 200 }));
+        }
+        return Promise.reject(new Error('Connection refused'));
+      }
+      if (mode === '503') {
+        return Promise.resolve(new Response(JSON.stringify({ ok: false, error: 'hub restarting' }), { status: 503 }));
+      }
+      if (mode === 'net_err') {
+        return Promise.reject(new Error('Failed to fetch'));
+      }
+      return Promise.resolve(new Response(JSON.stringify(okState), { status: 200 }));
+    });
+
+    // 1. Online baseline
+    await roomStore.refresh(true);
+    expect(roomStore.online).toBe(true);
+    expect(isRoomAvailable('home')).toBe(true);
+
+    // 2. Single transient network drop within grace window keeps Room pill available while retrying
+    mode = 'net_err';
+    await roomStore.refresh(true);
+    expect(roomStore.online).toBe(true);
+    expect(roomStore.error).toContain('Reconnecting');
+    expect(isRoomAvailable('home')).toBe(true);
+
+    // 3. Second consecutive network drop marks Room offline cleanly
+    await roomStore.refresh(true);
+    expect(roomStore.online).toBe(false);
+    expect(isRoomAvailable('home')).toBe(false);
+
+    // 4. Server comes back -> probeAndRecover() restores both gymCam + roomStore automatically
+    mode = 'ok';
+    const recovered = await roomStore.probeAndRecover();
+    expect(recovered).toBe(true);
+    expect(gymCam.online).toBe(true);
+    expect(roomStore.online).toBe(true);
+    expect(roomStore.error).toBe('');
+    expect(isRoomAvailable('home')).toBe(true);
+
+    // 5. Transient 503 keeps Room pill visible while flagging reconnect state
+    mode = '503';
+    await roomStore.refresh(true);
+    expect(roomStore.online).toBe(true);
+    expect(roomStore.error).toContain('hub restarting');
+
+    fetchMock.mockRestore();
+  });
 });

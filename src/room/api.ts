@@ -101,7 +101,7 @@ export type RoomActionPayload =
   | { domain: 'audio'; action: 'power'; on: boolean }
   | { domain: 'lights'; action: 'on' | 'off' | 'toggle'; id?: string }
   | { domain: 'displays'; action: 'monitor1' | 'monitor2' | 'monitor_auto' | 'wallboard_on' | 'wallboard_off' | 'wallboard_reload' | 'spin_on' | 'spin_off' | 'tv_on' | 'tv_off' | 'tv_hdmi1' | 'tv_hdmi2' | 'tv_home' }
-  | { domain: 'fans'; action: 'on' | 'off' | 'level'; id: string; level?: string }
+  | { domain: 'fans'; action: 'on' | 'off' | 'toggle' | 'level'; id: string; level?: string }
   | { domain: 'music'; action: 'toggle' | 'next' | 'previous' | 'quick_mix' | 'like' | 'dislike'; mixId?: string };
 
 export interface RoomActionResult {
@@ -301,6 +301,9 @@ async function requestJson<T>(
   }
 }
 
+const TRANSIENT_GRACE_MS = 15_000;
+const RECONNECT_TICK_MS = 5_000;
+
 class RoomStore {
   state: RoomState | null = null;
   online = false;
@@ -310,6 +313,54 @@ class RoomStore {
 
   private gen = 0;
   private inFlightCmds = 0;
+  private lastOkMs = 0;
+  private consecutiveNetFails = 0;
+  private monitorRefs = 0;
+  private monitorTimer: ReturnType<typeof setInterval> | null = null;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectInFlight = false;
+  private reconnectMisses = 0;
+  private nextReconnectAtMs = 0;
+
+  private isTransientStatus(status: number): boolean {
+    return status === 0 || status === 502 || status === 503 || status === 504;
+  }
+
+  private scheduleFastRetry(delayMs = 3000): void {
+    if (this.retryTimer || typeof setTimeout === 'undefined') return;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      const mod = inferRoomModality();
+      if (mod === 'outdoor_ruck' || mod === 'outdoor_run') return;
+      void this.probeAndRecover();
+    }, delayMs);
+  }
+
+  private handleRequestFailure(status: number, errText: string): void {
+    if (this.isTransientStatus(status)) {
+      this.consecutiveNetFails += 1;
+      const withinGrace = this.lastOkMs > 0 && (Date.now() - this.lastOkMs) < TRANSIENT_GRACE_MS;
+      if (status === 0 && this.consecutiveNetFails < 2 && withinGrace) {
+        // Hold the Room pill steady across a brief 2-6s OptiPlex worker restart and auto-retry immediately.
+        this.online = true;
+        this.error = 'Reconnecting to OptiPlex…';
+        this.scheduleFastRetry(3000);
+      } else if (status === 0) {
+        this.online = false;
+        this.error = errText || 'OptiPlex unreachable';
+        this.nextReconnectAtMs = Date.now() + 5_000;
+      } else {
+        // HTTP 502/503/504: gateway responded, worker is mid-restart — keep pill visible and retry shortly.
+        this.online = true;
+        this.error = errText || `HTTP ${status} (reconnecting…)`;
+        this.scheduleFastRetry(3000);
+      }
+      return;
+    }
+    this.online = true;
+    this.error = errText || `HTTP ${status}`;
+  }
 
   async refresh(force = false): Promise<RoomState | null> {
     if (this.inFlightCmds > 0 && !force) return this.state;
@@ -323,15 +374,17 @@ class RoomStore {
         this.state = res.data;
         this.online = true;
         this.error = '';
+        this.lastOkMs = Date.now();
+        this.consecutiveNetFails = 0;
+        this.reconnectMisses = 0;
+        this.nextReconnectAtMs = 0;
+        if (!gymCam.online && getSettings().gymCamEnabled) {
+          void gymCam.probe(1500);
+        }
         return res.data;
       }
-      if (res.status === 0) {
-        this.online = false;
-        this.error = res.error || 'OptiPlex unreachable';
-      } else {
-        this.online = true;
-        this.error = (res.data as { error?: string } | null)?.error || `HTTP ${res.status}`;
-      }
+      const errMsg = (res.data as { error?: string } | null)?.error || res.error || (res.status ? `HTTP ${res.status}` : 'OptiPlex unreachable');
+      this.handleRequestFailure(res.status, errMsg);
       return this.state;
     } finally {
       this.loading = false;
@@ -349,10 +402,14 @@ class RoomStore {
         this.state = res.data.room;
         this.online = true;
         this.error = '';
+        this.lastOkMs = Date.now();
+        this.consecutiveNetFails = 0;
+        this.reconnectMisses = 0;
+        this.nextReconnectAtMs = 0;
         this.changed.emit();
-      } else if (res.status === 0) {
-        this.online = false;
-        this.error = res.error || 'OptiPlex unreachable';
+      } else if (this.isTransientStatus(res.status)) {
+        const errMsg = (res.data as { error?: string } | null)?.error || res.error || (res.status ? `HTTP ${res.status}` : 'OptiPlex unreachable');
+        this.handleRequestFailure(res.status, errMsg);
         this.changed.emit();
       }
       if (res.data) return res.data;
@@ -360,6 +417,76 @@ class RoomStore {
     } finally {
       this.inFlightCmds = Math.max(0, this.inFlightCmds - 1);
     }
+  }
+
+  /** Re-probe OptiPlex when offline on home Wi-Fi/VPN so the Room pill self-recovers after server restarts. */
+  async probeAndRecover(): Promise<boolean> {
+    if (this.reconnectInFlight) return this.online;
+    if (!getSettings().gymCamEnabled) return false;
+    const mod = inferRoomModality();
+    if (mod === 'outdoor_ruck' || mod === 'outdoor_run') return false;
+    this.reconnectInFlight = true;
+    try {
+      const info = await gymCam.probe(1500);
+      if (info.online) {
+        this.reconnectMisses = 0;
+        this.nextReconnectAtMs = 0;
+        this.consecutiveNetFails = 0;
+        this.lastOkMs = Date.now();
+        if (!this.online) {
+          this.online = true;
+          this.error = '';
+          this.changed.emit();
+        }
+        await this.refresh(false);
+        return true;
+      }
+      this.reconnectMisses += 1;
+      const delayMs = this.reconnectMisses <= 3 ? 5_000 : this.reconnectMisses <= 6 ? 15_000 : 30_000;
+      this.nextReconnectAtMs = Date.now() + delayMs;
+      if (this.online && !gymCam.online && !wallboard.relayOnline) {
+        const expired = !this.lastOkMs || (Date.now() - this.lastOkMs) >= TRANSIENT_GRACE_MS;
+        if (expired) this.markOffline();
+      }
+      return false;
+    } finally {
+      this.reconnectInFlight = false;
+    }
+  }
+
+  /** Ref-counted foreground reconnect monitor shared by all screens via wireChips(). */
+  acquireMonitor(): () => void {
+    this.monitorRefs += 1;
+    if (this.monitorRefs === 1 && !this.monitorTimer && typeof setInterval !== 'undefined') {
+      this.monitorTimer = setInterval(() => {
+        if (typeof document !== 'undefined' && document.hidden) return;
+        const mod = inferRoomModality();
+        if (mod === 'outdoor_ruck' || mod === 'outdoor_run') return;
+        const avail = isRoomAvailable(mod);
+        if (avail && !this.error) {
+          this.reconnectMisses = 0;
+          this.nextReconnectAtMs = 0;
+          return;
+        }
+        if (Date.now() < this.nextReconnectAtMs) return;
+        void this.probeAndRecover();
+      }, RECONNECT_TICK_MS);
+    }
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.monitorRefs = Math.max(0, this.monitorRefs - 1);
+      if (this.monitorRefs === 0 && this.monitorTimer) {
+        clearInterval(this.monitorTimer);
+        this.monitorTimer = null;
+      }
+    };
+  }
+
+  resetReconnectBackoff(): void {
+    this.reconnectMisses = 0;
+    this.nextReconnectAtMs = 0;
   }
 
   markOffline(): void {
@@ -370,18 +497,39 @@ class RoomStore {
 
   /** Test/helper reset for unit tests. */
   _resetForTest(): void {
+    if (this.monitorTimer) {
+      clearInterval(this.monitorTimer);
+      this.monitorTimer = null;
+    }
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
     this.state = null;
     this.online = false;
     this.loading = false;
     this.error = '';
     this.gen = 0;
     this.inFlightCmds = 0;
+    this.lastOkMs = 0;
+    this.consecutiveNetFails = 0;
+    this.monitorRefs = 0;
+    this.reconnectInFlight = false;
+    this.reconnectMisses = 0;
+    this.nextReconnectAtMs = 0;
   }
 }
 
 export const roomStore = new RoomStore();
 
 gymCam.changed.on(() => {
+  if (gymCam.online) {
+    roomStore.resetReconnectBackoff();
+    if (!roomStore.state && !roomStore.loading) {
+      void roomStore.refresh(false);
+    }
+    return;
+  }
   if (!gymCam.online && !wallboard.relayOnline && roomStore.online) {
     roomStore.markOffline();
   }

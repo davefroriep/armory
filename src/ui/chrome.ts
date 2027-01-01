@@ -299,6 +299,7 @@ export function wireChips(root: HTMLElement, opts?: { resume?: boolean }): () =>
   const offCam = gymCam.changed.on(paint);
   const offWb = wallboard.changed.on(paint);
   const offRoom = roomStore.changed.on(paint);
+  const offMonitor = roomStore.acquireMonitor();
   const t = setInterval(paint, 1000);
   // Live RPM on the bike chip: repaint on bike frames, at most ~4x a second.
   let lastPaint = 0;
@@ -322,6 +323,7 @@ export function wireChips(root: HTMLElement, opts?: { resume?: boolean }): () =>
     offCam();
     offWb();
     offRoom();
+    offMonitor();
     offBike();
     obs.disconnect();
     clearInterval(t);

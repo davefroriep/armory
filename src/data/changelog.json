@@ -1,5 +1,14 @@
 [
   {
+    "tag": "v0.280",
+    "date": "2026-12-31",
+    "title": "Auto-Recovering Room Pill & Snappy Tread Fan Toggle",
+    "changes": [
+      "Hardened the Room pill across Home, Strength, AirBike, Spin, Treadmill, and Indoor Ruck so a brief OptiPlex service restart no longer makes the Room pill vanish: transient network/503 blips now hold steady and auto-retry, and a shared foreground reconnect monitor automatically restores the Room pill within seconds once OptiPlex comes back online (with zero background traffic when away from home or on Outdoor Run/Ruck).",
+      "Upgraded the Room sheet Retry button to re-probe OptiPlex + Room state together, and added instant optimistic toggle feedback on the Tread Fan / Spin Fan buttons to match the Gym Lights control."
+    ]
+  },
+  {
     "tag": "v0.279",
     "date": "2026-12-31",
     "title": "Option B Disney 10K Taper & Auto-Staged Pinned Sunday Workouts",

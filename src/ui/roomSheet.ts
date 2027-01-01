@@ -548,7 +548,13 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
   host.addEventListener('click', (e) => {
     const t = e.target as HTMLElement;
     if (t.closest('#rmCloseBtn')) { sh.close(); return; }
-    if (t.closest('#rmRetryBtn')) { void roomStore.refresh(true); return; }
+    if (t.closest('#rmRetryBtn')) {
+      roomStore.resetReconnectBackoff();
+      void roomStore.probeAndRecover().then((ok) => {
+        if (!ok) void roomStore.refresh(true);
+      });
+      return;
+    }
     if (t.closest('#rmMoreBtn')) {
       advOpen = !advOpen;
       sh.body.scrollTop = 0;
@@ -797,11 +803,28 @@ export function openRoomSheet(opts?: { modality?: RoomModality }): void {
       const fid = fBtn.dataset.fanId!;
       const lvl = fBtn.dataset.fanLevel;
       const nxt = fBtn.dataset.fanNext as 'on' | 'off' | undefined;
+      const liveFan = roomStore.state?.fans?.find((f) => f.id === fid);
+      const prevOn = liveFan?.on;
+      const prevLvl = liveFan?.level;
+      if (liveFan) {
+        if (lvl != null) {
+          liveFan.level = lvl;
+          liveFan.on = lvl.toLowerCase() !== 'off';
+        } else {
+          liveFan.on = (nxt || 'on') === 'on';
+        }
+        paint();
+      }
       void roomStore.send(
         lvl != null
           ? { domain: 'fans', action: 'level', id: fid, level: lvl }
           : { domain: 'fans', action: nxt || 'on', id: fid },
       ).then((r) => {
+        if (!r.ok && !r.room && liveFan) {
+          liveFan.on = prevOn ?? null;
+          if (prevLvl !== undefined) liveFan.level = prevLvl;
+          paint();
+        }
         toast(r.ok ? (r.message || 'Fan updated') : (r.error || 'Fan failed'));
       });
     }

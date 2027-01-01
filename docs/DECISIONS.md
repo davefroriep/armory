@@ -517,6 +517,9 @@
   - Evidence: Room/fan unit test verified bare 'fan'/'gym fan' rejected; live voice->hub verified.
   - Files: server/armory_cam/armory_cam_server.py, server/armory_cam/test_armory_cam.py
   - Supersedes: D202
+- ✅ **D205** (2026-12-31) **Auto-recovering Room pill & transient-blip grace (v0.280)** — Added 15s/2-miss transient-outage grace for status 0/502/503/504, ref-counted foreground reconnect monitor (5s->15s->30s backoff, zero network calls away from home via classifyOptiPlexRoute or on Outdoor Run/Ruck) wired into shared wireChips() across all indoor screens, combined probe+refresh on Room Retry button, and optimistic fan toggle UI.
+  - Evidence: 476/476 Vitest passing; 360px Playwright mobile dogfood auto-recovered Room pill in 1.85s from 503 outage without reload/resume and held pill visible across transient 503.
+  - Files: src/room/api.ts, src/ui/chrome.ts, src/ui/roomSheet.ts, tests/room-api.test.ts
 
 ## strength_ui
 
