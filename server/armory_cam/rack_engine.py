@@ -18,7 +18,7 @@ Phone-Cam Web Beta completely separate from Dave's personal `S:\\ArmoryCam\\clip
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import math
 from pathlib import Path
 import re
@@ -503,6 +503,11 @@ def _is_finite_number(raw: Any) -> bool:
     return not isinstance(raw, bool) and isinstance(raw, (int, float)) and math.isfinite(float(raw))
 
 
+def _is_non_negative_int(raw: Any) -> bool:
+    """Return True strictly for non-negative int values (explicitly rejecting bool)."""
+    return not isinstance(raw, bool) and isinstance(raw, int) and raw >= 0
+
+
 def validate_clip_sidecar(doc: Any) -> tuple[bool, list[str]]:
     errs: list[str] = []
     if not isinstance(doc, dict):
@@ -517,16 +522,32 @@ def validate_clip_sidecar(doc: Any) -> tuple[bool, list[str]]:
         errs.append("clipId is required")
     if not str(doc.get("sessionId") or "").strip():
         errs.append("sessionId is required")
+    created_ms = doc.get("createdAtMs")
+    if created_ms is not None and (not _is_finite_number(created_ms) or float(created_ms) < 0.0):
+        errs.append("createdAtMs must be a finite number >= 0")
     src = doc.get("source")
     if not isinstance(src, dict) or src.get("kind") not in VALID_SOURCE_KINDS:
         errs.append(f"source.kind must be one of {VALID_SOURCE_KINDS}")
     media = doc.get("media")
     if not isinstance(media, dict) or not str(media.get("fileName") or "").strip():
         errs.append("media.fileName is required")
+    else:
+        for int_k in ("bytes", "width", "height"):
+            iv = media.get(int_k)
+            if iv is not None and not _is_non_negative_int(iv):
+                errs.append(f"media.{int_k} must be an integer >= 0")
+        for num_k in ("fps", "durationSec"):
+            nv = media.get(num_k)
+            if nv is not None and (not _is_finite_number(nv) or float(nv) < 0.0):
+                errs.append(f"media.{num_k} must be a finite number >= 0")
     win = doc.get("window")
     if not isinstance(win, dict):
         errs.append("window object is required")
     else:
+        for ms_k in ("startMs", "endMs"):
+            mv = win.get(ms_k)
+            if mv is not None and not _is_finite_number(mv):
+                errs.append(f"window.{ms_k} must be a finite number")
         ts = win.get("trimStartSec")
         te = win.get("trimEndSec")
         if not _is_finite_number(ts) or not _is_finite_number(te):
@@ -537,9 +558,32 @@ def validate_clip_sidecar(doc: Any) -> tuple[bool, list[str]]:
             ov = win.get(opt_k)
             if ov is not None and (not _is_finite_number(ov) or float(ov) < 0.0):
                 errs.append(f"window.{opt_k} must be a finite number >= 0")
+        ur = win.get("unrackSec")
+        rr = win.get("rerackSec")
+        if _is_finite_number(ur) and _is_finite_number(rr) and float(rr) < float(ur):
+            errs.append("window.rerackSec must be >= window.unrackSec")
+    lift = doc.get("lift")
+    if lift is not None:
+        if not isinstance(lift, dict):
+            errs.append("lift must be an object when provided")
+        else:
+            eq = lift.get("equipment")
+            if eq is not None and eq not in VALID_EQUIPMENT:
+                errs.append(f"lift.equipment must be one of {VALID_EQUIPMENT}")
+            for lk in ("loggedReps", "loggedWeightLb"):
+                lv = lift.get(lk)
+                if lv is not None and (not _is_finite_number(lv) or float(lv) < 0.0):
+                    errs.append(f"lift.{lk} must be a finite number >= 0")
     det = doc.get("detection")
     if not isinstance(det, dict):
         errs.append("detection object is required")
+    else:
+        d_conf = det.get("confidence")
+        if d_conf is not None and (not _is_finite_number(d_conf) or not (0.0 <= float(d_conf) <= 1.0)):
+            errs.append("detection.confidence must be a finite number in [0, 1]")
+        d_reps = det.get("repCount")
+        if d_reps is not None and (not _is_finite_number(d_reps) or float(d_reps) < 0.0):
+            errs.append("detection.repCount must be a finite number >= 0")
     return len(errs) == 0, errs
 
 
@@ -555,6 +599,31 @@ def validate_analytics_sidecar(doc: Any) -> tuple[bool, list[str]]:
         errs.append(f"mode must be one of {VALID_ANALYTICS_MODES}")
     if isinstance(doc.get("detectedReps"), bool) or not isinstance(doc.get("detectedReps"), int) or int(doc["detectedReps"]) < 0:
         errs.append("detectedReps must be an integer >= 0")
+    conf = doc.get("confidence")
+    if conf is not None and (not _is_finite_number(conf) or not (0.0 <= float(conf) <= 1.0)):
+        errs.append("confidence must be a finite number in [0, 1]")
+    for nonneg_k in (
+        "clipDurSec",
+        "loggedReps",
+        "firstRepStartSec",
+        "lastRepEndSec",
+        "workDurSec",
+        "avgCycleSec",
+        "avgUpSec",
+        "avgDownSec",
+        "avgPauseSec",
+        "fastestUpSec",
+        "lastUpSec",
+    ):
+        nv = doc.get(nonneg_k)
+        if nv is not None and (not _is_finite_number(nv) or float(nv) < 0.0):
+            errs.append(f"{nonneg_k} must be a finite number >= 0")
+    spct = doc.get("slowdownPct")
+    if spct is not None and not _is_finite_number(spct):
+        errs.append("slowdownPct must be a finite number")
+    an_ms = doc.get("analyzedAtMs")
+    if an_ms is not None and (not _is_finite_number(an_ms) or float(an_ms) < 0.0):
+        errs.append("analyzedAtMs must be a finite number >= 0")
     reps = doc.get("reps")
     if not isinstance(reps, list):
         errs.append("reps must be a list")
@@ -567,6 +636,12 @@ def validate_analytics_sidecar(doc: Any) -> tuple[bool, list[str]]:
                 v = r.get(k)
                 if not _is_finite_number(v):
                     errs.append(f"reps[{idx}].{k} must be a finite number")
+                elif k != "n" and float(v) < 0.0:
+                    errs.append(f"reps[{idx}].{k} must be >= 0")
+            rs = r.get("startSec")
+            re_ = r.get("endSec")
+            if _is_finite_number(rs) and _is_finite_number(re_) and float(re_) < float(rs):
+                errs.append(f"reps[{idx}].endSec must be >= reps[{idx}].startSec")
     bp = doc.get("barPath")
     if bp is not None:
         if not isinstance(bp, list):
@@ -609,6 +684,9 @@ def validate_load_sidecar(doc: Any) -> tuple[bool, list[str]]:
         errs.append("module must be 'RR'")
     if not str(doc.get("clipId") or "").strip():
         errs.append("clipId is required")
+    an_ms = doc.get("analyzedAtMs")
+    if an_ms is not None and (not _is_finite_number(an_ms) or float(an_ms) < 0.0):
+        errs.append("analyzedAtMs must be a finite number >= 0")
     if doc.get("status") not in VALID_LOAD_STATUSES:
         errs.append(f"status must be one of {VALID_LOAD_STATUSES}")
     if doc.get("equipment") not in VALID_EQUIPMENT:
@@ -627,6 +705,9 @@ def validate_load_sidecar(doc: Any) -> tuple[bool, list[str]]:
         ov = doc.get(opt_k)
         if ov is not None and (not _is_finite_number(ov) or float(ov) < 0.0):
             errs.append(f"{opt_k} must be a finite number >= 0")
+    delta_v = doc.get("mismatchDeltaLb")
+    if delta_v is not None and not _is_finite_number(delta_v):
+        errs.append("mismatchDeltaLb must be a finite number")
     conf = doc.get("confidence")
     if conf is not None and (not _is_finite_number(conf) or not (0.0 <= float(conf) <= 1.0)):
         errs.append("confidence must be a finite number in [0, 1]")
@@ -744,7 +825,9 @@ class RackEngine:
             cal_profile = ca._lookup_cal_profile(profs, ex_id, ex_name, eff_cam)
 
         artifacts: dict[str, Any] = {}
-        with self._activate_pose_backend(eff_backend):
+        is_known_hold = ca.is_hold_exercise(ex_id, ex_name, ex_type)
+        backend_ctx = nullcontext() if is_known_hold else self._activate_pose_backend(eff_backend)
+        with backend_ctx:
             raw_analytics = ca.analyze_clip_file(
                 p,
                 ex_id=ex_id,
@@ -754,7 +837,7 @@ class RackEngine:
                 logged_reps=eff_logged_reps,
                 cal_profile=cal_profile,
                 stations_path=self.stations_path,
-                out_artifacts=(artifacts if include_bar_path else None),
+                out_artifacts=(artifacts if (include_bar_path and not is_known_hold) else None),
             )
             if raw_analytics is None:
                 raw_analytics = ca.summarize_reps_payload(

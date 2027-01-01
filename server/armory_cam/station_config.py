@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -112,9 +113,13 @@ def resolve_stations_path(path: str | Path | None = None) -> Path:
 def _valid_roi_tuple(raw: Any) -> tuple[float, float, float, float] | None:
     if not isinstance(raw, (list, tuple)) or len(raw) != 4:
         return None
+    if any(isinstance(v, bool) for v in raw):
+        return None
     try:
         x0, y0, x1, y1 = (float(raw[0]), float(raw[1]), float(raw[2]), float(raw[3]))
     except (TypeError, ValueError):
+        return None
+    if not all(math.isfinite(v) for v in (x0, y0, x1, y1)):
         return None
     if not (0.0 <= x0 < x1 <= 1.0 and 0.0 <= y0 < y1 <= 1.0):
         return None
@@ -128,7 +133,7 @@ def _merge_with_defaults(raw: dict[str, Any] | None) -> dict[str, Any]:
 
     if isinstance(raw.get("schema"), str) and raw["schema"].strip():
         cfg["schema"] = raw["schema"].strip()
-    if isinstance(raw.get("version"), int) and raw["version"] >= 1:
+    if not isinstance(raw.get("version"), bool) and isinstance(raw.get("version"), int) and raw["version"] >= 1:
         cfg["version"] = raw["version"]
     if isinstance(raw.get("defaultCamera"), str) and raw["defaultCamera"].strip():
         cfg["defaultCamera"] = raw["defaultCamera"].strip()
@@ -172,11 +177,11 @@ def _merge_with_defaults(raw: dict[str, Any] | None) -> dict[str, Any]:
     if isinstance(raw.get("barTareWeightsLb"), dict):
         for eq_k, val in raw["barTareWeightsLb"].items():
             key = str(eq_k).strip().lower()
-            if not key:
+            if not key or isinstance(val, bool):
                 continue
             try:
                 fval = float(val)
-                if fval >= 0.0:
+                if math.isfinite(fval) and fval >= 0.0:
                     cfg["barTareWeightsLb"][key] = fval
             except (TypeError, ValueError):
                 continue

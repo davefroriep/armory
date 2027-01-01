@@ -752,11 +752,35 @@ class TestStorageAdapterAndRackEngineContracts(unittest.TestCase):
         self.assertFalse(re_mod.validate_load_sidecar(dict(rr_valid, v=True))[0])
         self.assertFalse(re_mod.validate_load_sidecar(dict(rr_valid, confidence=float("nan")))[0])
         self.assertFalse(re_mod.validate_load_sidecar(dict(rr_valid, totalLb=True))[0])
+        self.assertFalse(re_mod.validate_load_sidecar(dict(rr_valid, mismatchDeltaLb=float("nan")))[0])
+        self.assertFalse(re_mod.validate_load_sidecar(dict(rr_valid, mismatchDeltaLb=True))[0])
+        self.assertFalse(re_mod.validate_load_sidecar(dict(rr_valid, analyzedAtMs=True))[0])
 
-        ra_valid = {"schema": re_mod.ANALYTICS_SCHEMA_ID, "v": 1, "mode": "reps", "detectedReps": 1, "reps": []}
+        # Additional RC media / detection / window / createdAtMs strict checks
+        self.assertFalse(re_mod.validate_clip_sidecar(dict(rc_valid, media={**rc_valid["media"], "durationSec": float("nan")}))[0])
+        self.assertFalse(re_mod.validate_clip_sidecar(dict(rc_valid, media={**rc_valid["media"], "durationSec": True}))[0])
+        self.assertFalse(re_mod.validate_clip_sidecar(dict(rc_valid, media={**rc_valid["media"], "fps": float("inf")}))[0])
+        self.assertFalse(re_mod.validate_clip_sidecar(dict(rc_valid, media={**rc_valid["media"], "bytes": True}))[0])
+        self.assertFalse(re_mod.validate_clip_sidecar(dict(rc_valid, detection={**rc_valid["detection"], "confidence": float("nan")}))[0])
+        self.assertFalse(re_mod.validate_clip_sidecar(dict(rc_valid, detection={**rc_valid["detection"], "confidence": 1.5}))[0])
+        self.assertFalse(re_mod.validate_clip_sidecar(dict(rc_valid, detection={**rc_valid["detection"], "repCount": True}))[0])
+        self.assertFalse(re_mod.validate_clip_sidecar(dict(rc_valid, window={**rc_valid["window"], "unrackSec": 5.0, "rerackSec": 2.0}))[0])
+        self.assertFalse(re_mod.validate_clip_sidecar(dict(rc_valid, createdAtMs=True))[0])
+
+        ra_valid = {
+            "schema": re_mod.ANALYTICS_SCHEMA_ID,
+            "v": 1,
+            "mode": "reps",
+            "detectedReps": 1,
+            "reps": [{"n": 1, "startSec": 1.0, "turnSec": 2.0, "endSec": 3.0, "durSec": 2.0, "upSec": 1.0, "downSec": 1.0, "pauseSec": 0.0}],
+        }
         self.assertTrue(re_mod.validate_analytics_sidecar(ra_valid)[0])
         self.assertFalse(re_mod.validate_analytics_sidecar(dict(ra_valid, v=True))[0])
         self.assertFalse(re_mod.validate_analytics_sidecar(dict(ra_valid, detectedReps=True))[0])
+        self.assertFalse(re_mod.validate_analytics_sidecar(dict(ra_valid, confidence=float("nan")))[0])
+        self.assertFalse(re_mod.validate_analytics_sidecar(dict(ra_valid, confidence=True))[0])
+        self.assertFalse(re_mod.validate_analytics_sidecar(dict(ra_valid, workDurSec=float("inf")))[0])
+        self.assertFalse(re_mod.validate_analytics_sidecar(dict(ra_valid, reps=[{**ra_valid["reps"][0], "startSec": 5.0, "endSec": 2.0}]))[0])
 
     def test_analyze_clip_skips_fallback_pose_bar_path_on_hold_mode(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -777,7 +801,8 @@ class TestStorageAdapterAndRackEngineContracts(unittest.TestCase):
                 "workDurSec": 30.0,
                 "analyzedAtMs": 123456,
             }
-            with mock.patch.object(pb, "get_pose_backend", return_value=fake_be):
+            # Case A: Known hold exercise skips BOTH GPU backend activation AND fallback _read_pose_frames
+            with mock.patch.object(pb, "get_pose_backend", return_value=fake_be) as mock_get_be:
                 with mock.patch.object(re_mod, "_probe_video_geometry", return_value={"fps": 24.0, "width": 1920, "height": 1080, "durationSec": 30.0, "bytes": 15}):
                     with mock.patch.object(ca, "analyze_clip_file", return_value=hold_payload):
                         with mock.patch.object(ca, "_read_pose_frames") as mock_read_pose:
@@ -791,11 +816,29 @@ class TestStorageAdapterAndRackEngineContracts(unittest.TestCase):
                                 include_bar_path=True,
                                 persist=False,
                             )
+                            mock_get_be.assert_not_called()
                             mock_read_pose.assert_not_called()
 
             self.assertEqual(res["analytics"]["mode"], "hold")
             self.assertNotIn("barPath", res["analytics"])
             self.assertTrue(res["clip"]["detection"]["isHold"])
+
+            # Case B: Generic exId whose analyzer returns mode='hold' still skips fallback _read_pose_frames
+            with mock.patch.object(pb, "get_pose_backend", return_value=fake_be):
+                with mock.patch.object(re_mod, "_probe_video_geometry", return_value={"fps": 24.0, "width": 1920, "height": 1080, "durationSec": 30.0, "bytes": 15}):
+                    with mock.patch.object(ca, "analyze_clip_file", return_value=hold_payload):
+                        with mock.patch.object(ca, "_read_pose_frames") as mock_read_pose:
+                            res_b = engine.analyze_clip(
+                                fake_mp4,
+                                clip_id="hold2",
+                                session_id="s_hold",
+                                ex_id="custom-lift",
+                                include_bar_path=True,
+                                persist=False,
+                            )
+                            mock_read_pose.assert_not_called()
+            self.assertEqual(res_b["analytics"]["mode"], "hold")
+            self.assertNotIn("barPath", res_b["analytics"])
 
     def test_local_disk_store_delete_prunes_empty_parents_strictly_below_root(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -826,6 +869,101 @@ class TestStorageAdapterAndRackEngineContracts(unittest.TestCase):
             # Deleting root-level file leaves root_dir intact
             self.assertTrue(store.delete_file(k_root))
             self.assertTrue(root.is_dir())
+
+    def test_local_disk_store_concurrent_save_delete_resolve_and_strict_json(self) -> None:
+        import concurrent.futures
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "rackclip_sessions"
+            # Reserved Windows names & trailing dots/spaces rejected
+            store = sa.LocalDiskStore(root)
+            for bad_k in ("sessions/s1/CON/clip.json", "sessions/s1/nul.txt", "sessions/s1/c1./clip.json", "sessions/s1/c1 /clip.json"):
+                with self.assertRaises(ValueError, msg=f"Should reject {bad_k!r}"):
+                    sa.normalize_storage_key(bad_k)
+
+            # Strict RFC-8259 JSON rejects NaN/Inf on persist
+            with self.assertRaises(ValueError):
+                sa.save_json_object(store, "sessions/s1/c1/bad.json", {"x": float("nan")})
+            with self.assertRaises(ValueError):
+                sa.save_json_object(store, "sessions/s1/c1/bad.json", {"x": float("inf")})
+
+            # Multi-instance concurrent writers + deleters + readers on Windows NTFS must never crash
+            errs: list[tuple[str, str, str]] = []
+
+            def _writer(wid: int) -> None:
+                local_store = sa.LocalDiskStore(root)
+                for j in range(60):
+                    try:
+                        local_store.save_file(f"sessions/s1/c{j % 3}/clip.json", f'{{"w":{wid},"j":{j}}}'.encode())
+                    except Exception as exc:
+                        errs.append(("save", type(exc).__name__, str(exc)))
+
+            def _deleter(did: int) -> None:
+                local_store = sa.LocalDiskStore(root)
+                for j in range(60):
+                    try:
+                        local_store.delete_file(f"sessions/s1/c{j % 3}/clip.json")
+                    except Exception as exc:
+                        errs.append(("delete", type(exc).__name__, str(exc)))
+
+            def _resolver(rid: int) -> None:
+                local_store = sa.LocalDiskStore(root)
+                for j in range(60):
+                    try:
+                        local_store.resolve_local_path(f"sessions/s1/c{j % 3}/clip.json")
+                    except Exception as exc:
+                        errs.append(("resolve", type(exc).__name__, str(exc)))
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=9) as pool:
+                futs = (
+                    [pool.submit(_writer, i) for i in range(3)]
+                    + [pool.submit(_deleter, i) for i in range(3)]
+                    + [pool.submit(_resolver, i) for i in range(3)]
+                )
+                for f in futs:
+                    f.result()
+
+            self.assertEqual(errs, [], f"Concurrent LocalDiskStore errors: {errs[:5]}")
+            self.assertTrue(root.is_dir())
+
+    def test_station_config_rejects_bool_and_non_finite_and_flask_cors_json_guards(self) -> None:
+        import armory_cam_server as acs
+
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "weird_stations.json"
+            p.write_text(
+                json.dumps({
+                    "version": True,
+                    "stationRois": {"bad_bool": [False, False, True, True], "bad_inf": [0.1, 0.1, "inf", 0.5]},
+                    "barTareWeightsLb": {"bb": True, "smith": "inf", "ez_bar": "nan"},
+                }),
+                encoding="utf-8",
+            )
+            cfg = sc.load_station_config(p, force_reload=True)
+            self.assertEqual(cfg["version"], sc.STATIONS_SCHEMA_VERSION)
+            self.assertNotIsInstance(cfg["version"], bool)
+            self.assertNotIn("bad_bool", cfg["stationRois"])
+            self.assertNotIn("bad_inf", cfg["stationRois"])
+            self.assertEqual(cfg["barTareWeightsLb"]["bb"], 45.0)
+            self.assertEqual(cfg["barTareWeightsLb"]["smith"], 50.0)
+            self.assertEqual(cfg["barTareWeightsLb"]["ez_bar"], 20.0)
+
+            svc = acs.ArmoryCamService(root_dir=Path(td), voice_autostart=False, role="clips")
+            client = acs.create_app(svc).test_client()
+            r_opt = client.options("/api/clips/rackengine/sessions/s1/c1")
+            self.assertIn("DELETE", r_opt.headers.get("Access-Control-Allow-Methods", ""))
+
+            r_arr = client.post("/api/clips/rackengine/analyze", data="[]", content_type="application/json")
+            self.assertEqual(r_arr.status_code, 400)
+            self.assertIn("JSON object", r_arr.get_json()["error"])
+
+            store = sa.LocalDiskStore(Path(td) / "rackclip_sessions")
+            store.save_file("sessions/s1/c2/clip.mp4", b"stub")
+            r_bad_bool = client.post(
+                "/api/clips/rackengine/analyze",
+                json={"storageKey": "sessions/s1/c2/clip.mp4", "includeBarPath": "notabool"},
+            )
+            self.assertEqual(r_bad_bool.status_code, 400)
 
 
 if __name__ == "__main__":

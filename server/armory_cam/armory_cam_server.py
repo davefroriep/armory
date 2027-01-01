@@ -20660,7 +20660,7 @@ def create_app(service: ArmoryCamService) -> Flask:
                 resp.headers["Vary"] = "Origin"
         else:
             resp.headers["Access-Control-Allow-Origin"] = "*"
-        resp.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+        resp.headers["Access-Control-Allow-Methods"] = "GET, POST, DELETE, OPTIONS"
         resp.headers["Access-Control-Allow-Headers"] = "Content-Type, Range"
         resp.headers["Access-Control-Expose-Headers"] = "Content-Length, Content-Range, Accept-Ranges, X-Stream-Start-Ms, X-Stream-End-Ms"
         return resp
@@ -25589,7 +25589,11 @@ def create_app(service: ArmoryCamService) -> Flask:
             rel_safe = target.relative_to(base).as_posix()
             return _serve_mp4_from_root(service.shares_root, rel_safe)
         mime = _SHARE_MIME.get(ext, "application/octet-stream")
-        return Response(target.read_bytes(), status=200, mimetype=mime)
+        try:
+            payload = target.read_bytes()
+        except FileNotFoundError:
+            return Response(status=404)
+        return Response(payload, status=200, mimetype=mime)
 
     # ------------------------------------------------------------------
     # RackEngine (RC / RA / RR) — isolated sessions store (`rackclip_sessions`)
@@ -25676,9 +25680,13 @@ def create_app(service: ArmoryCamService) -> Flask:
         except ImportError:
             import pose_backends as _pb  # type: ignore[no-redef]
             import storage_adapter as _sa_mod  # type: ignore[no-redef]
-        body = request.get_json(silent=True) or {}
-        if not isinstance(body, dict):
+        raw_body = request.get_json(silent=True)
+        if raw_body is None:
+            body: dict[str, Any] = {}
+        elif not isinstance(raw_body, dict):
             return jsonify({"ok": False, "error": "Request body must be a JSON object"}), 400
+        else:
+            body = raw_body
         engine, store = _get_rack_engine()
         storage_key = str(body.get("storageKey") or "").strip()
         lan_url = str(body.get("lanUrl") or "").strip()
@@ -25720,6 +25728,22 @@ def create_app(service: ArmoryCamService) -> Flask:
         if video_path is None or not video_path.is_file():
             return jsonify({"ok": False, "error": "Video file not found"}), 404
 
+        def _parse_bool_flag(key: str, default: bool) -> bool:
+            if key not in body or body[key] is None:
+                return default
+            v = body[key]
+            if isinstance(v, bool):
+                return v
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                return bool(v)
+            if isinstance(v, str):
+                low = v.strip().lower()
+                if low in ("1", "true", "yes", "on"):
+                    return True
+                if low in ("0", "false", "no", "off", ""):
+                    return False
+            raise ValueError(f"{key} must be a boolean")
+
         try:
             res = engine.analyze_clip(
                 video_path,
@@ -25734,12 +25758,12 @@ def create_app(service: ArmoryCamService) -> Flask:
                 set_id=body.get("setId"),
                 logged_reps=body.get("loggedReps"),
                 logged_weight_lb=body.get("loggedWeightLb"),
-                zero_roi=bool(body.get("zeroRoi", False)),
+                zero_roi=_parse_bool_flag("zeroRoi", False),
                 pose_backend=req_backend,
-                include_bar_path=bool(body.get("includeBarPath", True)),
-                include_load_seam=bool(body.get("includeLoadSeam", False)),
-                persist=bool(body.get("persist", False)),
-                copy_video_to_store=bool(body.get("copyVideoToStore", False)),
+                include_bar_path=_parse_bool_flag("includeBarPath", True),
+                include_load_seam=_parse_bool_flag("includeLoadSeam", False),
+                persist=_parse_bool_flag("persist", False),
+                copy_video_to_store=_parse_bool_flag("copyVideoToStore", False),
                 storage_key=norm_storage_key,
                 media_url=resolved_media_url,
             )
@@ -25767,7 +25791,11 @@ def create_app(service: ArmoryCamService) -> Flask:
             rel_safe = target.relative_to(store.root_dir).as_posix()
             return _serve_mp4_from_root(store.root_dir, rel_safe)
         mime = _SHARE_MIME.get(ext, "application/octet-stream")
-        return Response(target.read_bytes(), status=200, mimetype=mime)
+        try:
+            payload = target.read_bytes()
+        except FileNotFoundError:
+            return Response(status=404)
+        return Response(payload, status=200, mimetype=mime)
 
     @app.delete("/api/clips/rackengine/sessions/<session_id>/<clip_id>")
     @app.delete("/api/rackclip/sessions/<session_id>/<clip_id>")
