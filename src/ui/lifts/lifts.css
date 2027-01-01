@@ -339,7 +339,13 @@ body.dock-open .restbar { bottom: calc(63px + var(--sab)); }
 .vp-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .vp-pill { display: inline-flex; align-items: center; gap: 4px; height: 32px; padding: 0 10px; border-radius: 999px; background: var(--card2); border: 1px solid var(--line); color: var(--fg); font-size: .74rem; font-weight: 800; white-space: nowrap; flex-shrink: 0; }
 .vp-pill.on { background: var(--blue); border-color: var(--blue); color: #00131f; }
-.vp-stage { display: flex; flex-direction: column; gap: 6px; }
+.vp-pill.busy { animation: vp-pill-pulse 1s ease-in-out infinite; }
+@keyframes vp-pill-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
+@media (prefers-reduced-motion: reduce) { .vp-pill.busy { animation: none; opacity: .6; } }
+.vp-load-chip { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; margin-left: 6px; border-radius: 999px; background: rgba(34, 197, 94, .16); color: #86efac; font-size: .72rem; font-weight: 800; white-space: nowrap; }
+.vp-load-chip.tentative { background: rgba(148, 163, 184, .16); color: #cbd5e1; }
+.vp-load-chip.warn { background: rgba(250, 204, 21, .18); color: #fde047; }
+.vp-stage { display: flex; flex-direction: column; gap: 6px; position: relative; }
 .vp-deck { display: flex; flex-direction: column; gap: 8px; }
 .vp-readout { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: .74rem; font-weight: 800; color: var(--mut); font-variant-numeric: tabular-nums; }
 .vp-rbtns { display: inline-flex; align-items: center; gap: 5px; }

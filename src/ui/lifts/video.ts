@@ -36,7 +36,10 @@ import { getSettings } from '../../store/settings';
 import { getWallboardReplay, setWallboardReplay } from '../../wallboard/state';
 import { wallboard } from '../../wallboard/sync';
 import { esc } from '../dom';
+import { BarPathController, offerBarPath, type BarPathUiState } from './barPath';
 import { confirmSheet, openSheet, promptSheet, toast, type Sheet } from './kit';
+import { formatLoadReadout } from '../../rackclip/types';
+import { cachedBarPath } from '../../lifts/rackClipBridge';
 
 export { driveUrlFor };
 
@@ -2949,6 +2952,9 @@ export async function openCompareVideoSheet(
   const leftInfo = labelForVideo(leftInit, true);
   const rightInfo = labelForVideo(rightMeta, false);
   const canTvCast = (): boolean => !!(gymCam.online && leftInit.lanUrl && rightMeta.lanUrl);
+  const pathOffered = offerBarPath(leftInit) || options.some((v) => offerBarPath(v));
+  let pathA: BarPathController | null = null;
+  let pathB: BarPathController | null = null;
 
   const sh = openSheet(
     `<div class="vp-head">
@@ -2957,6 +2963,7 @@ export async function openCompareVideoSheet(
          <div class="vp-subline"><span id="cmpStatus">Align each lift, then tap Lock Here</span></div>
        </div>
        <div class="vp-pills">
+         ${pathOffered ? '<button class="vp-pill" type="button" id="cmpPathBtn" data-cmp="path" aria-pressed="false" title="Bar path overlay">〰 Path</button>' : ''}
          <button class="vp-pill" type="button" id="cmpLineBtn" data-cmp="line">📏 Line</button>
          <button class="vp-pill" type="button" id="cmpTvBtn" data-cmp="tv"${canTvCast() ? '' : ' hidden'}>📺 TV</button>
        </div>
@@ -3022,6 +3029,8 @@ export async function openCompareVideoSheet(
         closed = true;
         wantDualPlay = false;
         dualPlayGen++;
+        pathA?.destroy();
+        pathB?.destroy();
         if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
         for (const idSel of ['#cmpVidA', '#cmpVidB']) {
           const v = sh.body.querySelector<HTMLVideoElement>(idSel);
@@ -3055,9 +3064,23 @@ export async function openCompareVideoSheet(
   const refA = sh.body.querySelector<HTMLElement>('#cmpRefA')!;
   const refB = sh.body.querySelector<HTMLElement>('#cmpRefB')!;
   const repRowEl = sh.body.querySelector<HTMLElement>('#cmpRepRow')!;
+  const pathBtn = sh.body.querySelector<HTMLButtonElement>('#cmpPathBtn');
 
   const latestMeta = (vm: VideoMeta): VideoMeta => lifts.videos.get(vm.id) ?? vm;
   const repsOf = (vm: VideoMeta) => latestMeta(vm).analytics?.reps ?? [];
+
+  const syncCmpPath = (): void => {
+    if (!pathBtn || closed) return;
+    const on = !!pathA?.state.on;
+    const busy = !!(pathA?.state.busy || pathB?.state.busy);
+    pathBtn.classList.toggle('on', on);
+    pathBtn.classList.toggle('busy', busy);
+    pathBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    // A fresh RackEngine analysis can add reps to a clip that had none — keep REP SYNC in step.
+    if (on && !busy) renderRepJumpBar();
+  };
+  pathA = new BarPathController(vidA, { label: 'Left', quietStart: true, onChange: syncCmpPath });
+  pathB = new BarPathController(vidB, { label: 'Right', quietStart: true, onChange: syncCmpPath });
 
   const renderRepJumpBar = (): void => {
     const rA = repsOf(leftInit);
@@ -3375,7 +3398,10 @@ export async function openCompareVideoSheet(
     const needNames = [leftInit.fileName || '', rightMeta.fileName || ''].filter(Boolean);
     if (needNames.length) {
       void gymCam.syncClipAnalytics({ fileNames: needNames, includeLegacyPromoted: false, force: true }).then(() => {
-        if (!closed) renderRepJumpBar();
+        if (closed) return;
+        renderRepJumpBar();
+        pathA?.refreshReps();
+        pathB?.refreshReps();
       });
     }
   }
@@ -3498,6 +3524,7 @@ export async function openCompareVideoSheet(
     if (lblT) lblT.textContent = info.title;
     if (lblS) lblS.textContent = info.sub;
     renderRepJumpBar();
+    pathB?.setClip(rightMeta);
     void loadBoth(false);
     if (tvLive) pushTvState(true);
   });
@@ -3522,6 +3549,19 @@ export async function openCompareVideoSheet(
       return;
     }
     const act = el.closest<HTMLElement>('[data-cmp]')?.dataset.cmp;
+    if (act === 'path') {
+      if (!pathA || !pathB) return;
+      if (pathA.state.on) {
+        pathA.hide();
+        pathB.hide();
+        return;
+      }
+      const needsFetch = [leftInit, rightMeta].some((v) => offerBarPath(v) && cachedBarPath(latestMeta(v)) === null);
+      if (needsFetch) toast('Tracing bar paths on OptiPlex…');
+      pathA.show(leftInit);
+      pathB.show(rightMeta);
+      return;
+    }
     if (act === 'line') {
       refLineOn = !refLineOn;
       syncUi();
@@ -3758,6 +3798,7 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
   let setEditOpen = false;
   let activeShareSheet: Sheet | null = null;
   let uiTicker: ReturnType<typeof setInterval> | null = null;
+  let pathCtl: BarPathController | null = null;
   let closed = false;
   const dlCtrl = new AbortController();
 
@@ -3859,6 +3900,7 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
          <div class="vp-subline">
            ${set && resolvedTarget ? `<button class="vp-editset-pill" type="button" id="vpEditSetBtn" data-vp="editset">${esc(setTxt)} ✎</button>` : ''}
            <span id="vpSub">${esc([set ? '' : setTxt, dateTxt, meta.camera].filter(Boolean).join(' · '))}</span>
+           <span class="vp-load-chip" id="vpLoadChip" hidden></span>
            ${setNavHtml}
          </div>
        </div>
@@ -3866,6 +3908,7 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
          ${prMatch ? '<button class="vp-pill" type="button" id="vpCompareBtn" data-vp="compare">⇄ Compare PR</button>' : ''}
          ${meta.source === 'gymcam' ? `<button class="vp-pill" type="button" id="vpTvBtn" data-vp="tv"${meta.lanUrl && gymCam.online ? '' : ' hidden'}>📺 TV</button>` : ''}
          ${canHaveDeck ? '<button class="vp-pill" type="button" id="vpEditBtn" data-vp="edit">✂ Edit</button>' : ''}
+         ${canHaveDeck && offerBarPath(meta) ? '<button class="vp-pill" type="button" id="vpPathBtn" data-vp="path" aria-pressed="false" title="Bar path overlay">〰 Path</button>' : ''}
          <button class="vp-pill" type="button" data-vp="share">Share ↗</button>
        </div>
      </div>
@@ -4007,6 +4050,7 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
       },
       onClose: () => {
         closed = true;
+        pathCtl?.destroy();
         activeShareSheet?.close();
         activeShareSheet = null;
         dlCtrl.abort();
@@ -4041,6 +4085,18 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
     if (viewIsPreview || viewSiblingMeta) return false;
     return meta!.source === 'gymcam' && meta!.hasAudio === undefined;
   };
+
+  // Bar path overlay (shared RackClip canvas) — follows the active saved angle; temp tape previews get none.
+  const pathBtn = q<HTMLButtonElement>('#vpPathBtn');
+  const syncPathPill = (s: BarPathUiState): void => {
+    if (!pathBtn) return;
+    pathBtn.classList.toggle('on', s.on);
+    pathBtn.classList.toggle('busy', s.busy);
+    pathBtn.setAttribute('aria-pressed', s.on ? 'true' : 'false');
+    pathBtn.title = s.message || 'Bar path overlay';
+  };
+  pathCtl = vid && pathBtn ? new BarPathController(vid, { onChange: syncPathPill }) : null;
+  const pathClip = (): VideoMeta | null => (viewIsPreview ? null : activeClipMeta());
   const applyAudReadyState = (forceSeek: boolean): void => {
     if (!vid || !aud || !soundPreviewOn || closed) return;
     aud.playbackRate = speed;
@@ -4407,6 +4463,16 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
     }
     const tvBtn = q<HTMLButtonElement>('#vpTvBtn');
     if (tvBtn) tvBtn.hidden = !(gymCam.online && !!(viewLanUrl || meta!.lanUrl));
+
+    pathCtl?.setClip(pathClip());
+    const loadChip = q('#vpLoadChip');
+    if (loadChip) {
+      const rd = viewIsPreview ? null : formatLoadReadout(activeClipMeta().analytics?.loadSidecar);
+      loadChip.hidden = !rd;
+      if (rd && loadChip.textContent !== rd.text) loadChip.textContent = rd.text;
+      loadChip.classList.toggle('warn', !!rd?.mismatch);
+      loadChip.classList.toggle('tentative', !!rd?.tentative);
+    }
 
     const editPill = q('[data-vp="edit"]');
     const editDrawer = q('#vpEditDrawer');
@@ -5222,6 +5288,10 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
     }
 
     const vp = t.closest<HTMLElement>('[data-vp]')?.dataset.vp;
+    if (vp === 'path') {
+      pathCtl?.toggle(pathClip());
+      return;
+    }
     if (vp === 'edit') {
       editMode = !editMode;
       if (editMode) {

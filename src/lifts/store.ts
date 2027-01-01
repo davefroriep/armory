@@ -1,4 +1,5 @@
 import { Emitter } from '../emitter';
+import { stripBarPathForBackup } from './analyticsSync';
 import { idbAll, idbDelete, idbGet, idbPut, idbPutMany } from '../store/db';
 import { computePRs, doneSessions, e1rm, exerciseSessions, previousPerformance, type PRHit } from './calc';
 import { LIBRARY, LIBRARY_BY_ID } from './library';
@@ -622,7 +623,7 @@ class LiftStore {
       sessions: [...this.sessions.values()],
       routines: [...this.routines.values()],
       exercises: [...this.rows.values()],
-      videos: [...this.videos.values()].filter((v) => v.linkOnly || v.fileName || v.uri),
+      videos: [...this.videos.values()].filter((v) => v.linkOnly || v.fileName || v.uri).map(stripBarPathForBackup),
     };
   }
 

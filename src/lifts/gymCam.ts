@@ -38,6 +38,16 @@ export function classifyOptiPlexRoute(baseUrl: string, net: NativeNetworkInfo | 
 }
 
 export const GYM_CAM_PREVIEW_DRIVE_FALLBACK = 'https://drive.google.com/drive/search?q=Armory_Cam_Preview.jpg';
+export const DEFAULT_GYM_CAM_URL = 'http://192.168.1.152:8766';
+
+/**
+ * Active OptiPlex Gym-Cam origin (`settings.gymCamUrl`, no trailing slash). Single source of truth for
+ * `GymCamController.baseUrl()` and the shared `src/rackclip/` `RackClipClient` (pass the function itself so
+ * Settings changes apply live without rebuilding the client).
+ */
+export function gymCamBaseUrl(): string {
+  return (getSettings().gymCamUrl || DEFAULT_GYM_CAM_URL).trim().replace(/\/+$/, '');
+}
 
 export function formatPreviewAge(updatedMs: number | null, nowMs = Date.now()): string {
   if (updatedMs == null || !Number.isFinite(updatedMs) || updatedMs <= 0) {
@@ -454,7 +464,7 @@ class GymCamController {
   }
 
   baseUrl(): string {
-    return (getSettings().gymCamUrl || 'http://192.168.1.152:8766').trim().replace(/\/+$/, '');
+    return gymCamBaseUrl();
   }
 
   configUrl(): string {

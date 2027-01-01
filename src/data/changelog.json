@@ -1,5 +1,15 @@
 [
   {
+    "tag": "v0.283",
+    "date": "2027-01-01",
+    "title": "Bar Path Overlay in Clip Player & Compare",
+    "changes": [
+      "Saved Gym Cam clips now have a Path button in the clip player and in Compare that draws the bar's path right on top of the video: a faint line for the whole set, the current rep traced in blue on the way down and green on the way up, and a yellow dot that follows the bar frame by frame (including slow-motion and frame stepping).",
+      "The first time you turn Path on for a clip, OptiPlex traces it in about 4–8 seconds and the phone saves the result, so reopening that clip is instant. Timed holds skip it entirely, and if OptiPlex is unreachable you get a clear message instead of a blank screen.",
+      "Behind the scenes, the phone now talks to OptiPlex's new RackEngine through one shared, strictly checked client that the upcoming RackClip buddy-camera beta will reuse, and daily backups leave the saved bar paths out so backup files stay small."
+    ]
+  },
+  {
     "tag": "v0.282",
     "date": "2026-12-31",
     "title": "Hands-Free Set 1 Voice & Clicker Start + Whisper Prompt Fix",

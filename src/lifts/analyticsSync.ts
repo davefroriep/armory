@@ -1,6 +1,9 @@
 import { dayKey, isWorking } from './calc';
 import { KG_PER_LB } from './settings';
 import type { ClipAnalytics, LiftSession, LiftSet, SessionEx, SetKind, VideoMeta } from './types';
+import {
+  isFiniteNumber, sanitizeBarPath, type RackAnalyticsSidecar, type RackLoadSidecar,
+} from '../rackclip/types';
 
 export interface PromotedLegacyClipItem {
   legacyClipId: string;
@@ -55,8 +58,112 @@ const shouldReplaceAnalytics = (cur: ClipAnalytics | undefined, next: ClipAnalyt
   if (!cur) return true;
   if ((next.analyzedAtMs ?? 0) > (cur.analyzedAtMs ?? 0)) return true;
   if ((cur.reps?.length ?? 0) === 0 && (next.reps?.length ?? 0) > 0) return true;
+  // Same-or-newer analysis that carries a bar path the phone does not have yet (opt-in `includeBarPath` sync).
+  if (!cur.barPath?.length && (next.barPath?.length ?? 0) > 0 && (next.analyzedAtMs ?? 0) >= (cur.analyzedAtMs ?? 0)) return true;
   return false;
 };
+
+/**
+ * Normalizes an incoming synced `ClipAnalytics`: an optional `barPath` is sanitized (invalid samples dropped,
+ * sorted, capped) only when the server actually sent one — the key is never added to default compact payloads.
+ */
+export function normalizeSyncedAnalytics(an: ClipAnalytics): ClipAnalytics;
+export function normalizeSyncedAnalytics(an: ClipAnalytics | null | undefined): ClipAnalytics | undefined;
+export function normalizeSyncedAnalytics(an: ClipAnalytics | null | undefined): ClipAnalytics | undefined {
+  if (!an || typeof an !== 'object') return undefined;
+  if (!('barPath' in an)) return an;
+  const out: ClipAnalytics = { ...an };
+  if (an.mode === 'hold' || an.barPath == null) {
+    delete out.barPath;
+    return out;
+  }
+  out.barPath = sanitizeBarPath(an.barPath).points;
+  return out;
+}
+
+const normalizeAnalyticsMap = (raw: Record<string, ClipAnalytics> | undefined): Record<string, ClipAnalytics> => {
+  if (!raw || typeof raw !== 'object') return {};
+  let touched = false;
+  const out: Record<string, ClipAnalytics> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    const n = normalizeSyncedAnalytics(v);
+    if (!n) continue;
+    if (n !== v) touched = true;
+    out[k] = n;
+  }
+  return touched ? out : raw;
+};
+
+/**
+ * Converts a RackEngine `RA` sidecar into the compact Phone `ClipAnalytics` shape: drops disk-only cache keys
+ * (`clipMtimeNs`, `clipSize`, `clipFile`, `camera`, `exId`, `loggedReps`, `clipId`, `module`) and non-contract
+ * per-rep debug fields, keeps `schema` / `poseBackend` / `clipDurSec`, and stores `barPath` (empty array = analyzed,
+ * no path found) for every non-hold clip.
+ */
+export function compactRackAnalytics(ra: RackAnalyticsSidecar): ClipAnalytics {
+  const out: ClipAnalytics = {
+    v: ra.v,
+    method: ra.method,
+    mode: ra.mode,
+    detectedReps: ra.detectedReps,
+    confidence: ra.confidence ?? null,
+    firstRepStartSec: ra.firstRepStartSec ?? null,
+    lastRepEndSec: ra.lastRepEndSec ?? null,
+    workDurSec: ra.workDurSec ?? null,
+    avgCycleSec: ra.avgCycleSec ?? null,
+    avgUpSec: ra.avgUpSec ?? null,
+    avgDownSec: ra.avgDownSec ?? null,
+    avgPauseSec: ra.avgPauseSec ?? null,
+    fastestUpSec: ra.fastestUpSec ?? null,
+    lastUpSec: ra.lastUpSec ?? null,
+    slowdownPct: ra.slowdownPct ?? null,
+    unilateral: ra.unilateral ?? null,
+    reps: ra.reps.map((r) => ({
+      n: r.n, startSec: r.startSec, turnSec: r.turnSec, endSec: r.endSec,
+      durSec: r.durSec, upSec: r.upSec, downSec: r.downSec, pauseSec: r.pauseSec,
+    })),
+    analyzedAtMs: ra.analyzedAtMs,
+  };
+  if (ra.schema) out.schema = ra.schema;
+  if (ra.poseBackend) out.poseBackend = ra.poseBackend;
+  if (isFiniteNumber(ra.clipDurSec) && ra.clipDurSec > 0) out.clipDurSec = ra.clipDurSec;
+  if (ra.mode !== 'hold') out.barPath = sanitizeBarPath(ra.barPath ?? []).points;
+  return out;
+}
+
+/**
+ * Merges an on-demand RackEngine analysis into a clip's existing analytics without discarding richer synced
+ * kinematics: existing reps (e.g. nightly Pass-2) win unless they are empty, while `barPath` + `clipDurSec`
+ * always come from the fresh `RA` (both describe the same MP4). `RR` is stored only once it holds a real read
+ * (`pending` is never persisted, keeping IndexedDB lean).
+ */
+export function mergeRackAnalyticsIntoClip(
+  existing: ClipAnalytics | null | undefined,
+  ra: RackAnalyticsSidecar,
+  rr?: RackLoadSidecar | null,
+): ClipAnalytics {
+  const fresh = compactRackAnalytics(ra);
+  let out: ClipAnalytics;
+  if (!existing || ((existing.reps?.length ?? 0) === 0 && fresh.reps.length > 0)) {
+    out = fresh;
+  } else {
+    out = { ...existing, barPath: fresh.barPath ?? [] };
+    if (fresh.clipDurSec != null) out.clipDurSec = fresh.clipDurSec;
+    else delete out.clipDurSec;
+    if (existing.mode === 'hold') delete out.barPath;
+  }
+  if (rr && rr.status !== 'pending') out.loadSidecar = rr;
+  else if (existing?.loadSidecar && !out.loadSidecar) out.loadSidecar = existing.loadSidecar;
+  return out;
+}
+
+/** Backup exports drop the re-derivable `barPath` so daily Drive backups never bloat. */
+export function stripBarPathForBackup(v: VideoMeta): VideoMeta {
+  if (!v.analytics || !('barPath' in v.analytics)) return v;
+  const an: ClipAnalytics = { ...v.analytics };
+  delete an.barPath;
+  return { ...v, analytics: an };
+}
 
 const fmtVaultDateName = (ymd: string): string => {
   const m = ymd.match(/^(\d{4})-(\d{2})-(\d{2})$/);
@@ -114,7 +221,7 @@ export function planAnalyticsAndLegacySync(args: {
   resolveLanUrl: (rel: string) => string;
 }): AnalyticsSyncOutcome {
   const { payload, sessions, videos, resolveLanUrl } = args;
-  const analyticsMap = payload.analytics ?? {};
+  const analyticsMap = normalizeAnalyticsMap(payload.analytics);
   const legacyList = Array.isArray(payload.legacyClips) ? payload.legacyClips : [];
 
   const updatedVideosMap = new Map<string, VideoMeta>();
@@ -268,7 +375,7 @@ export function planAnalyticsAndLegacySync(args: {
       reps,
       kind: resolveVaultSetKind(lc.setKind, weightKg),
       thumb: typeof lc.thumb === 'string' && lc.thumb.startsWith('data:image/') ? lc.thumb : '',
-      incomingAn: lc.analytics ?? analyticsMap[fn] ?? undefined,
+      incomingAn: normalizeSyncedAnalytics(lc.analytics) ?? analyticsMap[fn] ?? undefined,
     });
   }
 

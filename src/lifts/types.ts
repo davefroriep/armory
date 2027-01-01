@@ -1,5 +1,7 @@
 // Lift tracker data model. Weights are stored in kilograms (canonical); the UI converts to lb/kg.
 
+import type { BarPathPoint, RackClipSidecar, RackLoadSidecar } from '../rackclip/types';
+
 export const MUSCLES = ['ch', 'la', 'ub', 'tr', 'fd', 'sd', 'rd', 'bi', 'tri', 'fa', 'qu', 'ha', 'gl', 'ca', 'ab', 'lb', 'ad'] as const;
 export type Muscle = (typeof MUSCLES)[number];
 
@@ -228,6 +230,18 @@ export interface ClipAnalytics {
   unilateral?: ClipUnilateralAnalytics | null;
   reps: ClipRepAnalytics[];
   analyzedAtMs: number;
+  /** RackEngine `RA` schema id when the payload came from `rackengine.analytics.v1` (absent on legacy v1). */
+  schema?: 'rackengine.analytics.v1';
+  /** Pose backend that produced the RackEngine analysis (e.g. `yolo11n-pose`). */
+  poseBackend?: string;
+  /** Duration of the analyzed MP4 — guards a cached `barPath` against a re-trimmed / replaced file. */
+  clipDurSec?: number | null;
+  /** Optional normalized `[0..1]` bar path (fetched on demand; never added by default compact sync). */
+  barPath?: BarPathPoint[];
+  /** Optional RackEngine `RC` (`clip.json`) seam — not persisted by Armory today (kept for Step 3+ parity). */
+  rackClip?: RackClipSidecar | null;
+  /** Optional read-only RackEngine `RR` (`load.json`) weight-reader seam; stored only once it has a real read. */
+  loadSidecar?: RackLoadSidecar | null;
 }
 
 export interface VideoMeta {
