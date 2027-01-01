@@ -236,6 +236,45 @@ def _measure_half_active(
     return act_s, act_e, round(act_d, 2)
 
 
+def _complete_head_extremum(
+    ext: list[tuple[int, float, str]],
+    y: np.ndarray,
+    times: np.ndarray,
+    logged_reps: float | None,
+) -> list[tuple[int, float, str]]:
+    """If an even-length extrema list starts on Rep 1's turnaround (e.g. walkout pause pruned top), restore head."""
+    if len(ext) < 4 or len(ext) % 2 != 0:
+        return ext
+    first_i, first_v, first_k = ext[0]
+    if first_i < 2 or float(times[first_i] - times[0]) < 0.35:
+        return ext
+    n_closed = (len(ext) - 1) // 2
+    n_if_closed = len(ext) // 2
+    want_close = True
+    if logged_reps is not None and logged_reps >= 1:
+        err_now = min(abs(n_closed - logged_reps), abs(n_closed - 2.0 * logged_reps))
+        err_new = min(abs(n_if_closed - logged_reps), abs(n_if_closed - 2.0 * logged_reps))
+        want_close = err_new <= err_now
+    if not want_close:
+        return ext
+    opp_k = "max" if first_k == "min" else "min"
+    # Look within up to 6.5s before first_i for the opposite rest/top anchor
+    min_t = max(float(times[0]), float(times[first_i]) - 6.5)
+    lo_i = int(np.searchsorted(times, min_t))
+    head_slice = y[lo_i:first_i]
+    if len(head_slice) < 2:
+        return ext
+    rel_best = int(np.argmax(head_slice) if opp_k == "max" else np.argmin(head_slice))
+    start_i = lo_i + rel_best
+    if float(times[first_i] - times[start_i]) < 0.25:
+        return ext
+    start_v = float(y[start_i])
+    next_amp = abs(float(ext[1][1]) - first_v)
+    if abs(first_v - start_v) < 0.38 * max(1e-6, next_amp):
+        return ext
+    return [(start_i, start_v, opp_k), *ext]
+
+
 def _complete_tail_extremum(
     ext: list[tuple[int, float, str]],
     y: np.ndarray,
@@ -398,6 +437,7 @@ def _extract_bar_tracker_reps(
         if raw_y is None:
             return []
         y_sig = np.asarray(raw_y, dtype=np.float64)
+        ext = _complete_head_extremum(ext, y_sig, times, logged_reps)
         ext = _complete_tail_extremum(ext, y_sig, times, logged_reps)
         if not is_unilat and w_start == 0.0 and w_dur is None:
             targets = ld._target_rep_candidates(logged_reps, is_unilateral=False)
@@ -414,7 +454,11 @@ def _extract_bar_tracker_reps(
             clip_dur_sec=clip_dur,
         )
 
-    reps = _run_win(0.0, None, min_r=2.0)
+    want_low_rep = (logged_reps is not None and logged_reps < 2.5)
+    reps = _run_win(0.0, None, min_r=(1.0 if want_low_rep else 2.0))
+    if not reps and not want_low_rep and station in ("rack_barbell", "smith_bar"):
+        # Blind single/double bar kinematics fallback when `logged_reps` is absent
+        reps = _run_win(0.0, None, min_r=1.0)
     if not reps:
         return [], "", 0.0
 

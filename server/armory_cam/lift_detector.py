@@ -842,7 +842,7 @@ def _target_rep_candidates(expected_reps: float | None, is_unilateral: bool = Fa
         val = float(expected_reps)
     except Exception:
         return []
-    if not math.isfinite(val) or val < 2.0:
+    if not math.isfinite(val) or val < 1.0:
         return []
     return [val, val * 2.0] if is_unilateral else [val]
 

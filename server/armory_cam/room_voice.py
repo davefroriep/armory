@@ -647,6 +647,90 @@ def _prioritize_bias_phrases(
     return (specific + generic)[:limit]
 
 
+WHISPER_MAX_LENGTH: int = 448
+WHISPER_MAX_NEW_TOKENS: int = 96
+WHISPER_SINGLE_PART_MAX_TOKENS: int = 216  # < 448 // 2 - 1 (223) so faster-whisper never slices off lead_sentences
+WHISPER_SOT_OVERHEAD_TOKENS: int = 10      # sot_prev + sot_sequence + optional no_timestamps + safety cushion
+
+
+def _estimate_whisper_tokens(text: str, hf_tokenizer: Any | None = None) -> int:
+    clean = str(text or "").strip()
+    if not clean:
+        return 0
+    if hf_tokenizer is not None:
+        try:
+            enc = hf_tokenizer.encode(" " + clean, add_special_tokens=False)
+            ids = getattr(enc, "ids", enc)
+            return len(ids)
+        except Exception:
+            pass
+    return max(len(clean.split()) * 2, len(clean) // 3)
+
+
+def _trim_comma_tail_to_budget(text: str, max_tokens: int, hf_tokenizer: Any | None = None) -> str:
+    clean = str(text or "").strip()
+    if not clean or max_tokens <= 0:
+        return ""
+    if _estimate_whisper_tokens(clean, hf_tokenizer) <= max_tokens:
+        return clean
+    parts = [p.strip() for p in clean.split(",") if p.strip()]
+    if len(parts) > 1:
+        kept: list[str] = []
+        for p in parts:
+            cand = ", ".join([*kept, p])
+            if _estimate_whisper_tokens(cand, hf_tokenizer) <= max_tokens:
+                kept.append(p)
+            else:
+                break
+        if kept:
+            out = ", ".join(kept)
+            if clean.endswith(".") and not out.endswith("."):
+                if _estimate_whisper_tokens(out + ".", hf_tokenizer) <= max_tokens:
+                    out += "."
+            return out
+    words = clean.split()
+    lo, hi = 0, len(words)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if _estimate_whisper_tokens(" ".join(words[:mid]), hf_tokenizer) <= max_tokens:
+            lo = mid
+        else:
+            hi = mid - 1
+    return " ".join(words[:lo]).strip()
+
+
+def fit_whisper_prompt_budget(
+    prompt: str | None,
+    hotwords: str | None,
+    *,
+    max_new_tokens: int = WHISPER_MAX_NEW_TOKENS,
+    max_length: int = WHISPER_MAX_LENGTH,
+    hf_tokenizer: Any | None = None,
+) -> tuple[str | None, str | None]:
+    """Enforce Whisper `initial_prompt` + `hotwords` + `max_new_tokens <= max_length` (448)
+    while keeping each part < 223 tokens so faster-whisper never chops off `lead_sentences`."""
+    total_budget = max(0, int(max_length) - int(max_new_tokens) - WHISPER_SOT_OVERHEAD_TOKENS)
+    single_cap = min(WHISPER_SINGLE_PART_MAX_TOKENS, max(0, int(max_length) // 2 - 4))
+
+    p_out = _trim_comma_tail_to_budget(prompt, min(single_cap, total_budget), hf_tokenizer) if prompt else prompt
+    p_toks = _estimate_whisper_tokens(p_out or "", hf_tokenizer) if p_out else 0
+
+    hw_budget = max(0, min(single_cap, total_budget - p_toks))
+    if hotwords and hw_budget > 0:
+        hw_out: str | None = _trim_comma_tail_to_budget(hotwords, hw_budget, hf_tokenizer) or None
+    else:
+        hw_out = None if hotwords else hotwords
+    hw_toks = _estimate_whisper_tokens(hw_out or "", hf_tokenizer) if hw_out else 0
+
+    if prompt and hotwords and hw_toks < 80 and total_budget >= 180:
+        p_cap = min(single_cap, total_budget - 110)
+        p_out = _trim_comma_tail_to_budget(prompt, p_cap, hf_tokenizer)
+        p_toks = _estimate_whisper_tokens(p_out or "", hf_tokenizer)
+        hw_out = _trim_comma_tail_to_budget(hotwords, min(single_cap, max(0, total_budget - p_toks)), hf_tokenizer) or None
+
+    return (p_out or None) if prompt is not None else None, (hw_out or None) if hotwords is not None else None
+
+
 def build_whisper_prompt(
     wake_word: str,
     bias_phrases: Sequence[str] = (),
@@ -656,6 +740,8 @@ def build_whisper_prompt(
 ) -> tuple[str, str]:
     """Build concise Whisper `initial_prompt` + `hotwords` tailored to active workout vs idle room mode.
 
+    Kept compact so `initial_prompt` stays well under faster-whisper's 223-token tail slice (preserving
+    `lead_sentences`) and `initial_prompt + hotwords + max_new_tokens` stays well under Whisper's 448 ceiling.
     Walk-in guest names (especially "Jared", which collides phonetically with "Jarvis") are intentionally
     omitted from Whisper prompts so "Hey Jarvis" is never hijacked into "Hey, Jared is..."; Whisper and
     Parakeet recognize normal names naturally and ShowDirector matches all phonetic variants.
@@ -682,8 +768,6 @@ def build_whisper_prompt(
         "night mode",
         "normal mode",
         "I just hit a PR",
-        "I just did a PR",
-        "hit a PR",
         "new PR",
         "I PR'd",
         "we have guests",
@@ -692,22 +776,14 @@ def build_whisper_prompt(
         "rack lights",
         "smith lights",
         "tread fan",
-        "smart tread fan",
         "treadmill fan",
-        "turn on the tread fan",
-        "turn off the tread fan",
         "launch remote",
         "look up",
-        "look something up",
         "google",
-        "google something",
         "search",
-        "search something",
         "deep search",
-        "deep search something",
         "think harder",
         "dig deeper",
-        "double check that",
         "research",
     ]
     room_idle_only = [
@@ -717,18 +793,9 @@ def build_whisper_prompt(
         "back to Cube",
         "exit AirPlay",
         "wallboard",
-        "next track",
-        "skip song",
         "previous song",
-        "rewind",
-        "fast forward",
         "set volume to 50",
-        "this is a test",
-        "testing",
         "run diagnostics",
-        "look up tomorrow's weather",
-        "google",
-        "search for",
     ]
     replay_hotwords = ["cancel playback", "stop playback", "close video"] if replay_active else []
     if not workout_active:
@@ -743,12 +810,11 @@ def build_whisper_prompt(
         hotwords = ", ".join([
             wake_cap,
             "open the gym", "open gym", "close the gym", "close gym", "shut down",
-            "music mode", "movie mode", "TV mode", "treadmill mode", "night mode", "normal mode",
-            "play music", "pause music", "next song", "next track", "skip song",
-            "volume up", "volume down", "set volume", "mute", "unmute", "Denon",
-            "Hisense", "Hisense home", "back to Cube", "AirPlay",
-            "launch remote", "lights", "tread fan", "treadmill fan", "smart tread fan", "fan", "PR", "stop show",
-            "look up", "lookup", "google", "search", "deep search", "think harder", "dig deeper", "research",
+            "music mode", "movie mode", "treadmill mode", "night mode",
+            "play music", "pause music", "next song", "volume up", "volume down", "mute",
+            "Denon", "Hisense", "back to Cube", "AirPlay",
+            "launch remote", "lights", "tread fan", "PR", "stop show",
+            "look up", "google", "deep search", "think harder", "dig deeper",
             *replay_hotwords,
         ])
         return prompt, hotwords
@@ -763,7 +829,6 @@ def build_whisper_prompt(
     )
     workout_core = [
         "start hold",
-        "start the hold",
         "rpe",
         "next exercise",
         "go to exercise",
@@ -775,29 +840,25 @@ def build_whisper_prompt(
         "switch views",
         "buddy mode",
         "undo",
-        "undo last set",
         "uncheck",
         "clear",
         "cancel",
         "nevermind",
-        "back",
-        "go back",
     ]
     core = workout_core + room_shared
     seen = {x.lower() for x in core}
     seen.add(wake.lower())
-    extras = _prioritize_bias_phrases(bias_phrases, seen, 12)
+    extras = _prioritize_bias_phrases(bias_phrases, seen, 10)
     all_terms = core + extras
     prompt = lead_sentences + ", ".join(all_terms) + "."
     hotwords = ", ".join([
-        wake_cap, "record this", "done", "check", "start hold", "start the hold", "skip rest", "next exercise",
-        "go to exercise", "add set", "undo", "uncheck", "clear", "cancel", "nevermind",
-        "back", "rack", "smith", "replay", *replay_hotwords, "switch views", "play music",
-        "next song", "volume up", "volume down", "mute", "unmute",
-        "Denon", "Hisense", "back to Cube", "AirPlay",
+        wake_cap, "record this", "done", "check", "start hold", "skip rest", "next exercise",
+        "add set", "undo", "uncheck", "clear", "cancel", "rack", "smith",
+        "replay", *replay_hotwords, "switch views", "play music", "next song",
+        "volume up", "volume down", "mute", "Denon", "Hisense", "back to Cube", "AirPlay",
         "music mode", "movie mode", "treadmill mode", "night mode", "launch remote",
-        "lights", "tread fan", "treadmill fan", "smart tread fan", "fan", "PR", "open the gym", "open gym", "close the gym", "close gym", "shut down", "stop show",
-        "look up", "lookup", "google", "search", "deep search", "think harder", "dig deeper", "research",
+        "lights", "tread fan", "PR", "open the gym", "close the gym", "shut down", "stop show",
+        "look up", "google", "deep search", "think harder",
         *extras[:6],
     ])
     return prompt, hotwords
@@ -9055,6 +9116,13 @@ class RoomVoiceService:
             use_remote_prep = remote_mic if as_remote_audio is None else bool(as_remote_audio)
             prepared = prepare_remote_mic_audio(audio16) if use_remote_prep else prepare_asr_audio(audio16)
             eff_beam = max(1, min(5, int(self.cfg.beam_size or 1)))
+            fit_prompt, fit_hotwords = fit_whisper_prompt_budget(
+                eff_prompt,
+                hotwords,
+                max_new_tokens=WHISPER_MAX_NEW_TOKENS,
+                max_length=int(getattr(model, "max_length", WHISPER_MAX_LENGTH) or WHISPER_MAX_LENGTH),
+                hf_tokenizer=getattr(model, "hf_tokenizer", None),
+            )
             with self._whisper_gpu_lock:
                 segs, _info = model.transcribe(
                     prepared,
@@ -9068,9 +9136,9 @@ class RoomVoiceService:
                     log_prob_threshold=(-0.85 if from_rescue else -1.2),
                     repetition_penalty=1.15,
                     no_repeat_ngram_size=3,
-                    max_new_tokens=96,
-                    initial_prompt=eff_prompt,
-                    hotwords=hotwords,
+                    max_new_tokens=WHISPER_MAX_NEW_TOKENS,
+                    initial_prompt=fit_prompt,
+                    hotwords=fit_hotwords,
                 )
                 seg_list = list(segs)
             kept: list[str] = []

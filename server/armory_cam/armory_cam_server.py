@@ -4101,9 +4101,11 @@ class WallboardRelay:
         cur_ms = int(time.time() * 1000) if now_ms is None else now_ms
         stale_ms = max(60, int(idle_sleep_sec or DEFAULT_IDLE_SLEEP_SEC)) * 1000
         with self.cond:
-            if not self.workout_active:
+            is_passive_lift = (not self.workout_active) and self.mode == "lift"
+            if not self.workout_active and not is_passive_lift:
                 return False
-            if not force and self.last_active_push_ms > 0 and (cur_ms - self.last_active_push_ms) < stale_ms:
+            ref_ms = self.last_active_push_ms if self.workout_active else self.last_push_ms
+            if not force and ref_ms > 0 and (cur_ms - ref_ms) < stale_ms:
                 return False
             standby_payload = self.standby_state_dict(cur_ms)
             self.latest_json = json.dumps(standby_payload, separators=(",", ":")).replace("\r", " ").replace("\n", " ")
@@ -6815,6 +6817,9 @@ class ArmoryCamService:
                         if self.role == "hub":
                             write_workout_runtime_state(self.root, workout_active=False, mode="standby")
                         self._clear_denon_workout_audio_key(revert_cardio=True)
+                elif not workout_active and self.wallboard.mode == "lift":
+                    if self.wallboard.clear_stale_active(wb_cfg.idle_sleep_sec):
+                        self._set_voice_wallboard_active(False)
             except Exception as exc:
                 self._warn_rate_limited("adb_timer_loop", "ADB timer loop error: %s", exc)
             self._stop_event.wait(2.0)
@@ -11089,7 +11094,12 @@ class ArmoryCamService:
                         if not self._encode_smart_scan_clip(cam_cfg, session_id, b_s, b_e, scan_tmp, scan_fps=scan_fps):
                             encode_failed = True
                             continue
-                        sets_in_chunk = detect_station_sets_for_video(scan_tmp, station, use_nvdec=True)
+                        sets_in_chunk = detect_station_sets_for_video(
+                            scan_tmp,
+                            station,
+                            min_reps=(1.0 if station in ("rack_barbell", "smith_bar") else 2.5),
+                            use_nvdec=True,
+                        )
                     finally:
                         scan_tmp.unlink(missing_ok=True)
                     for item in sets_in_chunk:
@@ -12862,9 +12872,15 @@ class ArmoryCamService:
             dl_lead = round(min(4.0, base_lead + extra_lead), 2)
             station_tail_pad = round(min(3.75, base_tail + extra_tail), 2)
             is_bench = "bench" in f"{ex_id or ''} {ex_name or ''}".lower()
+            eff_min_reps = (
+                1.0
+                if (station in ("rack_barbell", "smith_bar") or (logged_reps is not None and float(logged_reps) < 2.5))
+                else 2.5
+            )
             cands = detect_station_sets_for_video(
                 scan_tmp,
                 station,
+                min_reps=eff_min_reps,
                 use_nvdec=True,
                 pre_pad_sec=dl_lead,
                 post_pad_sec=station_tail_pad,
@@ -12886,14 +12902,17 @@ class ArmoryCamService:
                     merged_groups[-1] = (ps, max(pe, e_sec), pitems)
                 else:
                     merged_groups.append((s_sec, e_sec, [item]))
-            min_dur = 8.0 if m == "marker_cable_hold" else 10.0
+            base_min_dur = 8.0 if m == "marker_cable_hold" else 10.0
             valid: list[tuple[int, int, list[dict[str, Any]]]] = []
             for s_sec, e_sec, grp in merged_groups:
+                grp_reps = max((float(x.get("repCount") or 0.0) for x in grp), default=0.0)
+                is_low_rep_bar = (station in ("rack_barbell", "smith_bar") and 1.0 <= grp_reps < 2.5)
+                min_dur = 4.0 if is_low_rep_bar else base_min_dur
                 if (e_sec - s_sec) < min_dur:
                     continue
                 s_ms = win_s + int(round(s_sec * 1000.0))
                 e_ms = win_s + int(round(e_sec * 1000.0))
-                if e_ms <= set_at_ms + 5000 and e_ms - s_ms >= 4000:
+                if e_ms <= set_at_ms + 5000 and e_ms - s_ms >= 3500:
                     valid.append((s_ms, e_ms, grp))
             if not valid:
                 return None
@@ -13297,7 +13316,7 @@ class ArmoryCamService:
         can_use_shared_scan = getattr(self._detect_window_for_method, "__func__", None) is ArmoryCamService._detect_window_for_method
         eff_logged_reps = (
             float(logged_reps)
-            if (logged_reps is not None and float(logged_reps) >= 2.0 and (ex_type or "") != "time")
+            if (logged_reps is not None and float(logged_reps) >= 1.0 and (ex_type or "") != "time")
             else (self._lookup_wallboard_logged_reps(clean_set_id, ex_name) if (ex_type or "") != "time" else None)
         )
 
@@ -13478,6 +13497,32 @@ class ArmoryCamService:
                                     break
                                 if cand_scan is not None:
                                     cand_scan.unlink(missing_ok=True)
+
+                # Pass 2b: Pre-workout Set-1 rescue from 24/7 Raw DVR when Set 1 was lifted right
+                # before hitting Start Workout (so workout tape has zero samples before `win_s`).
+                if (
+                    bounds is None
+                    and cam_cfg is not None
+                    and prev_set_at_ms is None
+                    and last_end_ms is None
+                    and hard_floor_ms < win_s - 8_000
+                    and (time.perf_counter() - t0) < 60.0
+                    and not cancel_ev.is_set()
+                ):
+                    pre_e = win_s + 5_000
+                    pre_s = max(hard_floor_ms, win_s - 180_000)
+                    if pre_e - pre_s >= 15_000:
+                        pre_segs = self.find_segments(cam_cfg.name, session_id, pre_s, pre_e, source_filter="all")
+                        if any(s.start_ms < win_s - 5_000 for s in pre_segs):
+                            cand_bounds, cand_method, cand_scan, cand_meta = _scan_window(pre_s, pre_e)
+                            if cancel_ev.is_set():
+                                if cand_scan is not None:
+                                    cand_scan.unlink(missing_ok=True)
+                                return _cancelled_result()
+                            if cand_bounds is not None:
+                                bounds, method_used, lookback_scan, det_meta = cand_bounds, cand_method, cand_scan, cand_meta
+                            elif cand_scan is not None:
+                                cand_scan.unlink(missing_ok=True)
 
                 if cancel_ev.is_set():
                     return _cancelled_result()
@@ -14853,7 +14898,12 @@ class ArmoryCamService:
 
         if raw_span is None and station and station != "leg_machine":
             try:
-                cands = detect_station_sets_for_video(target, station, min_reps=1.5, use_nvdec=True)
+                cands = detect_station_sets_for_video(
+                    target,
+                    station,
+                    min_reps=(1.0 if station in ("rack_barbell", "smith_bar") else 1.5),
+                    use_nvdec=True,
+                )
                 valid_cands = [c for c in (cands or []) if float(c.get("durationSec") or 0.0) >= 2.0]
                 if valid_cands:
                     best = max(valid_cands, key=lambda c: float(c.get("durationSec") or 0.0))
@@ -20751,16 +20801,23 @@ def create_app(service: ArmoryCamService) -> Flask:
                 }
             )
         service.wallboard.update_state(state_obj, workout_active=workout_active, source_url=source_url)
-        lift_wb = bool(workout_active and isinstance(state_obj, dict) and state_obj.get("mode") == "lift")
+        is_lift_mode = bool(isinstance(state_obj, dict) and state_obj.get("mode") == "lift")
+        lift_paused = bool(
+            is_lift_mode
+            and isinstance(state_obj.get("lift"), dict)
+            and state_obj["lift"].get("paused")
+        )
+        started_lift_wb = bool(workout_active and is_lift_mode)
+        voice_lift_wb = bool(is_lift_mode and not lift_paused and not remote_ts)
         if service.role == "hub":
             write_workout_runtime_state(
                 service.root,
                 workout_active=workout_active,
                 mode=str(state_obj.get("mode") or "") if isinstance(state_obj, dict) else "",
             )
-            MESH.fire_and_forget_post("voice", "/internal/voice/wallboard-active", {"active": lift_wb})
+            MESH.fire_and_forget_post("voice", "/internal/voice/wallboard-active", {"active": voice_lift_wb})
         else:
-            service.voice.set_wallboard_active(lift_wb)
+            service.voice.set_wallboard_active(voice_lift_wb)
         with service.lock:
             cfg = WallboardConfig.from_dict(service.wallboard_cfg.to_dict())
         if workout_active:
@@ -20770,7 +20827,7 @@ def create_app(service: ArmoryCamService) -> Flask:
                 service.adb.pending_sleep_at_ms = None
                 service.adb.pending_sleep_reason = ""
                 should_wake = (
-                    lift_wb
+                    started_lift_wb
                     and cfg.enabled
                     and cfg.wake_on_start
                     and bool(service.adb.serial(cfg))

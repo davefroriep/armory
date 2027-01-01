@@ -232,7 +232,7 @@ public class WorkoutForegroundService extends Service {
                 long sm = intent != null ? intent.getLongExtra("startMs", 0L) : 0L;
                 if (t != null) workoutTitle = t;
                 if (x != null) workoutText = x;
-                if (sm > 0L) workoutStartEpochMs = sm;
+                workoutStartEpochMs = Math.max(0L, sm);
                 ensureWakeLock();
                 promoteForeground();
                 WorkoutServicePlugin.syncKeepScreenOnFromService(true);
@@ -245,10 +245,11 @@ public class WorkoutForegroundService extends Service {
                 touchActivity();
                 String t = intent != null ? intent.getStringExtra("title") : null;
                 String x = intent != null ? intent.getStringExtra("text") : null;
-                long sm = intent != null ? intent.getLongExtra("startMs", 0L) : 0L;
                 if (t != null) workoutTitle = t;
                 if (x != null) workoutText = x;
-                if (sm > 0L) workoutStartEpochMs = sm;
+                if (intent != null && intent.hasExtra("startMs")) {
+                    workoutStartEpochMs = Math.max(0L, intent.getLongExtra("startMs", 0L));
+                }
                 repromoteIfNeeded();
                 if (restActive) {
                     long rem = restEndElapsedMs - SystemClock.elapsedRealtime();

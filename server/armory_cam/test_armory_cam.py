@@ -22710,6 +22710,115 @@ console.log('CUBE_OK');
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_whisper_prompt_448_budget_and_unstarted_lift_preview_voice_awareness(self) -> None:
+        import glob as _glob
+        import os as _os
+
+        # 1. Whisper prompt + hotwords + max_new_tokens must stay strictly inside 448 ceiling & preserve lead_sentences
+        sample_bias = [
+            "Low Bar Squat",
+            "Smith Machine Romanian Deadlift",
+            "Standing Calf Raise",
+            "Cable Crunch",
+            "Triceps Isometric Hold",
+            "Barbell Bench Press",
+            "Smith Machine Row",
+            "Seated Dumbbell Shoulder Press",
+            "Pull-Up",
+            "Dumbbell Lateral Raise",
+            "Cable Triceps Pushdown",
+            "Smith Machine Bulgarian Split Squat",
+        ]
+        hf_tok = None
+        tok_paths = _glob.glob(
+            _os.path.expanduser(
+                r"~/.cache/huggingface/hub/models--Systran--faster-whisper-small.en/snapshots/*/tokenizer.json"
+            )
+        )
+        if tok_paths:
+            import tokenizers as _tokenizers
+
+            hf_tok = _tokenizers.Tokenizer.from_file(tok_paths[0])
+
+        cases = [
+            rv.build_whisper_prompt("hey jarvis", [], workout_active=False, replay_active=False),
+            rv.build_whisper_prompt("hey jarvis", [], workout_active=False, replay_active=True),
+            rv.build_whisper_prompt("hey jarvis", sample_bias[:4], workout_active=True, replay_active=False),
+            rv.build_whisper_prompt("hey jarvis", sample_bias, workout_active=True, replay_active=True),
+            rv.build_remote_mic_prompt("hey jarvis", sample_bias),
+            (
+                "Hey Jarvis, record this. " + ", ".join(f"Very Verbose Custom Exercise Name {i}" for i in range(50)),
+                ", ".join(f"Custom Hotword Phrase {i}" for i in range(50)),
+            ),
+        ]
+        for raw_p, raw_h in cases:
+            fp, fh = rv.fit_whisper_prompt_budget(raw_p, raw_h, max_new_tokens=rv.WHISPER_MAX_NEW_TOKENS, hf_tokenizer=hf_tok)
+            self.assertIsNotNone(fp)
+            if raw_p.startswith("Hey Jarvis,"):
+                self.assertTrue(str(fp).startswith("Hey Jarvis,"))
+            if hf_tok is not None:
+                p_len = len(hf_tok.encode(" " + str(fp).strip(), add_special_tokens=False).ids)
+                h_len = len(hf_tok.encode(" " + str(fh).strip(), add_special_tokens=False).ids) if fh else 0
+                self.assertLess(p_len, 223)
+                self.assertLess(h_len, 223)
+                # 1 (sot_prev) + 3 (sot_sequence) + p_len + h_len + max_new_tokens <= 448
+                self.assertLessEqual(1 + 3 + p_len + h_len + rv.WHISPER_MAX_NEW_TOKENS, rv.WHISPER_MAX_LENGTH)
+
+        # 2. Unstarted lift passive mirror sets voice.wallboard_active=True without waking a sleeping TV,
+        #    so "Hey Jarvis, 365 for 1" is emitted instead of rejected with "Start a workout first".
+        tmp = Path(tempfile.mkdtemp(prefix="armory_preview_wb_"))
+        try:
+            svc = ac.ArmoryCamService(root_dir=tmp, voice_autostart=False)
+            app = ac.create_app(svc)
+            client = app.test_client()
+            spoken: list[str] = []
+            svc.voice._speak_fn = lambda txt: (spoken.append(txt), True)[1]
+            svc.voice.cfg.speaker_readback = True
+            svc.voice.cfg.wake_word = "hey jarvis"
+            svc.voice.cfg.wake_engine = "openwakeword"
+            svc.voice.context_active = False
+
+            preview_lift = {
+                "mode": "lift",
+                "lift": {"title": "Lower 1", "started": False, "paused": False, "setsDone": 0, "setsTotal": 12},
+            }
+            res = client.post("/api/wallboard/state", json={"state": preview_lift, "workoutActive": False})
+            self.assertEqual(res.status_code, 200)
+            self.assertTrue(svc.voice.wallboard_active)
+            self.assertFalse(svc.adb.tv_awake_requested)
+            self.assertFalse(svc.wallboard.workout_active)
+
+            # Voice command "Hey Jarvis, 365 for 1" over music must NOT be idle-dropped
+            svc.voice._is_tv_audio_active = lambda: True  # type: ignore[method-assign]
+            em = svc.voice._emit_transcript(
+                "Hey Jarvis, 365 for 1",
+                latency_ms=420,
+                from_oww=True,
+                oww_score=0.95,
+                source="mic",
+                aec_active_at_wake=True,
+            )
+            self.assertTrue(em.get("emitted"))
+            self.assertFalse(em.get("idleDropped", False))
+            self.assertNotIn("Start a workout first", spoken)
+
+            # Paused lift clears wallboard_active
+            paused_lift = {
+                "mode": "lift",
+                "lift": {"title": "Lower 1", "started": True, "paused": True, "setsDone": 1, "setsTotal": 12},
+            }
+            client.post("/api/wallboard/state", json={"state": paused_lift, "workoutActive": False})
+            self.assertFalse(svc.voice.wallboard_active)
+
+            # Re-open passive lift preview, then verify stale preview expires cleanly back to standby
+            client.post("/api/wallboard/state", json={"state": preview_lift, "workoutActive": False})
+            self.assertTrue(svc.voice.wallboard_active)
+            future_ms = svc.wallboard.last_push_ms + 25 * 60 * 1000
+            self.assertTrue(svc.wallboard.clear_stale_active(idle_sleep_sec=1200, now_ms=future_ms))
+            self.assertEqual(svc.wallboard.mode, "standby")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

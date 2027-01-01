@@ -623,6 +623,222 @@ def _boxcar_smooth(vals: np.ndarray, win: int = 5) -> np.ndarray:
     return np.convolve(padded, k, mode="valid")
 
 
+def _is_valid_low_rep_bar_run(
+    run: list[tuple[int, float, str]],
+    y_smooth: np.ndarray,
+    times_arr: np.ndarray,
+    *,
+    min_reps: float,
+    min_stroke_px: float,
+    use_marker: bool,
+) -> bool:
+    """Physics gate for 1-rep singles (`len>=3`) and 2-rep doubles (`len>=5`) without needing `loggedReps`.
+
+    Enforces full vertical stroke, down/up symmetry, realistic lifting tempo, and real raw
+    displacement on `y_smooth` so J-cup moves, bumps, and rolling-median artifacts are rejected.
+    """
+    if len(run) < 3 or len(y_smooth) == 0 or len(times_arr) == 0:
+        return False
+    reps_f = (len(run) - 1) * 0.5
+    if reps_f < max(1.0, float(min_reps)):
+        return False
+    if ((len(run) - 1) // 2) < max(1, int(math.floor(min_reps))):
+        return False
+
+    t0 = float(times_arr[int(run[0][0])])
+    t1 = float(times_arr[int(run[-1][0])])
+    span_t = t1 - t0
+    min_span = 1.25 if reps_f < 1.75 else 2.5
+    if span_t < min_span:
+        return False
+
+    dts = [float(times_arr[int(run[k][0])] - times_arr[int(run[k - 1][0])]) for k in range(1, len(run))]
+    if any(dt < 0.30 or dt > 6.5 for dt in dts):
+        return False
+
+    det_amps = [abs(float(run[k][1]) - float(run[k - 1][1])) for k in range(1, len(run))]
+    raw_amps = [abs(float(y_smooth[int(run[k][0])]) - float(y_smooth[int(run[k - 1][0])])) for k in range(1, len(run))]
+    if not det_amps or not raw_amps:
+        return False
+    med_det = float(np.median(det_amps))
+    med_raw = float(np.median(raw_amps))
+
+    req_det = max(min_stroke_px * 1.40, 16.0 if use_marker else 19.5)
+    req_raw = max(min_stroke_px * 1.15, 13.0 if use_marker else 16.0)
+    if med_det < req_det or med_raw < req_raw:
+        return False
+
+    # Check down/up amplitude symmetry across every complete closed cycle
+    for k in range(0, len(run) - 2, 2):
+        a1 = abs(float(run[k + 1][1]) - float(run[k][1]))
+        a2 = abs(float(run[k + 2][1]) - float(run[k + 1][1]))
+        if min(a1, a2) / max(a1, a2, 1e-6) < 0.52:
+            return False
+        r1 = abs(float(y_smooth[int(run[k + 1][0])]) - float(y_smooth[int(run[k][0])]))
+        r2 = abs(float(y_smooth[int(run[k + 2][0])]) - float(y_smooth[int(run[k + 1][0])]))
+        if min(r1, r2) / max(r1, r2, 1e-6) < 0.45:
+            return False
+    return True
+
+
+def _verify_low_rep_bar_pose_sync(
+    video_path: Path,
+    ext_list: list[tuple[int, float, str]],
+    times: np.ndarray,
+    *,
+    station: str,
+    window_start_sec: float = 0.0,
+    is_bench: bool = False,
+) -> bool:
+    """Couple low-rep (`1–2` rep) bar motion to the engaged lifter via batched YOLO11n-Pose.
+
+    Confirms a stationary, centered lifter whose hips/shoulders/wrists move synchronously with
+    the bar turnaround, rejecting plate loading, J-cup moves, and passersby completely blind.
+    """
+    if len(ext_list) < 3 or len(times) == 0:
+        return False
+    model, dev = _get_pose_veto_model()
+    if model is None:
+        return True
+
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        return True
+    try:
+        fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
+        if fps <= 1.0 or fps > 120.0:
+            fps = 25.0
+        fw = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+        fh = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+        if fw < 64 or fh < 64:
+            return True
+
+        rep_t0 = float(times[int(ext_list[0][0])])
+        rep_t1 = float(times[int(ext_list[-1][0])])
+        # Pick the strongest turnaround extremum inside the low-rep chain
+        best_turn_k = 1
+        best_turn_amp = -1.0
+        for k in range(1, len(ext_list) - 1):
+            a_l = abs(float(ext_list[k][1]) - float(ext_list[k - 1][1]))
+            a_r = abs(float(ext_list[k + 1][1]) - float(ext_list[k][1]))
+            if (a_l + a_r) > best_turn_amp:
+                best_turn_amp = a_l + a_r
+                best_turn_k = k
+        turn_t = float(times[int(ext_list[best_turn_k][0])])
+        turn_kind = str(ext_list[best_turn_k][2])  # "max" = lowest Y (bottom), "min" = highest Y (top)
+
+        win_s_abs = max(0.0, float(window_start_sec) + rep_t0 - 0.9)
+        win_e_abs = max(win_s_abs + 1.0, float(window_start_sec) + rep_t1 + 0.9)
+        n_samp = max(10, min(20, int(round((win_e_abs - win_s_abs) * 4.5))))
+        sample_ts_abs = np.linspace(win_s_abs, win_e_abs, n_samp)
+
+        frames: list[np.ndarray] = []
+        rel_ts: list[float] = []
+        for ts_abs in sample_ts_abs:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, max(0, int(round(float(ts_abs) * fps))))
+            ok, fr = cap.read()
+            if ok and fr is not None:
+                frames.append(fr)
+                rel_ts.append(float(ts_abs) - float(window_start_sec))
+        if len(frames) < 6:
+            return True
+
+        try:
+            preds = model.predict(frames, device=dev, imgsz=320, half=False, verbose=False)
+        except Exception:
+            if dev != "cpu":
+                preds = model.predict(frames, device="cpu", imgsz=320, verbose=False)
+            else:
+                return True
+
+        cxs: list[float] = []
+        hip_pts: list[tuple[float, float]] = []
+        sh_pts: list[tuple[float, float]] = []
+        wr_pts: list[tuple[float, float]] = []
+        prev_cx: float | None = None
+        prev_bh: float | None = None
+
+        for j, res in enumerate(preds):
+            if res.keypoints is None or len(res.keypoints.xy) == 0:
+                continue
+            kxy = res.keypoints.xy.cpu().numpy()
+            kcf = res.keypoints.conf.cpu().numpy() if res.keypoints.conf is not None else np.ones(kxy.shape[:2])
+            boxes = res.boxes.xyxy.cpu().numpy() if res.boxes is not None else None
+            bconfs = (
+                res.boxes.conf.cpu().numpy()
+                if (res.boxes is not None and getattr(res.boxes, "conf", None) is not None)
+                else np.ones(len(kxy), dtype=np.float64)
+            )
+            if boxes is not None and len(boxes) == len(kxy):
+                best_i = _pick_primary_lifter(boxes, bconfs, fw, fh, prev_cx, prev_bh)
+                if best_i < 0:
+                    continue
+                bx0, by0, bx1, by1 = [float(v) for v in boxes[best_i]]
+                cx = ((bx0 + bx1) * 0.5) / float(fw)
+                prev_cx = cx
+                prev_bh = max(1.0, by1 - by0) / float(fh)
+            else:
+                best_i = 0
+                xs_k = [float(kxy[0][idx][0]) for idx in (5, 6, 11, 12) if float(kcf[0][idx]) > 0.25]
+                if not xs_k:
+                    continue
+                cx = float(np.mean(xs_k)) / float(fw)
+
+            kp = kxy[best_i]
+            cf = kcf[best_i]
+            t_cur = rel_ts[j]
+            if rep_t0 - 0.5 <= t_cur <= rep_t1 + 0.5:
+                cxs.append(cx)
+
+            def _avg_y(i_a: int, i_b: int) -> float | None:
+                vs = [float(kp[idx][1]) / float(fh) for idx in (i_a, i_b) if float(cf[idx]) > 0.22 and float(kp[idx][1]) > 0.0]
+                return float(np.mean(vs)) if vs else None
+
+            hy = _avg_y(11, 12)
+            sy = _avg_y(5, 6)
+            wy = _avg_y(9, 10)
+            if hy is not None:
+                hip_pts.append((t_cur, hy))
+            if sy is not None:
+                sh_pts.append((t_cur, sy))
+            if wy is not None:
+                wr_pts.append((t_cur, wy))
+
+        present_frac = max(len(hip_pts), len(sh_pts), len(wr_pts)) / float(max(1, len(frames)))
+        if present_frac < 0.55 or len(cxs) < 4:
+            return False
+
+        # Reject walking past or shuttling back and forth loading plates
+        if float(np.std(cxs)) > 0.085:
+            return False
+        med_cx = float(np.median(cxs))
+        if station == "rack_barbell" and not (0.24 <= med_cx <= 0.76):
+            return False
+
+        # Check synchronized vertical body excursion & turnaround alignment with the bar
+        chan_sets = [wr_pts, sh_pts, hip_pts] if is_bench else [sh_pts, hip_pts, wr_pts]
+        min_ptp = 0.024 if is_bench else 0.030
+        best_ptp = 0.0
+        best_aligned = False
+        for pts in chan_sets:
+            if len(pts) < 5:
+                continue
+            ts_c = np.array([p[0] for p in pts], dtype=np.float64)
+            ys_c = np.array([p[1] for p in pts], dtype=np.float64)
+            ptp = float(np.ptp(ys_c))
+            if ptp > best_ptp:
+                best_ptp = ptp
+            if ptp >= min_ptp:
+                ext_idx = int(np.argmax(ys_c) if turn_kind == "max" else np.argmin(ys_c))
+                if abs(float(ts_c[ext_idx]) - turn_t) <= 1.25:
+                    best_aligned = True
+        return bool(best_ptp >= min_ptp and best_aligned)
+    except Exception:
+        return True
+    finally:
+        cap.release()
+
+
 def _prune_edge_and_phantom_extrema(
     ext: list[tuple[int, float, str]],
     y_smooth: np.ndarray,
@@ -1245,6 +1461,7 @@ def extract_equipment_track(
         best_ext: list[tuple[int, float, str]] = []
         best_cov = -1.0
         best_stroke = 0.0
+        best_det = y_det
         for prom in min_proms:
             cand = _zigzag_extrema_1d(y_det, times_arr, min_prom=prom)
             if len(cand) < 6 or ((len(cand) - 1) // 2) < int(math.floor(min_reps)):
@@ -1271,7 +1488,32 @@ def extract_equipment_track(
                 best_cov = cov
                 best_ext = cand
                 best_stroke = cand_stroke
-        return best_ext, best_stroke, y_det, y_smooth, mx_arr, my_arr
+
+        # Low-rep fallback (`1` rep single or `2` rep double) when `min_reps < 2.5` and 3+ rep path returned empty
+        if not best_ext and min_reps < 2.5 and station in ("rack_barbell", "smith_bar"):
+            y_det_slow = y_smooth - _rolling_median(y_smooth, max(5, int(round(fps * 4.5))))
+            for det_sig in (y_det, y_det_slow):
+                for prom in (16.0, 12.0, 9.0):
+                    for cand in _zigzag_all_runs_1d(det_sig, times_arr, min_prom=prom, max_half_sec=5.5):
+                        if not _is_valid_low_rep_bar_run(
+                            cand,
+                            y_smooth,
+                            times_arr,
+                            min_reps=min_reps,
+                            min_stroke_px=min_stroke_px,
+                            use_marker=use_marker,
+                        ):
+                            continue
+                        amps = [abs(cand[k][1] - cand[k - 1][1]) for k in range(1, len(cand))]
+                        cand_stroke = float(np.median(amps)) if amps else 0.0
+                        span_t = float(times_arr[cand[-1][0]] - times_arr[cand[0][0]])
+                        cov = cand_stroke + 2.0 * float(len(cand) - 1) + 0.5 * span_t
+                        if cov > best_cov + 0.5:
+                            best_cov = cov
+                            best_ext = cand
+                            best_stroke = cand_stroke
+                            best_det = det_sig
+        return best_ext, best_stroke, best_det, y_smooth, mx_arr, my_arr
 
     marker_used = has_marker_track
     ext, stroke_px, y_detrend, y_smooth_sel, mx, my = _run_track_ext(marker_used)
@@ -1281,7 +1523,8 @@ def extract_equipment_track(
         ext, stroke_px, y_detrend, y_smooth_sel, mx, my = _run_track_ext(False)
 
     rep_count = float((len(ext) - 1) // 2)
-    if (len(ext) - 1) * 0.5 < min_reps or len(ext) < 6 or stroke_px <= 0.0:
+    min_ext_len = 3 if (min_reps < 2.5 and station in ("rack_barbell", "smith_bar")) else 6
+    if (len(ext) - 1) * 0.5 < min_reps or len(ext) < min_ext_len or stroke_px <= 0.0:
         return None
 
     first_rep_idx = int(ext[0][0])
@@ -1481,10 +1724,12 @@ def detect_bar_lift_bounds(
     except Exception:
         targets = []
 
+    min_ext_req = 3 if (min_reps < 2.5 and station in ("rack_barbell", "smith_bar")) else 6
+
     def _seg_score(seg: list[tuple[int, float, str]]) -> tuple[float, int, float]:
         dur_s = float(times[seg[-1][0]] - times[seg[0][0]])
         reps_s = (len(seg) - 1) * 0.5
-        if targets and len(seg) >= 6 and reps_s >= min_reps:
+        if targets and len(seg) >= min_ext_req and reps_s >= min_reps:
             best_t = min(targets, key=lambda t: abs(reps_s - t))
             dist = abs(reps_s - best_t)
             sigma = max(1.25, 0.22 * best_t)
@@ -1493,7 +1738,7 @@ def detect_bar_lift_bounds(
         return (0.0, len(seg), dur_s)
 
     ext_list = max(segs, key=_seg_score)
-    if len(ext_list) < 6 or (len(ext_list) - 1) * 0.5 < min_reps:
+    if len(ext_list) < min_ext_req or (len(ext_list) - 1) * 0.5 < min_reps:
         return None
 
     move_last_rep_idx = int(ext_list[-1][0])
@@ -1506,7 +1751,18 @@ def detect_bar_lift_bounds(
             times,
             window_start_sec=float(window_start_sec),
         )
-        if vetoed or len(ext_list) < 6:
+        if vetoed or len(ext_list) < min_ext_req:
+            return None
+
+    if use_pose_veto and station in ("rack_barbell", "smith_bar") and ((len(ext_list) - 1) // 2) < 3:
+        if not _verify_low_rep_bar_pose_sync(
+            Path(video_path),
+            ext_list,
+            times,
+            station=station,
+            window_start_sec=float(window_start_sec),
+            is_bench=is_bench,
+        ):
             return None
 
     pre_prune_ext = list(ext_list)
@@ -1886,6 +2142,31 @@ def _scan_stage_a_candidates(
                             continue
                         score = span_t + 0.25 * float(len(run) - 1)
                         cands_out.append((t0, t1, reps, med_stroke, score))
+
+        if min_reps < 2.5 and station in ("rack_barbell", "smith_bar"):
+            y_det_slow = y_smooth - _rolling_median(y_smooth, max(5, int(round(fps * 4.5))))
+            for det_sig in (y_detrend, y_det_slow):
+                for prom in (16.0, 12.0, 9.0):
+                    for arun in _zigzag_all_runs_1d(det_sig, times_arr, min_prom=prom, max_half_sec=5.5):
+                        for run in _split_run_on_flat_gaps(arun):
+                            if len(run) >= 6:
+                                continue
+                            if not _is_valid_low_rep_bar_run(
+                                run,
+                                y_smooth,
+                                times_arr,
+                                min_reps=min_reps,
+                                min_stroke_px=min_stroke_px,
+                                use_marker=use_marker,
+                            ):
+                                continue
+                            t0 = float(times_arr[run[0][0]])
+                            t1 = float(times_arr[run[-1][0]])
+                            reps = float((len(run) - 1) // 2)
+                            amps = [abs(run[k][1] - run[k - 1][1]) for k in range(1, len(run))]
+                            med_stroke = float(np.median(amps)) if amps else 0.0
+                            score = (t1 - t0) + 0.25 * float(len(run) - 1)
+                            cands_out.append((t0, t1, reps, med_stroke, score))
         return y_detrend, cands_out
 
     y_detrend, raw_cands = _eval_stage_a_signal(marker_used)

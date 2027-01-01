@@ -535,6 +535,9 @@ class CubeYouTubeClient:
         self._video_id: str = ""
         self._list_id: str = ""
         self._queue_ids: list[str] = []
+        self._playlist_gen: int = 0
+        self._pending_play_vid: str = ""
+        self._pending_play_ts: float = 0.0
         self._play_state: int = -1  # 1=playing, 2=paused, 3=buffering, 0=ended
         self._base_time_sec: float = 0.0
         self._base_time_ts: float = 0.0
@@ -874,6 +877,16 @@ class CubeYouTubeClient:
         with self._lock:
             if event_type == "nowPlaying":
                 vid = str(payload.get("videoId") or "").strip()
+                # Ignore stale in-flight nowPlaying events from the previous track right after setPlaylist
+                if (
+                    vid
+                    and self._pending_play_vid
+                    and (now - self._pending_play_ts) < 6.0
+                    and vid != self._pending_play_vid
+                ):
+                    return
+                if vid and vid == self._pending_play_vid:
+                    self._pending_play_vid = ""
                 if vid:
                     self._video_id = vid
                     self._record_played_locked(vid)
@@ -886,8 +899,12 @@ class CubeYouTubeClient:
                 if raw_ids:
                     parsed = [x.strip() for x in raw_ids.split(",") if x.strip() and _VIDEO_ID_RE.match(x.strip())]
                     if parsed:
-                        self._queue_ids = parsed
-                elif vid and not self._queue_ids:
+                        # Guard against a delayed old-queue list right after replacing the playlist
+                        if (now - self._pending_play_ts) < 4.0 and vid and vid not in parsed:
+                            pass
+                        else:
+                            self._queue_ids = parsed
+                elif vid and (not self._queue_ids or vid not in self._queue_ids):
                     self._queue_ids = [vid]
                 if "state" in payload:
                     try:
@@ -935,7 +952,9 @@ class CubeYouTubeClient:
                 if lid:
                     self._list_id = lid
                 if not payload.get("videoId") and not payload.get("firstVideoId"):
-                    self._queue_ids = []
+                    # Don't blank the queue mid-transition right after our own setPlaylist
+                    if (now - self._pending_play_ts) >= 3.5:
+                        self._queue_ids = []
             elif event_type == "onVolumeChanged":
                 if "volume" in payload:
                     try:
@@ -982,6 +1001,9 @@ class CubeYouTubeClient:
             self._video_id = ""
             self._list_id = ""
             self._queue_ids = []
+            self._playlist_gen += 1
+            self._pending_play_vid = ""
+            self._pending_play_ts = 0.0
             self._play_state = -1
             self._base_time_sec = 0.0
             self._base_time_ts = 0.0
@@ -1033,6 +1055,9 @@ class CubeYouTubeClient:
             self._video_id = ""
             self._list_id = ""
             self._queue_ids = []
+            self._playlist_gen += 1
+            self._pending_play_vid = ""
+            self._pending_play_ts = 0.0
             self._play_state = -1
             self._base_time_sec = 0.0
             self._base_time_ts = 0.0
@@ -1317,6 +1342,19 @@ class CubeYouTubeClient:
                 self._send_cmd_async("setPlaylist", {"videoId": vid, "videoIds": vid, "currentIndex": "0"}),
                 timeout=6.0,
             ))
+            if ok:
+                now_t = time.monotonic()
+                with self._lock:
+                    self._video_id = vid
+                    self._queue_ids = [vid]
+                    self._play_state = 1
+                    self._base_time_sec = 0.0
+                    self._base_time_ts = now_t
+                    self._playlist_gen += 1
+                    self._pending_play_vid = vid
+                    self._pending_play_ts = now_t
+                    self._record_played_locked(vid)
+                self._ensure_meta_bg([vid])
             return {"ok": ok, "videoId": vid, "mode": m, "index": 0, "target": "cube"}
         except Exception as exc:
             return {"ok": False, "error": str(exc), "target": "cube"}
@@ -1336,12 +1374,32 @@ class CubeYouTubeClient:
                 ),
                 timeout=8.0,
             ))
+            if ok:
+                now_t = time.monotonic()
+                with self._lock:
+                    self._video_id = clean[0]
+                    self._queue_ids = list(clean)
+                    self._play_state = 1
+                    self._base_time_sec = 0.0
+                    self._base_time_ts = now_t
+                    self._playlist_gen += 1
+                    self._pending_play_vid = clean[0]
+                    self._pending_play_ts = now_t
+                    self._record_played_locked(clean[0])
+                self._ensure_meta_bg(clean)
             return {"ok": ok, "started": clean[0], "total": len(clean), "target": "cube"}
         except Exception as exc:
             return {"ok": False, "error": str(exc), "target": "cube"}
 
-    def append_videos(self, video_ids: list[str]) -> dict[str, Any]:
-        """Atomically append tracks to the active Cube queue preserving currentTime (zero 'Video added' toast spam)."""
+    def append_videos(
+        self,
+        video_ids: list[str],
+        *,
+        replace_queue: bool = False,
+        expected_vid: str = "",
+        expected_gen: int | None = None,
+    ) -> dict[str, Any]:
+        """Atomically append (or replace upcoming) tracks on the Cube queue preserving currentTime."""
         incoming = [str(v).strip() for v in (video_ids or []) if _VIDEO_ID_RE.match(str(v).strip())]
         if not incoming:
             return {"ok": False, "error": "No valid videoIds to append"}
@@ -1349,15 +1407,23 @@ class CubeYouTubeClient:
         if not conn.get("ok"):
             return conn
         with self._lock:
-            cur_vid = self._video_id
+            if expected_gen is not None and self._playlist_gen != expected_gen:
+                return {"ok": False, "stale": True, "error": "Playlist changed before queue update", "target": "cube"}
+            if expected_vid and self._video_id and self._video_id != expected_vid:
+                return {"ok": False, "stale": True, "error": "Track changed before queue update", "target": "cube"}
+            cur_vid = self._video_id or expected_vid
             q_ids = list(self._queue_ids)
             elapsed = self._current_elapsed_locked()
         if not cur_vid:
             return self.play_playlist(incoming)
-        cur_idx = q_ids.index(cur_vid) if cur_vid in q_ids else 0
-        tail = list(q_ids[cur_idx:]) if q_ids else [cur_vid]
-        if not tail or tail[0] != cur_vid:
-            tail = [cur_vid] + [v for v in tail if v != cur_vid]
+        if replace_queue:
+            # Fresh radio queue for the newly started track — never carry over prior unrelated tracks
+            tail = [cur_vid]
+        elif cur_vid in q_ids:
+            tail = list(q_ids[q_ids.index(cur_vid):])
+        else:
+            # Current track is not in the cached queue list — do not prepend it onto stale unrelated items
+            tail = [cur_vid]
         seen = set(tail)
         added = 0
         for v in incoming:
@@ -1379,8 +1445,14 @@ class CubeYouTubeClient:
         try:
             ok = bool(self._run_coro(self._send_cmd_async("setPlaylist", params), timeout=8.0))
             if ok:
+                now_t = time.monotonic()
                 with self._lock:
-                    self._queue_ids = tail[:MAX_PLAYLIST_SEND]
+                    # Guard against a concurrent track switch completing while setPlaylist was in flight
+                    if (expected_gen is None or self._playlist_gen == expected_gen) and (not expected_vid or self._video_id == expected_vid):
+                        self._queue_ids = tail[:MAX_PLAYLIST_SEND]
+                        self._playlist_gen += 1
+                        self._pending_play_vid = cur_vid
+                        self._pending_play_ts = now_t
             return {"ok": ok, "added": added, "total": len(tail), "target": "cube"}
         except Exception as exc:
             return {"ok": False, "error": str(exc), "target": "cube"}
@@ -1492,6 +1564,16 @@ class CubeYouTubeClient:
                     ),
                     timeout=6.0,
                 ))
+                if ok:
+                    now_t = time.monotonic()
+                    with self._lock:
+                        self._video_id = q_ids[idx]
+                        self._play_state = 1
+                        self._base_time_sec = 0.0
+                        self._base_time_ts = now_t
+                        self._playlist_gen += 1
+                        self._pending_play_vid = q_ids[idx]
+                        self._pending_play_ts = now_t
             elif act == "remove":
                 idx = max(0, int(body.get("index", 0)))
                 if not q_ids or idx >= len(q_ids):
@@ -1514,8 +1596,18 @@ class CubeYouTubeClient:
                 if cur_vid and cur_vid == new_q[new_cur] and elapsed > 0:
                     params["currentTime"] = str(elapsed)
                 ok = bool(self._run_coro(self._send_cmd_async("setPlaylist", params), timeout=6.0))
+                if ok:
+                    with self._lock:
+                        self._queue_ids = new_q
+                        self._playlist_gen += 1
             elif act == "clear":
                 ok = bool(self._run_coro(self._send_cmd_async("clearPlaylist"), timeout=6.0))
+                if ok:
+                    with self._lock:
+                        self._queue_ids = []
+                        self._playlist_gen += 1
+                        self._pending_play_vid = ""
+                        self._pending_play_ts = 0.0
             elif act in ("like", "dislike", "shuffle"):
                 return {"ok": False, "error": f"{act.title()} is not supported on Fire TV YouTube remote control"}
             else:

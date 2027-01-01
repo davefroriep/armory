@@ -764,6 +764,7 @@ class YtMusicManager:
         self._prebaked_mix: dict[str, Any] | None = None
         self._prebake_inflight: bool = False
         self._autofill_inflight: bool = False
+        self._radio_pad_inflight: bool = False
         self._last_autofill_ts: float = 0.0
         self._cleared_queue_ts: float = 0.0
         self._taste: dict[str, Any] = self._default_taste()
@@ -2622,7 +2623,7 @@ class YtMusicManager:
             return
         now = time.monotonic()
         with self._lock:
-            if self._autofill_inflight:
+            if self._autofill_inflight or self._radio_pad_inflight:
                 return
             if (now - self._last_autofill_ts) < 35.0:
                 return
@@ -2709,10 +2710,15 @@ class YtMusicManager:
             if m == "now" and self._can_radio_autofill():
                 if hasattr(self._cube, "append_videos"):
                     # Start track 1 immediately on Cube, then fetch Watch Radio asynchronously
-                    # and append via atomic append_videos (zero pre-play delay).
+                    # and atomically replace Up Next off the new song (zero pre-play delay,
+                    # zero carryover from any previous queue, and guarded against autofill race).
+                    with self._lock:
+                        self._radio_pad_inflight = True
+                        self._last_autofill_ts = time.monotonic()
                     res = self._cube.play_playlist([vid])
                     if res.get("ok"):
                         self._record_opener(vid)
+                        exp_gen = getattr(self._cube, "_playlist_gen", None)
 
                         def _bg_video_radio() -> None:
                             try:
@@ -2723,11 +2729,23 @@ class YtMusicManager:
                                 if isinstance(self._cube, CubeYouTubeClient):
                                     with self._cube._lock:
                                         cur_v = self._cube._video_id
-                                    if cur_v and cur_v != vid:
+                                        cur_g = self._cube._playlist_gen
+                                    if (cur_v and cur_v != vid) or (exp_gen is not None and cur_g != exp_gen):
                                         return
-                                self._cube.append_videos(add_ids)
+                                    self._cube.append_videos(
+                                        add_ids,
+                                        replace_queue=True,
+                                        expected_vid=vid,
+                                        expected_gen=exp_gen,
+                                    )
+                                else:
+                                    self._cube.append_videos(add_ids)
                             except Exception:
                                 pass
+                            finally:
+                                with self._lock:
+                                    self._radio_pad_inflight = False
+                                    self._last_autofill_ts = time.monotonic()
 
                         threading.Thread(
                             target=_bg_video_radio,
@@ -2735,6 +2753,8 @@ class YtMusicManager:
                             daemon=True,
                         ).start()
                         return {**res, "videoId": vid, "mode": m, "radioAsync": True}
+                    with self._lock:
+                        self._radio_pad_inflight = False
                     return {**res, "videoId": vid, "mode": m}
                 try:
                     # Synchronous fallback for backends without append_videos

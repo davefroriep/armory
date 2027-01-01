@@ -88,4 +88,68 @@ describe('WorkoutKeepAlive unified global coordinator', () => {
     expect(svcMocks.workoutService.stop).toHaveBeenCalledTimes(1);
     expect(svcMocks.setKeepScreenOn).toHaveBeenLastCalledWith(false);
   });
+
+  it('supports unstarted lift preview keep-alive with seamless handover to strength workout', () => {
+    workoutKeepAlive.startWorkout('preview', {
+      title: 'Armory Fit · Lower 1',
+      text: 'Ready · Room voice & clicker active',
+      startMs: 0,
+    });
+    expect(workoutKeepAlive.hasPreviewKeepAlive()).toBe(true);
+    expect(workoutKeepAlive.hasActiveWorkout()).toBe(false);
+    expect(workoutKeepAlive.isScreenKeptAwake()).toBe(false);
+    expect(svcMocks.workoutService.start).toHaveBeenCalledWith(
+      'Armory Fit · Lower 1',
+      'Ready · Room voice & clicker active',
+      0,
+      undefined,
+    );
+    expect(svcMocks.attachNativeTelemetryTap).not.toHaveBeenCalled();
+
+    // First set logged -> real strength owner starts and preview releases without stopping FGS
+    workoutKeepAlive.startWorkout('strength', {
+      title: 'Armory Fit · Lower 1',
+      text: 'Lifting…',
+      startMs: 1_700_000_000_000,
+    });
+    expect(workoutKeepAlive.hasActiveWorkout()).toBe(true);
+    expect(svcMocks.workoutService.start).toHaveBeenCalledTimes(2);
+    expect(svcMocks.attachNativeTelemetryTap).toHaveBeenCalledTimes(1);
+
+    workoutKeepAlive.endWorkout('preview');
+    expect(workoutKeepAlive.hasPreviewKeepAlive()).toBe(false);
+    expect(workoutKeepAlive.hasActiveWorkout()).toBe(true);
+    expect(svcMocks.workoutService.stop).not.toHaveBeenCalled();
+
+    // Preview must never overwrite an already-active real workout notification
+    svcMocks.workoutService.start.mockClear();
+    svcMocks.workoutService.update.mockClear();
+    workoutKeepAlive.startWorkout('preview', {
+      title: 'Armory Fit · Lower 1',
+      text: 'Ready · Room voice & clicker active',
+      startMs: 0,
+    });
+    expect(svcMocks.workoutService.start).not.toHaveBeenCalled();
+    workoutKeepAlive.updateWorkout('preview', {
+      title: 'Armory Fit · Lower 2',
+      text: 'Ready · Room voice & clicker active',
+      startMs: 0,
+    });
+    expect(svcMocks.workoutService.update).not.toHaveBeenCalled();
+
+    // Ending real strength workout while preview remains demotes cleanly back to preview (startMs: 0)
+    workoutKeepAlive.endWorkout('strength');
+    expect(workoutKeepAlive.hasActiveWorkout()).toBe(false);
+    expect(workoutKeepAlive.hasPreviewKeepAlive()).toBe(true);
+    expect(svcMocks.workoutService.stop).not.toHaveBeenCalled();
+    expect(svcMocks.workoutService.update).toHaveBeenCalledWith(
+      'Armory Fit · Lower 2',
+      'Ready · Room voice & clicker active',
+      0,
+    );
+
+    // Ending preview stops FGS cleanly
+    workoutKeepAlive.endWorkout('preview');
+    expect(svcMocks.workoutService.stop).toHaveBeenCalledTimes(1);
+  });
 });

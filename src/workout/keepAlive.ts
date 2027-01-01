@@ -4,7 +4,7 @@ import { linkStatus } from '../ble/telemetry';
 import { attachNativeTelemetryTap, isNative, setKeepScreenOn, workoutService } from '../native/service';
 
 export type KeepAliveScreenOwner = 'hud' | 'strength-ui' | 'ruck-ui' | 'hold';
-export type KeepAliveWorkoutOwner = 'cardio' | 'strength' | 'ruck';
+export type KeepAliveWorkoutOwner = 'cardio' | 'strength' | 'ruck' | 'preview';
 
 export interface KeepAliveWorkoutInfo {
   title: string;
@@ -29,11 +29,25 @@ class WorkoutKeepAliveController {
   private offLinkStatus: (() => void) | null = null;
 
   hasActiveWorkout(): boolean {
-    return this.workoutOwners.size > 0;
+    for (const owner of this.workoutOwners.keys()) {
+      if (owner !== 'preview') return true;
+    }
+    return false;
+  }
+
+  hasPreviewKeepAlive(): boolean {
+    return this.workoutOwners.has('preview');
   }
 
   isScreenKeptAwake(): boolean {
-    return this.screenOwners.size > 0 || this.workoutOwners.size > 0;
+    return this.screenOwners.size > 0 || this.hasActiveWorkout();
+  }
+
+  private primaryWorkoutInfo(): KeepAliveWorkoutInfo | undefined {
+    for (const [owner, info] of this.workoutOwners.entries()) {
+      if (owner !== 'preview') return info;
+    }
+    return this.workoutOwners.get('preview');
   }
 
   acquireScreen(owner: KeepAliveScreenOwner): void {
@@ -47,11 +61,13 @@ class WorkoutKeepAliveController {
   }
 
   startWorkout(owner: KeepAliveWorkoutOwner, info: KeepAliveWorkoutInfo): void {
+    const hadReal = this.hasActiveWorkout();
     this.workoutOwners.set(owner, info);
-    this.ensureLinkTapListener();
+    if (owner !== 'preview') this.ensureLinkTapListener();
     this.syncScreenLock();
+    if (owner === 'preview' && hadReal) return;
     void workoutService.start(info.title, info.text, info.startMs, info.wavBase64);
-    void attachNativeTelemetryTap();
+    if (owner !== 'preview') void attachNativeTelemetryTap();
   }
 
   updateWorkout(owner: KeepAliveWorkoutOwner, info: KeepAliveWorkoutInfo): void {
@@ -62,10 +78,12 @@ class WorkoutKeepAliveController {
       startMs: info.startMs !== undefined ? info.startMs : prev.startMs,
     };
     this.workoutOwners.set(owner, merged);
+    if (owner === 'preview' && this.hasActiveWorkout()) return;
     void workoutService.update(merged.title, merged.text, merged.startMs);
   }
 
   endWorkout(owner: KeepAliveWorkoutOwner): void {
+    const prevPrimary = this.primaryWorkoutInfo();
     if (!this.workoutOwners.delete(owner)) {
       this.syncScreenLock();
       return;
@@ -75,8 +93,14 @@ class WorkoutKeepAliveController {
       this.offLinkStatus = null;
       void workoutService.stop();
     } else {
-      const next = [...this.workoutOwners.values()][0];
-      if (next) void workoutService.update(next.title, next.text, next.startMs);
+      if (!this.hasActiveWorkout()) {
+        this.offLinkStatus?.();
+        this.offLinkStatus = null;
+      }
+      const next = this.primaryWorkoutInfo();
+      if (next && next !== prevPrimary) {
+        void workoutService.update(next.title, next.text, next.startMs ?? 0);
+      }
     }
     this.syncScreenLock();
   }
@@ -86,7 +110,7 @@ class WorkoutKeepAliveController {
       if (isNative()) void setKeepScreenOn(true);
       else this.requestWebWakeLock();
     }
-    if (this.workoutOwners.size > 0) {
+    if (this.hasActiveWorkout()) {
       void attachNativeTelemetryTap();
     }
   }
@@ -104,7 +128,7 @@ class WorkoutKeepAliveController {
   private ensureLinkTapListener(): void {
     if (this.offLinkStatus) return;
     this.offLinkStatus = linkStatus.on(() => {
-      if (this.workoutOwners.size === 0 || !isNative()) return;
+      if (!this.hasActiveWorkout() || !isNative()) return;
       if (hrLink.connected || activeBikeLink().connected) {
         void attachNativeTelemetryTap();
       }

@@ -1,5 +1,14 @@
 [
   {
+    "tag": "v0.282",
+    "date": "2026-12-31",
+    "title": "Hands-Free Set 1 Voice & Clicker Start + Whisper Prompt Fix",
+    "changes": [
+      "Opening a Strength workout at home now keeps your phone's Room Voice & Clicker link alive in the background for up to 30 minutes before Set 1 (without running a workout clock or waking a sleeping TV) and lets OptiPlex recognize the Wallboard lift preview as an open workout, so saying a set like \"365 for 1\" or clicking the chest-strap button logs Set 1 and starts the workout instead of saying \"Start a workout first\".",
+      "Fixed a Whisper prompt token-limit overflow on OptiPlex that caused S330 room-mic commands during active Strength workouts and video replays to drop silently, while preserving the wake-word lead sentences in full."
+    ]
+  },
+  {
     "tag": "v0.281",
     "date": "2026-12-31",
     "title": "Clean Template Targets & Cursor Sync on Exercise Swaps",

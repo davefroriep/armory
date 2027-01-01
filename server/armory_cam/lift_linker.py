@@ -807,14 +807,20 @@ def _detect_machine_fallback_in_gap(
     gap_start_ms: int,
     gap_end_ms: int,
 ) -> list[dict[str, Any]]:
-    """Run `bar_tracker` ONLY for `chest_fly_cam` / `leg_machine` when pose finds 0 blocks."""
+    """Run `bar_tracker` fallback when pose finds 0 blocks (machines + blind 1–2 rep Rack/Smith singles)."""
     clean_sid = _safe_slug(session_id)
     scan_tmp = Path(service.previews_root) / f".ll_mach_{clean_sid[:14]}_{uuid.uuid4().hex[:8]}.mp4"
+    is_bar_st = station in ("rack_barbell", "smith_bar")
     try:
         scan_tmp.parent.mkdir(parents=True, exist_ok=True)
         if not service._encode_smart_scan_clip(cam_cfg, session_id, gap_start_ms, gap_end_ms, scan_tmp, scan_fps=25.0):
             return []
-        found = bt.detect_station_sets_for_video(scan_tmp, station, use_nvdec=True)
+        found = bt.detect_station_sets_for_video(
+            scan_tmp,
+            station,
+            min_reps=(1.0 if is_bar_st else 2.5),
+            use_nvdec=True,
+        )
     except Exception:
         return []
     finally:
@@ -826,9 +832,9 @@ def _detect_machine_fallback_in_gap(
         e_ms = gap_start_ms + int(round(float(item.get("endSec") or 0.0) * 1000.0))
         dur = (e_ms - s_ms) / 1000.0
         reps = item.get("repCount")
-        if dur < 5.0:
+        if dur < (4.0 if is_bar_st else 5.0):
             continue
-        if reps is not None and float(reps) < 1.5:
+        if reps is not None and float(reps) < (1.0 if is_bar_st else 1.5):
             continue
         out.append({
             "id": f"{_safe_slug(cam_cfg.name)}_{s_ms}",
@@ -838,7 +844,7 @@ def _detect_machine_fallback_in_gap(
             "durationSec": max(1, int(round(dur))),
             "source": "equipment",
             "station": station,
-            "posture": "seated",
+            "posture": "standing" if is_bar_st else "seated",
             "repCount": reps,
             "peakScore": 0.65,
             "peakEnergy": 25.0,
@@ -1007,7 +1013,7 @@ def detect_unclaimed_lifts_on_tape(
                         "peakEnergy": 30.0,
                     })
 
-            if not chunk_found and station in ("chest_fly_cam", "leg_machine"):
+            if not chunk_found and station in ("chest_fly_cam", "leg_machine", "rack_barbell", "smith_bar"):
                 chunk_found = _detect_machine_fallback_in_gap(service, cam_cfg, session_id, station, c_s, c_e)
 
         found_all.extend(chunk_found)

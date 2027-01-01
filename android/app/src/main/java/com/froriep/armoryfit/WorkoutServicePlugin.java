@@ -287,12 +287,14 @@ public class WorkoutServicePlugin extends Plugin {
     @PluginMethod
     public void update(PluginCall call) {
         Context c = getContext();
-        long startMs = call.getDouble("startMs", 0.0).longValue();
         Intent i = new Intent(c, WorkoutForegroundService.class)
                 .setAction(WorkoutForegroundService.ACTION_UPDATE_WORKOUT)
                 .putExtra("title", call.getString("title", "Armory Fit"))
-                .putExtra("text", call.getString("text", ""))
-                .putExtra("startMs", startMs);
+                .putExtra("text", call.getString("text", ""));
+        if (call.hasOption("startMs")) {
+            long startMs = call.getDouble("startMs", 0.0).longValue();
+            i.putExtra("startMs", startMs);
+        }
         if (WorkoutForegroundService.running) {
             c.startService(i);
         }

@@ -5019,10 +5019,33 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     }
   };
 
-  const setMsg = (el, msg) => {
+  const clearMsg = (el) => {
     if (!el) return;
-    if (msg) { el.textContent = msg; el.hidden = false; }
-    else { el.textContent = ''; el.hidden = true; }
+    if (el.__muMsgTimer) { clearTimeout(el.__muMsgTimer); el.__muMsgTimer = null; }
+    el.__muMsgAt = 0;
+    if (el.textContent) el.textContent = '';
+    if (!el.hidden) el.hidden = true;
+  };
+
+  const setMsg = (el, msg, ttlMs) => {
+    if (!el) return;
+    if (el.__muMsgTimer) { clearTimeout(el.__muMsgTimer); el.__muMsgTimer = null; }
+    if (msg) {
+      // Never show two competing playback status banners at the same time
+      if (el === muQuickMsg) clearMsg(muSearchMsg);
+      else if (el === muSearchMsg) clearMsg(muQuickMsg);
+      el.textContent = msg;
+      el.hidden = false;
+      el.__muMsgAt = Date.now();
+      const s = String(msg).trim();
+      const inProgress = s.endsWith('...') || s.endsWith('…');
+      const autoMs = typeof ttlMs === 'number' ? ttlMs : (inProgress ? 15000 : 4500);
+      if (autoMs > 0) {
+        el.__muMsgTimer = setTimeout(() => { clearMsg(el); }, autoMs);
+      }
+    } else {
+      clearMsg(el);
+    }
   };
 
   const fmtTimer = () => {
@@ -5635,7 +5658,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
         setMsg(muQuickMsg, 'Starting "' + (it.title || it.videoId) + '"...');
         const r = await apiReq('POST', '/play', { videoId: it.videoId, mode: 'now' }).catch((e) => ({ ok: false, data: { error: String(e) } }));
         if (!r.ok) { setMsg(muQuickMsg, ''); setErr(r.data.error || 'Play failed'); }
-        else { setErr(''); setMsg(muQuickMsg, 'Playing "' + (it.title || it.videoId) + '"'); setTimeout(fetchState, 700); setTimeout(fetchState, 2200); }
+        else { setErr(''); setMsg(muQuickMsg, 'Playing "' + (it.title || it.videoId) + '"'); setTimeout(() => fetchState(false), 700); setTimeout(() => fetchState(false), 1500); setTimeout(() => fetchState(false), 2800); }
       }
     });
   }
@@ -5928,7 +5951,7 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     setMsg(muSearchMsg, 'Starting "' + it.title + '" on ' + tgt + '...');
     const r = await apiReq('POST', '/play', { videoId: it.videoId, mode: 'now' }).catch((e) => ({ ok: false, data: { error: String(e) } }));
     if (!r.ok) { setMsg(muSearchMsg, ''); setErr(r.data.error || 'Play failed'); }
-    else { setErr(''); setMsg(muSearchMsg, 'Playing "' + it.title + '" on ' + tgt); setTimeout(() => fetchState(false), 700); setTimeout(() => fetchState(false), 2200); }
+    else { setErr(''); setMsg(muSearchMsg, 'Playing "' + it.title + '" on ' + tgt); setTimeout(() => fetchState(false), 700); setTimeout(() => fetchState(false), 1500); setTimeout(() => fetchState(false), 2800); }
   };
 
   if (muSearchRes && !muSearchRes.__muSrBound) {
@@ -6387,8 +6410,14 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     }
     const song = st && st.song;
     if (song && song.videoId && song.videoId !== muLastCurVid) {
+      const hadPrevVid = !!muLastCurVid;
       muLastCurVid = song.videoId;
       muQueuedCount = 0;
+      if (hadPrevVid) {
+        const nowMs = Date.now();
+        if (muQuickMsg && !muQuickMsg.hidden && (!muQuickMsg.__muMsgAt || (nowMs - muQuickMsg.__muMsgAt) > 1500)) clearMsg(muQuickMsg);
+        if (muSearchMsg && !muSearchMsg.hidden && (!muSearchMsg.__muMsgAt || (nowMs - muSearchMsg.__muMsgAt) > 1500)) clearMsg(muSearchMsg);
+      }
     }
     if (song && song.title) {
       if (muTitle && song.title !== muLastTitleTxt) {
@@ -6681,6 +6710,8 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     muBackdrop.hidden = true;
     muPanel.hidden = true;
     muTab.hidden = false;
+    clearMsg(muQuickMsg);
+    clearMsg(muSearchMsg);
     closePicker();
     if (muPollTimer) { clearInterval(muPollTimer); muPollTimer = null; }
     if (muTickTimer) { clearInterval(muTickTimer); muTickTimer = null; }
