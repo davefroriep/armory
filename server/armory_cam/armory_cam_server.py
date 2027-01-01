@@ -12309,19 +12309,22 @@ class ArmoryCamService:
         day_str: str,
         *,
         idx_row_override: dict[str, Any] | None = None,
+        logged_reps_override: float | None = None,
     ) -> dict[str, Any] | None:
         """Compute `<clip>.analytics.json` sidecar post-Blue, mirror to Drive, and refresh cache."""
         if not out_path.is_file():
             return None
         try:
             # Yield to any active live Yellow cut so background analytics never delays live clips.
-            deadline = time.monotonic() + 60.0
-            with self._fg_cuts_cond:
-                while self._active_fg_cuts > 0:
-                    rem = deadline - time.monotonic()
-                    if rem <= 0:
-                        break
-                    self._fg_cuts_cond.wait(timeout=rem)
+            fg_cond = getattr(self, "_fg_cuts_cond", None)
+            if fg_cond is not None:
+                deadline = time.monotonic() + 60.0
+                with fg_cond:
+                    while getattr(self, "_active_fg_cuts", 0) > 0:
+                        rem = deadline - time.monotonic()
+                        if rem <= 0:
+                            break
+                        fg_cond.wait(timeout=rem)
             if not out_path.is_file():
                 return None
             idx_row = idx_row_override if idx_row_override is not None else (self._find_clip_index_row(out_path.name) or {})
@@ -12329,7 +12332,7 @@ class ArmoryCamService:
             ex_name = str(idx_row.get("exName") or "")
             camera = str(idx_row.get("camera") or "")
             ex_type = str(idx_row.get("exType") or "")
-            raw_lr = idx_row.get("loggedReps")
+            raw_lr = logged_reps_override if logged_reps_override is not None else idx_row.get("loggedReps")
             logged_reps: float | None = None
             if raw_lr is not None and raw_lr != "":
                 try:
@@ -12338,6 +12341,14 @@ class ArmoryCamService:
                         logged_reps = lv
                 except (TypeError, ValueError):
                     pass
+            if logged_reps is None and ex_type != "time":
+                try:
+                    logged_reps = self._lookup_wallboard_logged_reps(
+                        set_id=str(idx_row.get("setId") or ""),
+                        ex_name=ex_name,
+                    )
+                except Exception:
+                    logged_reps = None
             cal_prof = self.get_pose_profile(ex_id=ex_id, ex_name=ex_name, camera=camera)
             doc = ca.analyze_clip_file(
                 out_path,
@@ -12405,6 +12416,7 @@ class ArmoryCamService:
                     **idx_row,
                     "analyticsAtMs": int(doc.get("analyzedAtMs") or int(time.time() * 1000)),
                     "detectedReps": doc.get("detectedReps"),
+                    **({"loggedReps": int(round(logged_reps))} if logged_reps is not None and logged_reps >= 1.0 else {}),
                     **({"avgUpSec": doc["avgUpSec"]} if doc.get("avgUpSec") is not None else {}),
                     **({"slowdownPct": doc["slowdownPct"]} if doc.get("slowdownPct") is not None else {}),
                     **(
@@ -12694,7 +12706,7 @@ class ArmoryCamService:
                 for st in ex.get("sets") or []:
                     if isinstance(st, dict) and str(st.get("id") or "").strip() == clean_sid:
                         r_val = st.get("r")
-                        if isinstance(r_val, (int, float)) and 2.0 <= float(r_val) <= 100.0:
+                        if isinstance(r_val, (int, float)) and 1.0 <= float(r_val) <= 100.0:
                             return float(r_val)
 
         ex_low = (ex_name or "").strip().lower()
@@ -12713,7 +12725,7 @@ class ArmoryCamService:
                     m = re.search(r"(\d+(?:\.\d+)?)", rv)
                     if m:
                         val = float(m.group(1))
-                        if 2.0 <= val <= 100.0:
+                        if 1.0 <= val <= 100.0:
                             done_reps.append(val)
                 if done_reps:
                     return done_reps[-1]
@@ -15698,8 +15710,22 @@ class ArmoryCamService:
             since_ms = 0
         include_legacy = bool(req.get("includeLegacyPromoted", True))
         include_legacy_thumbs = bool(req.get("includeLegacyThumbs", True))
+        logged_reps_by_file: dict[str, float] = {}
+        raw_lr_map = req.get("loggedRepsByFile")
+        if isinstance(raw_lr_map, dict):
+            for k_fn, v_lr in raw_lr_map.items():
+                fn_key = Path(str(k_fn)).name
+                if not fn_key:
+                    continue
+                try:
+                    fv = float(v_lr)
+                    if math.isfinite(fv) and 1.0 <= fv <= 100.0:
+                        logged_reps_by_file[fn_key] = fv
+                except (TypeError, ValueError):
+                    pass
 
         analytics_map: dict[str, dict[str, Any]] = {}
+        suspect_clips: list[tuple[Path, str, float | None]] = []
         if self.clips_root.is_dir():
             for day_dir in sorted(self.clips_root.iterdir()):
                 if not day_dir.is_dir() or day_dir.name.startswith("."):
@@ -15714,10 +15740,66 @@ class ArmoryCamService:
                         continue
                     if not isinstance(doc, dict):
                         continue
+                    lr_hint = logged_reps_by_file.get(mp4_name)
+                    mp4_path = day_dir / mp4_name
+                    if mp4_path.is_file() and ca.is_sidecar_suspect(doc, logged_reps=lr_hint):
+                        suspect_clips.append((mp4_path, day_dir.name, lr_hint))
                     an_ms = int(doc.get("analyzedAtMs") or 0)
                     if want_names is None and since_ms > 0 and an_ms <= since_ms:
                         continue
                     analytics_map[mp4_name] = ca.compact_for_phone(doc)
+
+        if suspect_clips:
+            heal_lock = getattr(self, "_healing_sidecars_lock", None)
+            if heal_lock is None:
+                heal_lock = threading.Lock()
+                self._healing_sidecars_lock = heal_lock
+            heal_set = getattr(self, "_healing_sidecars", None)
+            if heal_set is None:
+                heal_set = set()
+                self._healing_sidecars = heal_set
+
+            sync_heal = suspect_clips[:2]
+            bg_heal = suspect_clips[2:]
+            for mp4_p, day_s, lr_h in sync_heal:
+                with heal_lock:
+                    if mp4_p.name in heal_set:
+                        continue
+                    heal_set.add(mp4_p.name)
+                try:
+                    healed = self._compute_clip_analytics_bg(mp4_p, day_s, logged_reps_override=lr_h)
+                    if healed:
+                        analytics_map[mp4_p.name] = ca.compact_for_phone(healed)
+                except Exception as exc_h:
+                    self.log.warning("Sync sidecar heal failed for %s: %s", mp4_p.name, exc_h)
+                finally:
+                    with heal_lock:
+                        heal_set.discard(mp4_p.name)
+
+            if bg_heal:
+                queued: list[tuple[Path, str, float | None]] = []
+                with heal_lock:
+                    for mp4_p, day_s, lr_h in bg_heal:
+                        if mp4_p.name not in heal_set:
+                            heal_set.add(mp4_p.name)
+                            queued.append((mp4_p, day_s, lr_h))
+                if queued:
+                    def _heal_rest(items_q: list[tuple[Path, str, float | None]]) -> None:
+                        for mp4_q, day_q, lr_q in items_q:
+                            try:
+                                self._compute_clip_analytics_bg(mp4_q, day_q, logged_reps_override=lr_q)
+                            except Exception:
+                                pass
+                            finally:
+                                with heal_lock:
+                                    heal_set.discard(mp4_q.name)
+
+                    threading.Thread(
+                        target=_heal_rest,
+                        args=(queued,),
+                        name="sidecar-self-heal",
+                        daemon=True,
+                    ).start()
 
         legacy_clips: list[dict[str, Any]] = []
         if include_legacy and self.clips_index_path.is_file():
@@ -24766,6 +24848,13 @@ def create_app(service: ArmoryCamService) -> Flask:
             extra_meta["setId"] = str(body.get("setId")).strip()
         if body.get("exId"):
             extra_meta["exId"] = str(body.get("exId")).strip()
+        if body.get("exType"):
+            extra_meta["exType"] = str(body.get("exType")).strip()
+        raw_clip_lr = body.get("loggedReps") if body.get("loggedReps") is not None else body.get("reps")
+        if raw_clip_lr is not None:
+            clip_lr = float(_parse_num(raw_clip_lr, 0.0, 1.0, 100.0, as_int=False))
+            if clip_lr >= 1.0:
+                extra_meta["loggedReps"] = int(round(clip_lr))
         if body.get("autoReconcile"):
             extra_meta["autoReconcile"] = True
             extra_meta["autoClip"] = True
@@ -24835,6 +24924,18 @@ def create_app(service: ArmoryCamService) -> Flask:
         start_ms, end_ms, detected_cam = select_pr_window(bursts, set_at_ms=set_at_ms, prev_set_at_ms=prev_ms)
         include_audio = bool(body.get("includeAudio", True))
         target_cams = cams_list or ([detected_cam] if detected_cam else [])
+        pr_meta: dict[str, Any] = {}
+        if body.get("setId"):
+            pr_meta["setId"] = str(body.get("setId")).strip()
+        if body.get("exId"):
+            pr_meta["exId"] = str(body.get("exId")).strip()
+        if body.get("exType"):
+            pr_meta["exType"] = str(body.get("exType")).strip()
+        raw_pr_lr = body.get("loggedReps") if body.get("loggedReps") is not None else body.get("reps")
+        if raw_pr_lr is not None:
+            pr_lr = float(_parse_num(raw_pr_lr, 0.0, 1.0, 100.0, as_int=False))
+            if pr_lr >= 1.0:
+                pr_meta["loggedReps"] = int(round(pr_lr))
         clips = service.cut_clips_multi(
             session_id=sid,
             ex_name=f"{ex_name}_PR",
@@ -24842,6 +24943,7 @@ def create_app(service: ArmoryCamService) -> Flask:
             end_ms=end_ms,
             cameras=target_cams,
             include_audio=include_audio,
+            extra_meta=pr_meta or None,
         )
         if not clips:
             return jsonify({"ok": False, "error": "No PR video segments found"}), 404

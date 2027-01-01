@@ -1,5 +1,15 @@
 [
   {
+    "tag": "v0.288",
+    "date": "2027-01-01",
+    "title": "Over/Under Edge-to-Edge Video Compare & Accurate Rep-Count Self-Healing",
+    "changes": [
+      "Redesigned Video Compare into a full-screen edge-to-edge player that stacks videos over/under in portrait so each clip fills the full width of your phone (switching to side-by-side only in landscape).",
+      "Removed automatic video looping in Compare — playback now rolls cleanly once to the end and stops, with tap-to-play directly on either video (tap to play, tap to pause, tap at the end to replay once from your locked start point) and smooth drift correction without seek stutter.",
+      "Fixed stale clip rep counts in Compare (including Dec 28 Bench Set 3 showing 12 reps instead of 6): armed and PR clips now pass logged reps when cut, analytics sync sends your logged reps to OptiPlex, and any stale or impossible-tempo barbell/Smith sidecar self-heals automatically on sync."
+    ]
+  },
+  {
     "tag": "v0.287",
     "date": "2027-01-01",
     "title": "RackClip Buddy Cam v2: Full-Screen Camera, Auto Naming, Smart Bar Path & Auto-Trim",

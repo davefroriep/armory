@@ -484,4 +484,57 @@ describe('Analytics & Lifting Vault Sync Merge', () => {
     expect(extPlan.updatedVideos[0].durationSec).toBe(9);
     expect(extPlan.updatedVideos[0].bytes).toBe(24_500_000);
   });
+
+  it('replaces a stale 12-rep cached sidecar when OptiPlex syncs a newer healed 6-rep sidecar', () => {
+    const staleReps = Array.from({ length: 12 }, (_, i) => ({
+      n: i + 1, startSec: i * 0.6, turnSec: i * 0.6 + 0.3, endSec: i * 0.6 + 0.55,
+      durSec: 0.55, upSec: 0.23, downSec: 0.29, pauseSec: 0.03,
+    }));
+    const healedReps = Array.from({ length: 6 }, (_, i) => ({
+      n: i + 1, startSec: 2 + i * 2.3, turnSec: 3.1 + i * 2.3, endSec: 4.1 + i * 2.3,
+      durSec: 2.2, upSec: 1.03, downSec: 1.15, pauseSec: 0.1,
+    }));
+    const staleClip: VideoMeta = {
+      id: 'v-bench-s3',
+      sessionId: 's-dec28',
+      exId: 'barbell-bench-press',
+      setId: 'st-3',
+      ms: Date.UTC(2026, 11, 28, 18, 25),
+      mime: 'video/mp4',
+      bytes: 12_000_000,
+      thumb: '',
+      linkOnly: true,
+      source: 'gymcam',
+      camera: 'Rack Cam',
+      fileName: 'Barbell_Bench_Press_132535_f4cb50.mp4',
+      lanUrl: 'http://192.168.1.152:8766/clips/2026-12-28/Barbell_Bench_Press_132535_f4cb50.mp4',
+      analytics: {
+        ...mkAnalytics(0.23, 12),
+        detectedReps: 12,
+        reps: staleReps,
+        analyzedAtMs: 1000,
+        barPath: [{ t: 1.0, x: 0.5, y: 0.5, conf: 0.9, source: 'marker' }],
+      },
+    };
+    const healed: ClipAnalytics = {
+      ...mkAnalytics(1.03, 18),
+      detectedReps: 6,
+      reps: healedReps,
+      analyzedAtMs: 2000,
+    };
+    const plan = planAnalyticsAndLegacySync({
+      payload: {
+        ok: true,
+        analytics: { 'Barbell_Bench_Press_132535_f4cb50.mp4': healed },
+      },
+      sessions: new Map(),
+      videos: new Map([[staleClip.id, staleClip]]),
+      resolveLanUrl: (rel) => `http://192.168.1.152:8766${rel}`,
+    });
+    expect(plan.updatedVideos).toHaveLength(1);
+    expect(plan.updatedVideos[0].analytics?.detectedReps).toBe(6);
+    expect(plan.updatedVideos[0].analytics?.reps).toHaveLength(6);
+    expect(plan.updatedVideos[0].analytics?.analyzedAtMs).toBe(2000);
+    expect(plan.updatedVideos[0].analytics?.barPath).toBeUndefined();
+  });
 });

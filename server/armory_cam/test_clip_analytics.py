@@ -288,6 +288,105 @@ class TestClipAnalyticsCore(unittest.TestCase):
             bt._is_valid_low_rep_bar_run(run_bump, y_bump, ts_lr, min_reps=1.0, min_stroke_px=13.5, use_marker=False, fps=10.0)
         )
 
+    def test_is_sidecar_suspect_and_sync_self_heal(self) -> None:
+        import armory_cam_server as acs
+
+        # 1) Stale Dec 28 Bench sidecar (impossible 0.23s tempo, 12 blind reps) -> suspect
+        stale_bench = {
+            "v": 1,
+            "exId": "barbell-bench-press",
+            "method": "bar_tracker:rack_barbell",
+            "mode": "reps",
+            "loggedReps": None,
+            "detectedReps": 12,
+            "avgUpSec": 0.23,
+            "avgDownSec": 0.29,
+        }
+        self.assertTrue(ca.is_sidecar_suspect(stale_bench))
+        self.assertTrue(ca.is_sidecar_suspect(stale_bench, logged_reps=6))
+
+        # 2) Healed Bench sidecar -> clean
+        good_bench = {
+            "v": 1,
+            "exId": "barbell-bench-press",
+            "method": "bar_tracker:rack_barbell",
+            "mode": "reps",
+            "loggedReps": 6,
+            "detectedReps": 6,
+            "avgUpSec": 1.03,
+            "avgDownSec": 1.15,
+        }
+        self.assertFalse(ca.is_sidecar_suspect(good_bench, logged_reps=6))
+
+        # 3) Fast calf raise & unilateral 2x split squat are NOT falsely flagged
+        calf_doc = {
+            "v": 1,
+            "exId": "standing-calf-raise",
+            "method": "bar_tracker:smith_bar",
+            "mode": "reps",
+            "loggedReps": 10,
+            "detectedReps": 11,
+            "avgUpSec": 0.31,
+            "avgDownSec": 0.28,
+        }
+        self.assertFalse(ca.is_sidecar_suspect(calf_doc, logged_reps=10))
+
+        bss_doc = {
+            "v": 1,
+            "exId": "bulgarian-split-squat",
+            "method": "bar_tracker:smith_bar",
+            "mode": "reps",
+            "loggedReps": None,
+            "detectedReps": 20,
+            "avgUpSec": 0.95,
+            "avgDownSec": 1.15,
+        }
+        self.assertFalse(ca.is_sidecar_suspect(bss_doc, logged_reps=10))
+
+        # 4) Blind sidecar with normal tempo but wildly wrong count vs loggedReps -> suspect
+        blind_wrong = {
+            "v": 1,
+            "exId": "barbell-bench-press",
+            "method": "bar_tracker:rack_barbell",
+            "mode": "reps",
+            "loggedReps": None,
+            "detectedReps": 10,
+            "avgUpSec": 0.95,
+            "avgDownSec": 1.05,
+        }
+        self.assertTrue(ca.is_sidecar_suspect(blind_wrong, logged_reps=6))
+        self.assertFalse(ca.is_sidecar_suspect(blind_wrong, logged_reps=None))
+
+        # 5) sync_clip_analytics heals suspect clip inline using loggedRepsByFile
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            day_dir = root / "clips" / "2026-12-28"
+            day_dir.mkdir(parents=True)
+            mp4 = day_dir / "Barbell_Bench_Press_132535_f4cb50.mp4"
+            mp4.write_bytes(b"0" * 512)
+            ca.save_clip_analytics(mp4, {**stale_bench, "analyzedAtMs": 1000, "reps": []})
+
+            svc = acs.ArmoryCamService.__new__(acs.ArmoryCamService)
+            svc.clips_root = root / "clips"
+            svc.clips_index_path = root / "clips" / "index.jsonl"
+            svc._clips_index_lock = __import__("threading").Lock()
+            svc.log = __import__("logging").getLogger("test_clip_analytics")
+            healed_calls: list[tuple[str, float | None]] = []
+
+            def _fake_heal(out_path: Path, _day: str, *, logged_reps_override: float | None = None, **_kw):
+                healed_calls.append((out_path.name, logged_reps_override))
+                return {**good_bench, "analyzedAtMs": 2000, "reps": [{"n": i + 1, "startSec": i * 2.0, "turnSec": i * 2.0 + 1.0, "endSec": i * 2.0 + 2.0, "durSec": 2.0, "upSec": 1.03, "downSec": 1.15, "pauseSec": 0.1} for i in range(6)]}
+
+            svc._compute_clip_analytics_bg = _fake_heal
+            payload, code = svc.sync_clip_analytics({
+                "includeLegacyPromoted": False,
+                "loggedRepsByFile": {mp4.name: 6},
+            })
+            self.assertEqual(code, 200)
+            self.assertEqual(healed_calls, [(mp4.name, 6.0)])
+            self.assertEqual(payload["analytics"][mp4.name]["detectedReps"], 6)
+            self.assertEqual(payload["analytics"][mp4.name]["analyzedAtMs"], 2000)
+
 
 if __name__ == "__main__":
     unittest.main()

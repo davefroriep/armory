@@ -1126,12 +1126,34 @@ class GymCamController {
     const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timer = ctrl ? setTimeout(() => ctrl.abort(), 20_000) : null;
     try {
+      await lifts.ready;
       const includeLegacy = opts?.includeLegacyPromoted ?? (!fileNames || fileNames.length === 0);
+      const wantSet = fileNames?.length ? new Set(fileNames) : null;
+      const loggedRepsByFile: Record<string, number> = {};
+      for (const s of lifts.sessions.values()) {
+        if (s.status !== 'done' || s.id.startsWith('vault-')) continue;
+        for (const se of s.exs) {
+          const ex = lifts.exOrStub(se.exId);
+          if (ex.type === 'time') continue;
+          for (const st of se.sets) {
+            if (!st.done || !st.r || st.r < 1 || !st.vids?.length) continue;
+            for (const vidId of st.vids) {
+              const vm = lifts.videos.get(vidId);
+              if (!vm || vm.guest) continue;
+              const fn = vm.fileName || (vm.lanUrl ? vm.lanUrl.split('?')[0].split('/').filter(Boolean).pop() : '');
+              if (!fn) continue;
+              if (wantSet && !wantSet.has(fn)) continue;
+              loggedRepsByFile[fn] = Math.round(st.r);
+            }
+          }
+        }
+      }
       const res = await fetch(`${this.baseUrl()}/api/clips/analytics/sync`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ...(fileNames?.length ? { fileNames } : {}),
+          ...(Object.keys(loggedRepsByFile).length ? { loggedRepsByFile } : {}),
           includeLegacyPromoted: includeLegacy,
         }),
         ...(ctrl ? { signal: ctrl.signal } : {}),
@@ -1141,7 +1163,6 @@ class GymCamController {
       const payload = (await res.json()) as ClipAnalyticsSyncPayload;
       if (!payload || payload.ok === false) return { updated: 0, addedVault: 0 };
 
-      await lifts.ready;
       const plan = planAnalyticsAndLegacySync({
         payload,
         sessions: lifts.sessions,
@@ -1411,16 +1432,19 @@ class GymCamController {
     const gen = this.clipEpochFor(set.id);
     this.beginSaving(set.id, effCams[0], gen);
     try {
-      const exName = lifts.exOrStub(se.exId).name;
+      const ex = lifts.exOrStub(se.exId);
+      const exName = ex.name;
       const requestId = `set_${set.id}_${Math.round(startMs)}_${Math.round(endMs)}`;
       const body = {
         sessionId: s.camSessionId ?? s.id,
         exId: se.exId,
         exName,
+        exType: ex.type,
         setId: set.id,
         startMs,
         endMs,
         requestId,
+        ...(ex.type !== 'time' && set.r && set.r > 0 ? { loggedReps: set.r } : {}),
         camera: effCams[0],
         cameras: effCams,
         includeAudio: true,
@@ -1500,13 +1524,16 @@ class GymCamController {
     const gen = this.clipEpochFor(set.id);
     this.beginSaving(set.id, effCams[0], gen);
     try {
+      const ex = lifts.exOrStub(se.exId);
       const res = await this.postJson<ClipApiResponse>('/api/clip/auto-pr', {
         sessionId: s.camSessionId ?? s.id,
         exId: se.exId,
-        exName: lifts.exOrStub(se.exId).name,
+        exName: ex.name,
+        exType: ex.type,
         setId: set.id,
         setAtMs: atMs + this.clockOffsetMs,
         ...(prevLocalAt > 0 ? { prevSetAtMs: prevLocalAt + this.clockOffsetMs } : {}),
+        ...(ex.type !== 'time' && set.r && set.r > 0 ? { loggedReps: set.r } : {}),
         camera: effCams[0],
         cameras: effCams,
         includeAudio: true,

@@ -55,10 +55,13 @@ export interface Sheet {
   close: () => void;
 }
 
-export function openSheet(html: string, o: { full?: boolean; onClose?: () => void; onBack?: () => boolean } = {}): Sheet {
+export function openSheet(
+  html: string,
+  o: { full?: boolean; cls?: string; modalCls?: string; onClose?: () => void; onBack?: () => boolean } = {},
+): Sheet {
   const el = document.createElement('div');
-  el.className = 'modal lmodal';
-  el.innerHTML = `<div class="sheet lsheet${o.full ? ' full' : ''}" role="dialog" aria-modal="true">${html}</div>`;
+  el.className = `modal lmodal${o.modalCls ? ` ${o.modalCls}` : ''}`;
+  el.innerHTML = `<div class="sheet lsheet${o.full ? ' full' : ''}${o.cls ? ` ${o.cls}` : ''}" role="dialog" aria-modal="true">${html}</div>`;
   const body = el.firstElementChild as HTMLElement;
   let closed = false;
   let offBackdrop = () => {};

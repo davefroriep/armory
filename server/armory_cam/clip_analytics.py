@@ -129,6 +129,46 @@ def is_top_start_exercise(ex_id: str = "", ex_name: str = "") -> bool:
     return any(k in hay for k in _TOP_START_KEYS)
 
 
+def is_sidecar_suspect(
+    doc: dict[str, Any] | None,
+    *,
+    logged_reps: float | None = None,
+    ex_id: str = "",
+    ex_name: str = "",
+) -> bool:
+    """Detect stale/corrupted sidecars (impossible barbell/Smith micro-tempo or blind count mismatch)."""
+    if not isinstance(doc, dict) or str(doc.get("mode") or "") != "reps":
+        return False
+    eff_ex_id = (ex_id or str(doc.get("exId") or "")).strip()
+    eff_ex_name = (ex_name or "").strip()
+    hay = f"{eff_ex_id} {eff_ex_name}".lower()
+    method = str(doc.get("method") or "")
+
+    # Guard 1: physically impossible <0.35s half-rep tempo on compound barbell/Smith bar tracker
+    if method in ("bar_tracker:rack_barbell", "bar_tracker:smith_bar") and "calf" not in hay:
+        for key in ("avgUpSec", "avgDownSec"):
+            val = doc.get(key)
+            if val is not None:
+                try:
+                    fv = float(val)
+                    if math.isfinite(fv) and 0.0 < fv < 0.35:
+                        return True
+                except (TypeError, ValueError):
+                    pass
+
+    # Guard 2: previously blind (`loggedReps: None`) sidecar contradicted by ground-truth logged reps
+    if logged_reps is not None and math.isfinite(logged_reps) and logged_reps >= 1.0:
+        if doc.get("loggedReps") is None:
+            is_unilat = is_unilateral_exercise(eff_ex_id, eff_ex_name)
+            targets = ld._target_rep_candidates(logged_reps, is_unilateral=is_unilat) or [logged_reps]
+            det = int(doc.get("detectedReps") or 0)
+            if logged_reps <= 1.5 and det >= 3:
+                return True
+            if min(abs(det - t) for t in targets) >= 2.0:
+                return True
+    return False
+
+
 def map_station_for_clip(
     camera: str = "",
     ex_id: str = "",
@@ -470,6 +510,13 @@ def _extract_bar_tracker_reps(
     if not reps:
         return [], "", 0.0
 
+    # Reject high-frequency micro-oscillation tracker noise on compound barbell/Smith lifts
+    if station in ("rack_barbell", "smith_bar") and "calf" not in f"{ex_id} {ex_name}".lower() and len(reps) >= 4:
+        med_up = float(np.median([float(r.get("upSec") or 0.0) for r in reps]))
+        med_dn = float(np.median([float(r.get("downSec") or 0.0) for r in reps]))
+        if (med_up > 0.0 and med_up < 0.32) or (med_dn > 0.0 and med_dn < 0.32):
+            return [], "", 0.0
+
     # Unilateral 2-side recovery (e.g., Bulgarian Split Squat 10L + 10R where 1 pass locked onto side 2)
     if is_unilat and clip_dur >= 24.0:
         want_total = (2.0 * logged_reps) if (logged_reps and logged_reps >= 4) else (len(reps) * 2.0)
@@ -601,6 +648,8 @@ def _extract_pose_reps(
         best_rep = _detect_single_rep_pose(pf, times, ex_id=ex_id, ex_name=ex_name, clip_dur=clip_dur)
         if best_rep is not None:
             return [best_rep], "pose_v2:single", 0.80
+        # Never fall through into multi-rep oscillation when ground truth is a 1RM single
+        return [], "", 0.0
 
     # 3. General pose_v2 multi-rep cycles
     cyc = ld._detect_rep_cycles(
