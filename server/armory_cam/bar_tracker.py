@@ -13,6 +13,7 @@ import math
 import os
 import shutil
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Any, Iterator
@@ -34,18 +35,78 @@ STATION_ROIS: dict[str, tuple[float, float, float, float]] = _sc.get_station_roi
 STATION_FALLBACK_ROIS: dict[str, tuple[float, float, float, float]] = _sc.get_station_fallback_rois()
 
 
+def _stations_disk_sig(stations_path: str | Path | None = None) -> tuple[str, int, int]:
+    p = _sc.resolve_stations_path(stations_path)
+    try:
+        st = p.stat()
+        return (str(p), int(st.st_mtime_ns), int(st.st_size))
+    except OSError:
+        return (str(p), -1, -1)
+
+
+_STATIONS_MTIME_SIG: tuple[str, int, int] = _stations_disk_sig()
+_STATIONS_SYNC_LOCK = threading.Lock()
+
+
 def reload_station_rois(stations_path: str | Path | None = None) -> None:
     """Refresh `STATION_ROIS` and `STATION_FALLBACK_ROIS` in place from `stations.json`."""
-    STATION_ROIS.clear()
-    STATION_ROIS.update(_sc.get_station_rois(stations_path))
-    STATION_FALLBACK_ROIS.clear()
-    STATION_FALLBACK_ROIS.update(_sc.get_station_fallback_rois(stations_path))
+    global _STATIONS_MTIME_SIG
+    with _STATIONS_SYNC_LOCK:
+        STATION_ROIS.clear()
+        STATION_ROIS.update(_sc.get_station_rois(stations_path))
+        STATION_FALLBACK_ROIS.clear()
+        STATION_FALLBACK_ROIS.update(_sc.get_station_fallback_rois(stations_path))
+        if stations_path is None:
+            _STATIONS_MTIME_SIG = _stations_disk_sig()
+
+
+def _sync_station_rois_if_changed() -> None:
+    """Hot-reload `STATION_ROIS`/`STATION_FALLBACK_ROIS` when `stations.json` changes on disk."""
+    global _STATIONS_MTIME_SIG
+    sig = _stations_disk_sig()
+    if sig != _STATIONS_MTIME_SIG:
+        with _STATIONS_SYNC_LOCK:
+            if sig != _STATIONS_MTIME_SIG:
+                _STATIONS_MTIME_SIG = sig
+                STATION_ROIS.clear()
+                STATION_ROIS.update(_sc.get_station_rois())
+                STATION_FALLBACK_ROIS.clear()
+                STATION_FALLBACK_ROIS.update(_sc.get_station_fallback_rois())
+
+
+def get_effective_station_rois(
+    stations_path: str | Path | None = None,
+) -> dict[str, tuple[float, float, float, float]]:
+    """Return active station ROIs (explicit `stations_path` override or mtime-synced global dict)."""
+    if stations_path is not None:
+        return _sc.get_station_rois(stations_path)
+    _sync_station_rois_if_changed()
+    return STATION_ROIS
+
+
+def get_effective_station_fallback_rois(
+    stations_path: str | Path | None = None,
+) -> dict[str, tuple[float, float, float, float]]:
+    """Return active fallback station ROIs (explicit `stations_path` override or mtime-synced global dict)."""
+    if stations_path is not None:
+        return _sc.get_station_fallback_rois(stations_path)
+    _sync_station_rois_if_changed()
+    return STATION_FALLBACK_ROIS
 
 POSE_MODEL_DIR = Path(r"S:\ArmoryCam\models\pose")
 DEFAULT_POSE_VETO_MODEL = POSE_MODEL_DIR / "yolo11n-pose.pt"
 _REPO_POSE_MODEL = Path(__file__).resolve().parents[2] / "yolo11n-pose.pt"
 _POSE_VETO_CACHE: dict[str, Any] = {"loaded": False, "model": None, "device": "cpu", "path": ""}
 _POSE_OVERRIDE_PATH: Path | str | None = None
+_THREAD_POSE_VETO = threading.local()
+
+
+def set_thread_pose_veto_model(model: Any | None, device: str | None = None) -> tuple[Any | None, str | None]:
+    """Bind a thread-local pose veto backend override (isolates RackEngine from live DVR threads)."""
+    prev = (getattr(_THREAD_POSE_VETO, "model", None), getattr(_THREAD_POSE_VETO, "device", None))
+    _THREAD_POSE_VETO.model = model
+    _THREAD_POSE_VETO.device = device
+    return prev
 
 
 def set_pose_veto_model_override(model_path: str | Path | None) -> None:
@@ -89,6 +150,10 @@ def _resolve_pose_model_path() -> Path | str | None:
 
 def _get_pose_veto_model() -> tuple[Any | None, str]:
     """Lazy-load shared CUDA pose instance (YOLO or ONNX backend) for pull-up veto and DB wrist tracking."""
+    tl_model = getattr(_THREAD_POSE_VETO, "model", None)
+    if tl_model is not None:
+        tl_dev = str(getattr(_THREAD_POSE_VETO, "device", None) or "cpu")
+        return tl_model, tl_dev
     mpath = _resolve_pose_model_path()
     mpath_str = str(mpath) if mpath is not None else ""
     if _POSE_VETO_CACHE["loaded"] and _POSE_VETO_CACHE.get("path", "") == mpath_str:
@@ -1443,6 +1508,7 @@ def extract_equipment_track(
     window_start_sec: float = 0.0,
     window_dur_sec: float | None = None,
     axis: str | None = None,
+    stations_path: str | Path | None = None,
 ) -> dict[str, Any] | None:
     """Scan frames sequentially at native fps to extract vertical/horizontal equipment trajectory & rest/motion signals."""
     t_start = time.perf_counter()
@@ -1453,7 +1519,8 @@ def extract_equipment_track(
     if meta is None:
         return None
     fps, fw, fh, dur_est = meta
-    roi = roi_norm or STATION_ROIS.get(station, STATION_ROIS["rack_barbell"])
+    rois_map = get_effective_station_rois(stations_path)
+    roi = roi_norm or rois_map.get(station) or rois_map.get("rack_barbell") or _sc.DEFAULT_STATION_ROIS["rack_barbell"]
     eff_axis = _station_axis(station, roi, axis)
     eff_marker_mode = _station_marker_mode(station)
     min_frames = max(20, int(round(fps * 3.0)))
@@ -1670,6 +1737,7 @@ def extract_equipment_track(
         "refIndices": ref_indices,
         "refSource": ref_source,
         "markerUsed": marker_used,
+        "axis": eff_axis,
         "roiW": int(roi_w),
         "roiH": int(roi_h),
         "markerX": mx,
@@ -1707,11 +1775,12 @@ def detect_bar_lift_bounds(
         window_dur_sec=window_dur_sec,
         axis=axis,
     )
-    if trk is None and roi_norm is None and station in STATION_FALLBACK_ROIS:
+    fb_rois = get_effective_station_fallback_rois()
+    if trk is None and roi_norm is None and station in fb_rois:
         trk = extract_equipment_track(
             video_path,
             station,
-            roi_norm=STATION_FALLBACK_ROIS[station],
+            roi_norm=fb_rois[station],
             min_reps=min_reps,
             use_nvdec=use_nvdec,
             window_start_sec=window_start_sec,
@@ -2308,10 +2377,13 @@ def detect_bar_lifts_multi(
     """Two-stage streaming multi-set extractor for Landmark 2 (O(1)-RAM scan + local Landmark 1 trim)."""
     t_start = time.perf_counter()
     p = Path(video_path)
+    rois_map = get_effective_station_rois()
+    fb_rois = get_effective_station_fallback_rois()
+    default_roi = rois_map.get(station) or rois_map.get("rack_barbell") or _sc.DEFAULT_STATION_ROIS["rack_barbell"]
     empty = {
         "videoPath": str(p),
         "station": station,
-        "roiNorm": roi_norm or STATION_ROIS.get(station, STATION_ROIS["rack_barbell"]),
+        "roiNorm": roi_norm or default_roi,
         "durSec": 0.0,
         "fps": 25.0,
         "decoder": "cpu",
@@ -2327,7 +2399,7 @@ def detect_bar_lifts_multi(
         return empty
     fps, fw, fh, dur_est = meta
 
-    used_roi = roi_norm or STATION_ROIS.get(station, STATION_ROIS["rack_barbell"])
+    used_roi = roi_norm or default_roi
     stage_a = _scan_stage_a_candidates(
         p,
         station,
@@ -2343,8 +2415,8 @@ def detect_bar_lifts_multi(
         axis=axis,
         dur_est=dur_est,
     )
-    if stage_a is not None and not stage_a["candidates"] and roi_norm is None and station in STATION_FALLBACK_ROIS:
-        fb_roi = STATION_FALLBACK_ROIS[station]
+    if stage_a is not None and not stage_a["candidates"] and roi_norm is None and station in fb_rois:
+        fb_roi = fb_rois[station]
         fb_stage_a = _scan_stage_a_candidates(
             p,
             station,
@@ -2483,7 +2555,8 @@ def detect_db_rack_unracks(
     if meta is None:
         return []
     fps, fw, fh, _ = meta
-    roi = roi_norm or STATION_ROIS.get(station, STATION_ROIS["db_rack"])
+    rois_map = get_effective_station_rois()
+    roi = roi_norm or rois_map.get(station) or rois_map.get("db_rack") or _sc.DEFAULT_STATION_ROIS["db_rack"]
     x0, y0, x1, y1, crop_w, crop_h, roi_w, roi_h = _compute_roi_geometry(fw, fh, roi, target_w=120)
     stride = max(1, int(round(fps / max(0.5, float(fps_sample)))))
 
@@ -2936,9 +3009,10 @@ def detect_station_sets_for_video(
                     "markerUsed": False,
                 })
             return results
+        rois_map = get_effective_station_rois()
         unracks = detect_db_rack_unracks(
             p,
-            roi_norm=roi_norm or STATION_ROIS.get(st),
+            roi_norm=roi_norm or rois_map.get(st),
             station=st,
             window_start_sec=window_start_sec,
             window_dur_sec=window_dur_sec,
@@ -2957,7 +3031,7 @@ def detect_station_sets_for_video(
                 })
         return results
 
-    if st not in STATION_ROIS and roi_norm is None:
+    if st not in get_effective_station_rois() and roi_norm is None:
         return []
 
     bar_res = detect_bar_lifts_multi(

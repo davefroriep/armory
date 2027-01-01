@@ -490,6 +490,227 @@ class TestStorageAdapterAndRackEngineContracts(unittest.TestCase):
             self.assertEqual(r_del.status_code, 200)
             self.assertTrue(r_del.get_json()["deleted"]["clip.json"])
 
+            # Security & numeric validation on /analyze
+            store.save_file("sessions/s1/c2/clip.mp4", b"stub-mp4")
+            r_bad_be = client.post(
+                "/api/clips/rackengine/analyze",
+                json={"storageKey": "sessions/s1/c2/clip.mp4", "poseBackend": "../../evil.pt"},
+            )
+            self.assertEqual(r_bad_be.status_code, 400)
+            self.assertIn("allowedBackends", r_bad_be.get_json())
+
+            for bad_num in ("inf", "-inf", "nan", "abc", -3, True):
+                r_bad_n = client.post(
+                    "/api/clips/rackengine/analyze",
+                    json={"storageKey": "sessions/s1/c2/clip.mp4", "loggedReps": bad_num},
+                )
+                self.assertEqual(r_bad_n.status_code, 400, f"loggedReps={bad_num!r} must return 400, got {r_bad_n.status_code}")
+
+    def test_vram_lru_eviction_and_registered_backend_whitelist(self) -> None:
+        self.assertTrue(pb.is_registered_backend("yolo11n-pose"))
+        self.assertTrue(pb.is_registered_backend("yolo11x-pose.pt"))
+        self.assertTrue(pb.is_registered_backend("rfdetr_m+rtmpose-x"))
+        self.assertTrue(pb.is_registered_backend("yolox_x+vitpose-b"))
+        for bad in ("", "  ", "../../evil.pt", r"C:\Windows\foo.pt", "unknown_model.pt", "rfdetr_m/../../x"):
+            self.assertFalse(pb.is_registered_backend(bad), f"Should reject {bad!r}")
+
+        # Verify LRU eviction frees previous heavy backend BEFORE instantiating the next heavy backend
+        events: list[str] = []
+
+        class _StubBackend(pb.PoseBackend):
+            def __init__(self, name: str, kind: str) -> None:
+                super().__init__()
+                self.name = name
+                self.kind = kind
+                self.provider = "StubCUDA"
+                events.append(f"init:{name}")
+
+            def close(self) -> None:
+                events.append(f"close:{self.name}")
+
+        pb.clear_pose_backend_cache()
+        try:
+            with mock.patch.object(pb, "_resolve_max_cached_backends", return_value=2):
+                with mock.patch.object(pb, "YoloPoseBackend", side_effect=lambda p, device=None: _StubBackend(Path(p).stem, "yolo")):
+                    with mock.patch.object(pb, "OnnxTopDownPoseBackend", side_effect=lambda spec, device=None: _StubBackend(spec["name"], "onnx_topdown")):
+                        b1 = pb.get_pose_backend("yolo11n-pose")
+                        b2 = pb.get_pose_backend("rfdetr_m+rtmpose-x")
+                        b3 = pb.get_pose_backend("yolox_x+rtmpose-x")
+                        self.assertIsNotNone(b1)
+                        self.assertIsNotNone(b2)
+                        self.assertIsNotNone(b3)
+                        # Must close rfdetr_m+rtmpose-x BEFORE initializing yolox_x+rtmpose-x, keeping yolo11n-pose warm
+                        self.assertLess(events.index("close:rfdetr_m+rtmpose-x"), events.index("init:yolox_x+rtmpose-x"))
+                        cached_names = [b.name for b in pb._BACKEND_CACHE.values()]
+                        self.assertEqual(cached_names, ["yolo11n-pose", "yolox_x+rtmpose-x"])
+                        self.assertNotIn("close:yolo11n-pose", events)
+        finally:
+            pb.clear_pose_backend_cache()
+
+    def test_bar_path_geometry_validator_tail_and_thread_isolation(self) -> None:
+        # 1. Exact wrist_x + legacy torso-unscaled fallback (fixes ~5x wrist_to_sh_x magnification)
+        pfs_direct = [
+            ld.PoseFrame(t=0.0, present=True, cx=0.50, torso_cx=0.50, torso_len=0.20, wrist_x=0.54, wrist_to_sh_x=0.20, wrist_y=0.60, wrist_conf=0.9),
+            ld.PoseFrame(t=0.5, present=True, cx=0.50, torso_cx=0.50, torso_len=0.20, wrist_x=0.55, wrist_to_sh_x=0.25, wrist_y=0.45, wrist_conf=0.9),
+            ld.PoseFrame(t=1.0, present=True, cx=0.50, torso_cx=0.50, torso_len=0.20, wrist_x=0.53, wrist_to_sh_x=0.15, wrist_y=0.60, wrist_conf=0.9),
+        ]
+        bp_direct = re_mod.extract_bar_path_from_pose(pfs_direct, channel="wrist")
+        self.assertIsNotNone(bp_direct)
+        self.assertAlmostEqual(bp_direct[1]["x"], 0.55, places=3)
+
+        pfs_legacy = [
+            ld.PoseFrame(t=0.0, present=True, cx=0.50, torso_cx=0.50, torso_len=0.20, wrist_x=0.0, wrist_to_sh_x=0.20, wrist_y=0.60, wrist_conf=0.9),
+            ld.PoseFrame(t=0.5, present=True, cx=0.50, torso_cx=0.50, torso_len=0.20, wrist_x=0.0, wrist_to_sh_x=0.25, wrist_y=0.45, wrist_conf=0.9),
+            ld.PoseFrame(t=1.0, present=True, cx=0.50, torso_cx=0.50, torso_len=0.20, wrist_x=0.0, wrist_to_sh_x=0.15, wrist_y=0.60, wrist_conf=0.9),
+        ]
+        bp_legacy = re_mod.extract_bar_path_from_pose(pfs_legacy, channel="wrist")
+        self.assertIsNotNone(bp_legacy)
+        # 0.50 + 0.25 * 0.20 = 0.55 (NOT 0.75!)
+        self.assertAlmostEqual(bp_legacy[1]["x"], 0.55, places=3)
+
+        # 2. Horizontal flow axis (`chest_fly_cam`, axis='x') maps motion to x, keeping y centered
+        trk_x = {
+            "times": np.array([0.0, 0.5, 1.0]),
+            "roiNorm": (0.14, 0.14, 0.34, 0.48),
+            "roiW": 80,
+            "roiH": 100,
+            "axis": "x",
+            "markerUsed": False,
+            "yDetrend": np.array([-20.0, 0.0, 20.0]),
+        }
+        bp_x = re_mod.extract_bar_path_from_track(trk_x)
+        self.assertIsNotNone(bp_x)
+        self.assertNotAlmostEqual(bp_x[0]["x"], bp_x[2]["x"], places=3)
+        self.assertAlmostEqual(bp_x[0]["y"], bp_x[2]["y"], places=3)
+
+        # 3. Validator checks points beyond index 50 AND catches NaN/Inf/negative t/conf>1
+        good_pts = [{"t": round(i * 0.1, 3), "x": 0.5, "y": 0.5, "conf": 0.9, "source": "wrist"} for i in range(65)]
+        bad_tail = list(good_pts)
+        bad_tail[60] = {"t": 6.0, "x": 1.8, "y": 0.5, "conf": 0.9, "source": "wrist"}
+        ra_base = {"schema": re_mod.ANALYTICS_SCHEMA_ID, "v": 1, "mode": "reps", "detectedReps": 0, "reps": [], "barPath": bad_tail}
+        ok_tail, errs_tail = re_mod.validate_analytics_sidecar(ra_base)
+        self.assertFalse(ok_tail)
+        self.assertTrue(any("barPath[60].x" in e for e in errs_tail))
+
+        bad_nan = dict(ra_base, barPath=[{"t": float("nan"), "x": 0.5, "y": 0.5, "conf": 1.5, "source": "wrist"}])
+        self.assertFalse(re_mod.validate_analytics_sidecar(bad_nan)[0])
+
+        # 4. Thread-local _activate_pose_backend never hijacks concurrent threads
+        import threading
+
+        fake_active = SimpleNamespace(name="rfdetr_m+rtmpose-x", provider="ORT:CUDA")
+        other_thread_seen: dict[str, Any] = {}
+        entered = threading.Event()
+        release = threading.Event()
+
+        def _worker() -> None:
+            entered.wait(timeout=5.0)
+            other_thread_seen["ld_tl"] = ld.get_thread_pose_model()
+            other_thread_seen["bt_tl"] = getattr(bt._THREAD_POSE_VETO, "model", None)
+            release.set()
+
+        t = threading.Thread(target=_worker)
+        t.start()
+        engine = re_mod.RackEngine(pose_backend="rfdetr_m+rtmpose-x")
+        with mock.patch.object(pb, "get_pose_backend", return_value=fake_active):
+            with engine._activate_pose_backend("rfdetr_m+rtmpose-x"):
+                self.assertIs(ld.get_pose_model(), fake_active)
+                self.assertIs(bt._get_pose_veto_model()[0], fake_active)
+                entered.set()
+                release.wait(timeout=5.0)
+        t.join(timeout=5.0)
+        self.assertIsNone(other_thread_seen.get("ld_tl"))
+        self.assertIsNone(other_thread_seen.get("bt_tl"))
+        self.assertIsNone(ld.get_thread_pose_model())
+
+    def test_analyze_clip_preserves_storage_key_reuses_single_pass_and_hot_reloads_stations(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            store = sa.LocalDiskStore(root / "rackclip_sessions")
+            vkey = store.save_file("sessions/s1/c1/clip.mp4", b"fake-mp4-data")
+            vpath = store.resolve_local_path(vkey)
+
+            # Custom stations.json + hot-reload verification
+            st_file = root / "stations.json"
+            st_file.write_text(json.dumps({"stationRois": {"rack_barbell": [0.11, 0.22, 0.33, 0.88]}}), encoding="utf-8")
+            with mock.patch.dict(os.environ, {"ARMORY_STATIONS_PATH": str(st_file)}):
+                rois_1 = bt.get_effective_station_rois()
+                self.assertEqual(rois_1["rack_barbell"], (0.11, 0.22, 0.33, 0.88))
+                # Update file size/mtime on disk -> auto hot-reload without explicit reload_station_rois()
+                st_file.write_text(json.dumps({"stationRois": {"rack_barbell": [0.12, 0.23, 0.34, 0.89], "custom_pad": [0.1, 0.1, 0.5, 0.5]}}), encoding="utf-8")
+                rois_2 = bt.get_effective_station_rois()
+                self.assertEqual(rois_2["rack_barbell"], (0.12, 0.23, 0.34, 0.89))
+
+            # Single-pass artifact reuse + storageKey/url preservation with copy_video_to_store=False
+            fake_trk = {
+                "times": np.array([0.0, 0.5, 1.0, 1.5]),
+                "roiNorm": (0.14, 0.25, 0.36, 0.82),
+                "roiW": 80,
+                "roiH": 100,
+                "axis": "y",
+                "markerUsed": True,
+                "markerX": np.array([40.0, 41.0, 40.5, 40.0]),
+                "markerY": np.array([80.0, 30.0, 80.0, 30.0]),
+            }
+
+            def _fake_analyze(p, *, out_artifacts=None, **kw):
+                if out_artifacts is not None:
+                    out_artifacts["bar_track"] = fake_trk
+                return {
+                    "v": 1,
+                    "method": "bar_tracker:rack_barbell",
+                    "mode": "reps",
+                    "detectedReps": 2,
+                    "confidence": 0.94,
+                    "reps": [],
+                    "analyzedAtMs": 123456,
+                }
+
+            engine = re_mod.RackEngine(storage=store, stations_path=st_file)
+            fake_be = SimpleNamespace(name="yolo11n-pose", provider="PyTorch:cuda:0")
+            with mock.patch.object(pb, "get_pose_backend", return_value=fake_be):
+                with mock.patch.object(ca, "analyze_clip_file", side_effect=_fake_analyze):
+                    with mock.patch.object(bt, "extract_equipment_track") as mock_trk_call:
+                        res = engine.analyze_clip(
+                            vpath,
+                            clip_id="c1",
+                            session_id="s1",
+                            camera="Rack Cam",
+                            ex_id="deadlift",
+                            storage_key=vkey,
+                            include_bar_path=True,
+                            persist=True,
+                            copy_video_to_store=False,
+                        )
+                        # Zero duplicate bar_tracker decode pass!
+                        mock_trk_call.assert_not_called()
+
+            self.assertEqual(res["clip"]["media"]["storageKey"], vkey)
+            self.assertEqual(res["clip"]["media"]["url"], store.get_url(vkey))
+            self.assertEqual(res["urls"].get("video"), store.get_url(vkey))
+            self.assertEqual(len(res["analytics"]["barPath"]), 4)
+
+    def test_legacy_rep_verifier_chunks_heavy_pose_batches(self) -> None:
+        import legacy_rep_verifier as lrv
+
+        frames = [np.zeros((384, 384, 3), dtype=np.uint8) for _ in range(20)]
+        ts_raw = [i * 0.125 for i in range(20)]
+        seen_chunks: list[int] = []
+        fake_heavy = SimpleNamespace(
+            ckpt_path="yolo11x-pose.pt",
+            predict=lambda chunk, **kw: (seen_chunks.append(len(chunk)) or [_make_fake_pose_result() for _ in chunk]),
+        )
+        with tempfile.TemporaryDirectory() as td:
+            dummy = Path(td) / "dl.mp4"
+            dummy.write_bytes(b"0")
+            with mock.patch.object(lrv, "_decode_window_frames_8hz", return_value=(ts_raw, frames)):
+                with mock.patch.object(ld, "get_pose_model", return_value=fake_heavy):
+                    lrv.refine_legacy_deadlift_trim_bounds(
+                        dummy, ex_id="deadlift", start_sec=1.0, end_sec=5.0, duration_sec=10.0
+                    )
+        self.assertEqual(sum(seen_chunks), 20)
+        self.assertLessEqual(max(seen_chunks), 4, f"legacy_rep_verifier exceeded batch=4 on yolo11x: {seen_chunks}")
+
 
 if __name__ == "__main__":
     unittest.main()

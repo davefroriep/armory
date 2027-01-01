@@ -73,6 +73,32 @@ def _sanitize_id(raw: str | None, prefix: str) -> str:
     return cleaned or f"{prefix}_{uuid.uuid4().hex[:10]}"
 
 
+def _parse_optional_finite_float(
+    raw: Any,
+    field_name: str,
+    *,
+    allow_zero: bool = True,
+) -> float | None:
+    """Parse optional numeric input strictly, rejecting bool/NaN/Inf/negative garbage."""
+    if raw is None:
+        return None
+    if isinstance(raw, bool):
+        raise ValueError(f"{field_name} must be a finite number")
+    if isinstance(raw, str) and not raw.strip():
+        return None
+    try:
+        fv = float(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{field_name} must be a finite number") from exc
+    if not math.isfinite(fv):
+        raise ValueError(f"{field_name} must be a finite number")
+    if fv < 0.0:
+        raise ValueError(f"{field_name} must be >= 0")
+    if fv == 0.0 and not allow_zero:
+        return None
+    return fv
+
+
 def _probe_video_geometry(video_path: Path) -> dict[str, Any]:
     out = {"fps": 24.0, "width": 0, "height": 0, "durationSec": 0.0, "bytes": 0}
     if not video_path.is_file():
@@ -178,10 +204,15 @@ def extract_bar_path_from_track(trk: dict[str, Any] | None) -> list[dict[str, An
         return pts or None
 
     y_sig = trk.get("yDetrend")
-    if y_sig is not None and roi_h > 0:
+    if y_sig is not None and roi_h > 0 and roi_w > 0:
         arr = np.asarray(y_sig, dtype=np.float64)
-        ys = (y0 + 0.5 * rh) + (arr / roi_h) * rh
-        xs = np.full(len(arr), x0 + 0.5 * rw, dtype=np.float64)
+        axis = str(trk.get("axis") or "y").strip().lower()
+        if axis == "x":
+            xs = (x0 + 0.5 * rw) + (arr / roi_w) * rw
+            ys = np.full(len(arr), y0 + 0.5 * rh, dtype=np.float64)
+        else:
+            ys = (y0 + 0.5 * rh) + (arr / roi_h) * rh
+            xs = np.full(len(arr), x0 + 0.5 * rw, dtype=np.float64)
         pts = build_bar_path_samples(times, xs, ys, confs=np.full(len(arr), 0.75), source="flow")
         return pts or None
     return None
@@ -205,7 +236,14 @@ def extract_bar_path_from_pose(
             wc = float(getattr(pf, "wrist_conf", 0.0) or 0.0)
             if wc < 0.20:
                 continue
-            cx = float(getattr(pf, "torso_cx", 0.0) or getattr(pf, "cx", 0.5)) + float(getattr(pf, "wrist_to_sh_x", 0.0) or 0.0)
+            wx_direct = float(getattr(pf, "wrist_x", 0.0) or 0.0)
+            if wx_direct > 0.0:
+                cx = wx_direct
+            else:
+                # `wrist_to_sh_x` is normalized by `max(0.08, torso_len)` — unscale back to [0..1] screen width
+                t_len = max(0.08, float(getattr(pf, "torso_len", 0.2) or 0.2))
+                base_cx = float(getattr(pf, "torso_cx", 0.0) or getattr(pf, "cx", 0.5))
+                cx = base_cx + float(getattr(pf, "wrist_to_sh_x", 0.0) or 0.0) * t_len
             wy = float(getattr(pf, "wrist_y", 0.0) or 0.0)
             if wy <= 0.0:
                 continue
@@ -515,24 +553,34 @@ def validate_analytics_sidecar(doc: Any) -> tuple[bool, list[str]]:
                 errs.append(f"reps[{idx}] must be an object")
                 continue
             for k in ("n", "startSec", "turnSec", "endSec", "durSec", "upSec", "downSec", "pauseSec"):
-                if not isinstance(r.get(k), (int, float)):
-                    errs.append(f"reps[{idx}].{k} must be numeric")
+                v = r.get(k)
+                if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)):
+                    errs.append(f"reps[{idx}].{k} must be a finite number")
     bp = doc.get("barPath")
     if bp is not None:
         if not isinstance(bp, list):
             errs.append("barPath must be a list when provided")
         else:
-            for idx, pt in enumerate(bp[:50]):
+            for idx, pt in enumerate(bp):
                 if not isinstance(pt, dict):
                     errs.append(f"barPath[{idx}] must be an object")
                     continue
                 for k in ("t", "x", "y", "conf"):
-                    if not isinstance(pt.get(k), (int, float)):
-                        errs.append(f"barPath[{idx}].{k} must be numeric")
-                if isinstance(pt.get("x"), (int, float)) and not (0.0 <= float(pt["x"]) <= 1.0):
+                    v = pt.get(k)
+                    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)):
+                        errs.append(f"barPath[{idx}].{k} must be a finite number")
+                tv = pt.get("t")
+                if not isinstance(tv, bool) and isinstance(tv, (int, float)) and math.isfinite(float(tv)) and float(tv) < 0.0:
+                    errs.append(f"barPath[{idx}].t must be >= 0")
+                xv = pt.get("x")
+                if not isinstance(xv, bool) and isinstance(xv, (int, float)) and math.isfinite(float(xv)) and not (0.0 <= float(xv) <= 1.0):
                     errs.append(f"barPath[{idx}].x must be in [0, 1]")
-                if isinstance(pt.get("y"), (int, float)) and not (0.0 <= float(pt["y"]) <= 1.0):
+                yv = pt.get("y")
+                if not isinstance(yv, bool) and isinstance(yv, (int, float)) and math.isfinite(float(yv)) and not (0.0 <= float(yv) <= 1.0):
                     errs.append(f"barPath[{idx}].y must be in [0, 1]")
+                cv = pt.get("conf")
+                if not isinstance(cv, bool) and isinstance(cv, (int, float)) and math.isfinite(float(cv)) and not (0.0 <= float(cv) <= 1.0):
+                    errs.append(f"barPath[{idx}].conf must be in [0, 1]")
                 if pt.get("source") not in VALID_BAR_PATH_SOURCES:
                     errs.append(f"barPath[{idx}].source invalid: {pt.get('source')!r}")
     return len(errs) == 0, errs
@@ -606,20 +654,18 @@ class RackEngine:
 
     @contextmanager
     def _activate_pose_backend(self, backend_spec: str | Path | None = None) -> Iterator[pb.PoseBackend]:
-        """Temporarily bind `lift_detector` & `bar_tracker` to `backend_spec` without leaking global state."""
+        """Thread-locally bind `lift_detector` & `bar_tracker` to `backend_spec` without hijacking live DVR threads."""
         spec_name = pb.normalize_backend_name(backend_spec or self.pose_backend_spec)
         with ca._POSE_EXEC_LOCK:
             backend = pb.get_pose_backend(spec_name)
-            orig_ld_get = ld.get_pose_model
-            orig_bt_get = bt._get_pose_veto_model
             dev = "cuda:0" if "cuda" in backend.provider.lower() else "cpu"
-            ld.get_pose_model = lambda model_path=None: backend  # type: ignore[assignment]
-            bt._get_pose_veto_model = lambda: (backend, dev)  # type: ignore[assignment]
+            prev_ld = ld.set_thread_pose_model(backend)
+            prev_bt_model, prev_bt_dev = bt.set_thread_pose_veto_model(backend, dev)
             try:
                 yield backend
             finally:
-                ld.get_pose_model = orig_ld_get  # type: ignore[assignment]
-                bt._get_pose_veto_model = orig_bt_get  # type: ignore[assignment]
+                ld.set_thread_pose_model(prev_ld)
+                bt.set_thread_pose_veto_model(prev_bt_model, prev_bt_dev)
 
     def analyze_clip(
         self,
@@ -634,19 +680,24 @@ class RackEngine:
         ex_type: str = "",
         equipment: str = "other",
         set_id: str | None = None,
-        logged_reps: float | int | None = None,
-        logged_weight_lb: float | None = None,
+        logged_reps: float | int | str | None = None,
+        logged_weight_lb: float | int | str | None = None,
         zero_roi: bool = False,
         pose_backend: str | Path | None = None,
         include_bar_path: bool = True,
         include_load_seam: bool = False,
         persist: bool = False,
         copy_video_to_store: bool = False,
+        storage_key: str = "",
+        media_url: str = "",
     ) -> dict[str, Any]:
         """Analyze one clip through `RackEngine` (`RC` + `RA` + optional `RR`) with zero mutation to `clips/`."""
         p = Path(video_path)
         if not p.is_file():
             raise FileNotFoundError(f"Clip video not found: {p}")
+
+        eff_logged_reps = _parse_optional_finite_float(logged_reps, "loggedReps", allow_zero=False)
+        eff_logged_weight = _parse_optional_finite_float(logged_weight_lb, "loggedWeightLb", allow_zero=True)
 
         eff_clip_id = _sanitize_id(clip_id or p.stem, "rc")
         eff_sess_id = _sanitize_id(session_id, "sess")
@@ -668,6 +719,7 @@ class RackEngine:
             profs = ca._load_profiles_map()
             cal_profile = ca._lookup_cal_profile(profs, ex_id, ex_name, eff_cam)
 
+        artifacts: dict[str, Any] = {}
         with self._activate_pose_backend(eff_backend):
             raw_analytics = ca.analyze_clip_file(
                 p,
@@ -675,8 +727,10 @@ class RackEngine:
                 ex_name=ex_name,
                 camera=eff_cam,
                 ex_type=ex_type,
-                logged_reps=float(logged_reps) if logged_reps is not None else None,
+                logged_reps=eff_logged_reps,
                 cal_profile=cal_profile,
+                stations_path=self.stations_path,
+                out_artifacts=(artifacts if include_bar_path else None),
             )
             if raw_analytics is None:
                 raw_analytics = ca.summarize_reps_payload(
@@ -688,23 +742,29 @@ class RackEngine:
                     camera=eff_cam,
                     method="none",
                     confidence=0.0,
-                    logged_reps=float(logged_reps) if logged_reps is not None else None,
+                    logged_reps=eff_logged_reps,
                 )
 
             if include_bar_path:
                 meth = str(raw_analytics.get("method") or "")
-                if station and meth.startswith("bar_tracker:"):
+                if meth.startswith("bar_tracker:") and artifacts.get("bar_track") is not None:
+                    bar_path = extract_bar_path_from_track(artifacts["bar_track"])
+                if bar_path is None and artifacts.get("pose_frames"):
+                    pf = artifacts["pose_frames"]
+                    bar_path = extract_bar_path_from_pose(pf, channel="wrist") or extract_bar_path_from_pose(pf, channel="hip")
+                if bar_path is None and station and meth.startswith("bar_tracker:"):
                     try:
                         trk = bt.extract_equipment_track(
                             p,
                             station,
                             min_reps=1.0 if int(raw_analytics.get("detectedReps") or 0) <= 2 else 2.0,
                             use_nvdec=True,
+                            stations_path=self.stations_path,
                         )
                         bar_path = extract_bar_path_from_track(trk)
                     except Exception:
                         bar_path = None
-                if bar_path is None and geom["durationSec"] > 0.4:
+                if bar_path is None and geom["durationSec"] > 0.4 and not artifacts.get("pose_frames"):
                     try:
                         pf, _times = ca._read_pose_frames(p, sample_hz=6.0, cal_profile=cal_profile)
                         bar_path = extract_bar_path_from_pose(pf, channel="wrist") or extract_bar_path_from_pose(pf, channel="hip")
@@ -725,14 +785,21 @@ class RackEngine:
                 status="pending",
                 station=station,
                 equipment=equipment,
-                logged_weight_lb=logged_weight_lb,
+                logged_weight_lb=eff_logged_weight,
                 stations_path=self.stations_path,
             )
+
+        eff_storage_key = str(storage_key or "").strip()
+        eff_media_url = str(media_url or "").strip()
+        if eff_storage_key and not eff_media_url:
+            eff_media_url = self.storage.get_url(eff_storage_key)
 
         clip_doc = build_clip_sidecar(
             clip_id=eff_clip_id,
             session_id=eff_sess_id,
             file_name=p.name,
+            storage_key=eff_storage_key,
+            url=eff_media_url,
             source_kind=source_kind,
             camera=eff_cam,
             station=station,
@@ -748,8 +815,8 @@ class RackEngine:
             ex_id=str(analytics_doc.get("exId") or ex_id),
             ex_name=ex_name,
             set_id=set_id,
-            logged_reps=logged_reps,
-            logged_weight_lb=logged_weight_lb,
+            logged_reps=eff_logged_reps,
+            logged_weight_lb=eff_logged_weight,
             equipment=equipment,
             detector=str(analytics_doc.get("method") or "none"),
             confidence=float(analytics_doc.get("confidence") or 0.0),
@@ -794,11 +861,24 @@ class RackEngine:
         urls: dict[str, str] = {}
 
         if video_path is not None:
-            vkey = self.storage.save_file(f"{prefix}/clip.mp4", Path(video_path), content_type="video/mp4")
+            src_p = Path(video_path)
+            target_key = f"{prefix}/clip.mp4"
+            same_file = False
+            if isinstance(self.storage, LocalDiskStore):
+                try:
+                    dest_p = self.storage.resolve_local_path(target_key)
+                    same_file = dest_p.is_file() and dest_p.resolve() == src_p.resolve()
+                except Exception:
+                    same_file = False
+            vkey = target_key if same_file else self.storage.save_file(target_key, src_p, content_type="video/mp4")
             vurl = self.storage.get_url(vkey)
             clip_doc.setdefault("media", {})["storageKey"] = vkey
             clip_doc["media"]["url"] = vurl
             urls["video"] = vurl
+        else:
+            existing_url = str((clip_doc.get("media") or {}).get("url") or "").strip()
+            if existing_url:
+                urls["video"] = existing_url
 
         if analytics_doc is not None:
             ok_a, errs_a = validate_analytics_sidecar(analytics_doc)

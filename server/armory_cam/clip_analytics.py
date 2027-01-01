@@ -129,13 +129,20 @@ def is_top_start_exercise(ex_id: str = "", ex_name: str = "") -> bool:
     return any(k in hay for k in _TOP_START_KEYS)
 
 
-def map_station_for_clip(camera: str = "", ex_id: str = "", ex_name: str = "") -> str | None:
+def map_station_for_clip(
+    camera: str = "",
+    ex_id: str = "",
+    ex_name: str = "",
+    *,
+    stations_path: str | Path | None = None,
+) -> str | None:
     """Map fixed Armory camera + exercise to `bar_tracker` station ROI (None for phone/free cams)."""
     return sc.resolve_station_for_camera(
         camera=camera,
         ex_id=ex_id,
         ex_name=ex_name,
         mode="analytics",
+        path=stations_path,
     )
 
 
@@ -398,9 +405,12 @@ def _extract_bar_tracker_reps(
     logged_reps: float | None,
     is_unilat: bool,
     clip_dur: float,
+    stations_path: str | Path | None = None,
+    out_artifacts: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], str, float]:
     """Run `bar_tracker.extract_equipment_track` with unilateral 2-side recovery."""
     grav_y = station in _FIXED_GRAVITY_STATIONS
+    fb_rois = bt.get_effective_station_fallback_rois(stations_path)
 
     def _run_win(w_start: float = 0.0, w_dur: float | None = None, min_r: float = 2.0) -> list[dict[str, Any]]:
         trk = bt.extract_equipment_track(
@@ -410,19 +420,23 @@ def _extract_bar_tracker_reps(
             use_nvdec=True,
             window_start_sec=w_start,
             window_dur_sec=w_dur,
+            stations_path=stations_path,
         )
-        if (trk is None or not trk.get("extrema")) and station in bt.STATION_FALLBACK_ROIS:
+        if (trk is None or not trk.get("extrema")) and station in fb_rois:
             trk = bt.extract_equipment_track(
                 video_path,
                 station,
-                roi_norm=bt.STATION_FALLBACK_ROIS[station],
+                roi_norm=fb_rois[station],
                 min_reps=min_r,
                 use_nvdec=True,
                 window_start_sec=w_start,
                 window_dur_sec=w_dur,
+                stations_path=stations_path,
             )
         if not trk or not trk.get("extrema"):
             return []
+        if out_artifacts is not None and w_start == 0.0 and w_dur is None:
+            out_artifacts["bar_track"] = trk
         ext = list(trk["extrema"])
         times = np.asarray(trk["times"], dtype=np.float64)
         raw_y = trk.get("yDetrend")
@@ -543,12 +557,15 @@ def _extract_pose_reps(
     is_unilat: bool,
     clip_dur: float,
     cal_profile: dict[str, Any] | None = None,
+    out_artifacts: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], str, float]:
     """Run YOLO11-Pose kinematics (`pose_situp`, `pose_v2`, or single-rep 1RM pulse)."""
     ex_low = f"{ex_id} {ex_name}".lower()
     is_situp = "leg machine" in (camera or "").lower() or any(w in ex_low for w in _SITUP_KEYS)
     sample_hz = 6.0 if (logged_reps is not None and logged_reps <= 2) else 5.0
     pf, times = _read_pose_frames(video_path, sample_hz=sample_hz, cal_profile=cal_profile)
+    if out_artifacts is not None:
+        out_artifacts["pose_frames"] = pf
     if len(pf) < 6:
         return [], "", 0.0
 
@@ -932,6 +949,8 @@ def analyze_clip_file(
     ex_type: str = "",
     logged_reps: float | None = None,
     cal_profile: dict[str, Any] | None = None,
+    stations_path: str | Path | None = None,
+    out_artifacts: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Run unified per-rep kinematics extraction on one saved MP4 clip."""
     p = Path(mp4_path)
@@ -963,7 +982,7 @@ def analyze_clip_file(
             is_unilat=False,
         )
 
-    station = map_station_for_clip(eff_cam, eff_ex_id, eff_ex_name)
+    station = map_station_for_clip(eff_cam, eff_ex_id, eff_ex_name, stations_path=stations_path)
     is_situp = station == "leg_machine" or any(w in f"{eff_ex_id} {eff_ex_name}".lower() for w in _SITUP_KEYS)
     reps_bar: list[dict[str, Any]] = []
     meth_bar = ""
@@ -980,6 +999,8 @@ def analyze_clip_file(
                 logged_reps=logged_reps,
                 is_unilat=is_unilat,
                 clip_dur=dur,
+                stations_path=stations_path,
+                out_artifacts=out_artifacts,
             )
         except Exception:
             reps_bar, meth_bar, conf_bar = [], "", 0.0
@@ -1011,6 +1032,7 @@ def analyze_clip_file(
                     is_unilat=is_unilat,
                     clip_dur=dur,
                     cal_profile=cal_profile,
+                    out_artifacts=out_artifacts,
                 )
         except Exception:
             reps_pose, meth_pose, conf_pose = [], "", 0.0

@@ -25670,18 +25670,41 @@ def create_app(service: ArmoryCamService) -> Flask:
     @app.post("/api/clips/rackengine/analyze")
     @app.post("/api/rackclip/analyze")
     def rackengine_analyze() -> Response:
+        try:
+            from . import pose_backends as _pb
+            from . import storage_adapter as _sa_mod
+        except ImportError:
+            import pose_backends as _pb  # type: ignore[no-redef]
+            import storage_adapter as _sa_mod  # type: ignore[no-redef]
         body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return jsonify({"ok": False, "error": "Request body must be a JSON object"}), 400
         engine, store = _get_rack_engine()
         storage_key = str(body.get("storageKey") or "").strip()
         lan_url = str(body.get("lanUrl") or "").strip()
         file_name = str(body.get("fileName") or "").strip()
+        req_backend = body.get("poseBackend")
+        if req_backend is not None and str(req_backend).strip():
+            if not _pb.is_registered_backend(str(req_backend).strip()):
+                return jsonify({
+                    "ok": False,
+                    "error": f"Unknown poseBackend: {req_backend!r}",
+                    "allowedBackends": sorted(_pb.BACKEND_REGISTRY.keys()),
+                }), 400
+            req_backend = _pb.normalize_backend_name(str(req_backend).strip())
+        else:
+            req_backend = None
 
         video_path: Path | None = None
+        norm_storage_key = ""
+        resolved_media_url = ""
         if storage_key:
             try:
-                cand = store.resolve_local_path(storage_key)
+                norm_storage_key = _sa_mod.normalize_storage_key(storage_key)
+                cand = store.resolve_local_path(norm_storage_key)
                 if cand.is_file():
                     video_path = cand
+                    resolved_media_url = store.get_url(norm_storage_key)
             except ValueError as exc:
                 return jsonify({"ok": False, "error": str(exc)}), 400
         elif lan_url or file_name:
@@ -25689,6 +25712,8 @@ def create_app(service: ArmoryCamService) -> Flask:
             if resolved is None:
                 return jsonify({"ok": False, "error": err_msg or "Clip not found"}), err_code
             video_path = resolved
+            if lan_url:
+                resolved_media_url = lan_url
         else:
             return jsonify({"ok": False, "error": "Provide storageKey, lanUrl, or fileName"}), 400
 
@@ -25710,11 +25735,13 @@ def create_app(service: ArmoryCamService) -> Flask:
                 logged_reps=body.get("loggedReps"),
                 logged_weight_lb=body.get("loggedWeightLb"),
                 zero_roi=bool(body.get("zeroRoi", False)),
-                pose_backend=body.get("poseBackend"),
+                pose_backend=req_backend,
                 include_bar_path=bool(body.get("includeBarPath", True)),
                 include_load_seam=bool(body.get("includeLoadSeam", False)),
                 persist=bool(body.get("persist", False)),
                 copy_video_to_store=bool(body.get("copyVideoToStore", False)),
+                storage_key=norm_storage_key,
+                media_url=resolved_media_url,
             )
             return jsonify({"ok": True, **res})
         except ValueError as exc:

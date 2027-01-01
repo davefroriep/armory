@@ -68,10 +68,24 @@ class PoseFrame:
     wrist_spread: float = 0.0
     wrist_conf: float = 0.0
     torso_cx: float = 0.0
+    wrist_x: float = 0.0
 
 
 _MODEL_LOCK = threading.Lock()
 _MODEL_CACHE: dict[str, Any] = {}
+_THREAD_POSE_STATE = threading.local()
+
+
+def set_thread_pose_model(model: Any | None) -> Any | None:
+    """Bind a thread-local pose backend override (isolates RackEngine from live DVR threads)."""
+    prev = getattr(_THREAD_POSE_STATE, "model", None)
+    _THREAD_POSE_STATE.model = model
+    return prev
+
+
+def get_thread_pose_model() -> Any | None:
+    """Return active thread-local pose model override, or None if unset."""
+    return getattr(_THREAD_POSE_STATE, "model", None)
 
 
 def resolve_pose_model_path(model_path: str | Path | None = None) -> Path:
@@ -142,6 +156,10 @@ def _resolve_pose_device() -> str:
 
 def get_pose_model(model_path: str | Path | None = None) -> Any:
     """Lazy-load and cache the active pose backend (`yolo11n-pose.pt` default or ONNX stack)."""
+    if model_path is None:
+        tl_model = get_thread_pose_model()
+        if tl_model is not None:
+            return tl_model
     raw_spec = (
         model_path
         if model_path is not None
@@ -537,6 +555,7 @@ def extract_pose_frames(
             torso_cx = hp[0] / max(1, fw)
         else:
             torso_cx = cx
+        wrist_x = (wr[0] / max(1, fw)) if wr is not None else torso_cx
         ankle_x = (ak[0] / max(1, fw)) if ak is not None else cx
         ankle_y = (ak[1] / max(1, fh)) if ak is not None else (y1 / max(1, fh))
         hip_ankle_dy = max(0.0, ankle_y - hip_y)
@@ -591,6 +610,7 @@ def extract_pose_frames(
                 wrist_spread=wrist_spread,
                 wrist_conf=wrist_conf,
                 torso_cx=torso_cx,
+                wrist_x=wrist_x,
             )
         )
 

@@ -26,11 +26,13 @@ try:
     from . import legacy_pipeline as lp
     from . import legacy_takeout_pull as ltp
     from . import lift_detector as ld
+    from . import pose_backends as pb
 except ImportError:
     import gemini_video_referee as gvr  # type: ignore
     import legacy_pipeline as lp  # type: ignore
     import legacy_takeout_pull as ltp  # type: ignore
     import lift_detector as ld  # type: ignore
+    import pose_backends as pb  # type: ignore
 
 DEFAULT_ARMORY_CLIPS_ROOT = Path(r"S:\ArmoryCam\clips")
 DEFAULT_DRIVE_CLIPS_ROOT = Path(r"J:\My Drive\Backups\ArmoryFit Backup\Clips")
@@ -1198,34 +1200,41 @@ def refine_legacy_deadlift_trim_bounds(
     hip_l: list[float] = []
     wr_l: list[float] = []
 
-    batch_sz = 16
-    for off in range(0, len(frames), batch_sz):
-        chunk = frames[off : off + batch_sz]
-        preds = model.predict(chunk, imgsz=384, conf=0.25, verbose=False, device=device)
-        for j, res in enumerate(preds):
-            t_cur = ts_raw[off + j]
-            if res.keypoints is None or len(res.keypoints.data) == 0 or res.boxes is None or len(res.boxes.xyxy) == 0:
-                continue
-            boxes = res.boxes.xyxy.cpu().numpy()
-            areas = (boxes[:, 2] - boxes[:, 0]) * (boxes[:, 3] - boxes[:, 1])
-            pi = int(np.argmax(areas))
-            kp = res.keypoints.data[pi].cpu().numpy()
-            h_img = 384.0
+    batch_sz = pb.resolve_pose_batch_size(model, default_batch=8)
+    preds = pb.predict_pose_chunked(
+        model,
+        frames,
+        imgsz=384,
+        conf=0.25,
+        half=False,
+        verbose=False,
+        device=device,
+        batch_size=batch_sz,
+    )
+    for j, res in enumerate(preds):
+        t_cur = ts_raw[j]
+        if res.keypoints is None or len(res.keypoints.data) == 0 or res.boxes is None or len(res.boxes.xyxy) == 0:
+            continue
+        boxes = res.boxes.xyxy.cpu().numpy()
+        areas = (boxes[:, 2] - boxes[:, 0]) * (boxes[:, 3] - boxes[:, 1])
+        pi = int(np.argmax(areas))
+        kp = res.keypoints.data[pi].cpu().numpy()
+        h_img = 384.0
 
-            def _my(idxs: tuple[int, int]) -> float:
-                ys = [float(kp[idx, 1]) / h_img for idx in idxs if float(kp[idx, 2]) > 0.25]
-                return float(np.mean(ys)) if ys else float("nan")
+        def _my(idxs: tuple[int, int]) -> float:
+            ys = [float(kp[idx, 1]) / h_img for idx in idxs if float(kp[idx, 2]) > 0.25]
+            return float(np.mean(ys)) if ys else float("nan")
 
-            sh_y = _my((5, 6))
-            hip_y = _my((11, 12))
-            wr_y = _my((9, 10))
-            # Clamp post-set raised arms/celebrations: deadlift wrists never rise above shoulders
-            if np.isfinite(wr_y) and np.isfinite(sh_y) and wr_y < sh_y:
-                wr_y = sh_y + 0.05
-            ts_l.append(t_cur)
-            sh_l.append(sh_y)
-            hip_l.append(hip_y)
-            wr_l.append(wr_y)
+        sh_y = _my((5, 6))
+        hip_y = _my((11, 12))
+        wr_y = _my((9, 10))
+        # Clamp post-set raised arms/celebrations: deadlift wrists never rise above shoulders
+        if np.isfinite(wr_y) and np.isfinite(sh_y) and wr_y < sh_y:
+            wr_y = sh_y + 0.05
+        ts_l.append(t_cur)
+        sh_l.append(sh_y)
+        hip_l.append(hip_y)
+        wr_l.append(wr_y)
 
     if len(ts_l) < 8:
         fb_s = max(0.0, round(s2_s - 2.0, 2)) if (s2_s > 0.5 and (s2_e - s2_s) < 7.0) else round(s2_s, 2)

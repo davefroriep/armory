@@ -20,10 +20,12 @@ and Ultralytics-compatible `.boxes` / `.keypoints` shims so `lift_detector.py`,
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import gc
 import os
 from pathlib import Path
 import shutil
+import site
 import threading
 import time
 from typing import Any, Sequence
@@ -51,9 +53,14 @@ ORT_CUDA_PROVIDER_OPTIONS: dict[str, Any] = {
     "arena_extend_strategy": "kSameAsRequested",
 }
 
-HEAVY_YOLO_TOKENS: tuple[str, ...] = ("11x", "11l", "26l")
+HEAVY_YOLO_TOKENS: tuple[str, ...] = ("11x", "11l", "26l", "26x")
 STANDARD_POSE_BATCH_SIZE = 8
 HEAVY_POSE_BATCH_SIZE = 4
+
+_CUDA_DLL_LOCK = threading.Lock()
+_CUDA_DLL_READY = False
+_CUDA_DLL_HANDLES: list[Any] = []
+_CUDA_DLL_REGISTERED: set[str] = set()
 
 _YOLOX_X_FILENAME = "yolox_x_8xb8-300e_humanart-a39d44ed.onnx"
 _RTMPOSE_X_FILENAME = "rtmpose-x_simcc-body7_pt-body7_700e-384x288-71d7b7e9_20230629.onnx"
@@ -562,59 +569,16 @@ class YoloPoseBackend(PoseBackend):
             return tmp
         return YOLO(str(target))
 
-    def infer_batch(
+    def _run_predict(
         self,
-        frames_bgr: Sequence[np.ndarray],
+        imgs: list[np.ndarray],
         *,
         imgsz: int | None = None,
         conf: float | None = None,
         device: str | None = None,
-    ) -> list[PoseDetectionResult]:
-        imgs = list(frames_bgr)
-        if not imgs:
-            return []
-        dev = device or self._device
-        bs = self.max_batch
-        out: list[PoseDetectionResult] = []
-        t0 = time.perf_counter()
-        with self._lock:
-            for i0 in range(0, len(imgs), bs):
-                chunk = imgs[i0 : i0 + bs]
-                kw: dict[str, Any] = {"device": dev, "half": False, "verbose": False}
-                if imgsz is not None:
-                    kw["imgsz"] = int(imgsz)
-                if conf is not None:
-                    kw["conf"] = float(conf)
-                try:
-                    raw_res = self._model.predict(chunk, **kw)
-                except Exception:
-                    if dev != "cpu":
-                        dev = "cpu"
-                        cpu_kw = {k: v for k, v in kw.items() if k != "half"}
-                        cpu_kw["device"] = "cpu"
-                        raw_res = self._model.predict(chunk, **cpu_kw)
-                    else:
-                        raise
-                for r in raw_res:
-                    out.append(PoseDetectionResult.from_ultralytics(r))
-        self.infer_sec += time.perf_counter() - t0
-        self.infer_frames += len(imgs)
-        return out
-
-    def predict(
-        self,
-        source: Any,
-        *,
-        imgsz: int | None = None,
-        conf: float | None = None,
-        device: str | None = None,
-        half: bool = False,
         verbose: bool = False,
         batch_size: int | None = None,
-        **kwargs: Any,
     ) -> list[PoseDetectionResult]:
-        is_single = isinstance(source, np.ndarray)
-        imgs = [source] if is_single else list(source)
         if not imgs:
             return []
         bs = self.max_batch if batch_size is None else max(1, min(int(batch_size), self.max_batch))
@@ -622,6 +586,8 @@ class YoloPoseBackend(PoseBackend):
         out: list[PoseDetectionResult] = []
         t0 = time.perf_counter()
         with self._lock:
+            if self._model is None:
+                self._model = self._load_ultralytics(self.model_path)
             for i0 in range(0, len(imgs), bs):
                 chunk = imgs[i0 : i0 + bs]
                 # GTX 1650 (Turing) produces NaN/0 detections with half=True; keep FP32
@@ -646,6 +612,45 @@ class YoloPoseBackend(PoseBackend):
         self.infer_frames += len(imgs)
         return out
 
+    def infer_batch(
+        self,
+        frames_bgr: Sequence[np.ndarray],
+        *,
+        imgsz: int | None = None,
+        conf: float | None = None,
+        device: str | None = None,
+    ) -> list[PoseDetectionResult]:
+        return self._run_predict(
+            list(frames_bgr),
+            imgsz=imgsz,
+            conf=conf,
+            device=device,
+            verbose=False,
+        )
+
+    def predict(
+        self,
+        source: Any,
+        *,
+        imgsz: int | None = None,
+        conf: float | None = None,
+        device: str | None = None,
+        half: bool = False,
+        verbose: bool = False,
+        batch_size: int | None = None,
+        **kwargs: Any,
+    ) -> list[PoseDetectionResult]:
+        is_single = isinstance(source, np.ndarray)
+        imgs = [source] if is_single else list(source)
+        return self._run_predict(
+            imgs,
+            imgsz=imgsz,
+            conf=conf,
+            device=device,
+            verbose=verbose,
+            batch_size=batch_size,
+        )
+
     def close(self) -> None:
         with self._lock:
             self._model = None
@@ -659,6 +664,67 @@ class YoloPoseBackend(PoseBackend):
             pass
 
 
+def _ensure_ort_cuda_dlls() -> list[str]:
+    """Register CUDA 12 / cuDNN 9 DLL directories so cold-start ONNX Runtime binds CUDA without importing torch."""
+    global _CUDA_DLL_READY
+    with _CUDA_DLL_LOCK:
+        if _CUDA_DLL_READY:
+            return sorted(_CUDA_DLL_REGISTERED)
+        roots: list[str] = []
+        try:
+            u = site.getusersitepackages()
+            if u:
+                roots.append(str(u))
+        except Exception:
+            pass
+        try:
+            roots.extend(str(p) for p in site.getsitepackages())
+        except Exception:
+            pass
+
+        cand_dirs: list[Path] = []
+        for root in dict.fromkeys(roots):
+            rp = Path(root)
+            nv = rp / "nvidia"
+            if nv.is_dir():
+                for bin_dir in sorted(nv.glob("*/bin")):
+                    if bin_dir.is_dir():
+                        cand_dirs.append(bin_dir)
+            torch_lib = rp / "torch" / "lib"
+            if torch_lib.is_dir():
+                cand_dirs.append(torch_lib)
+
+        path_parts = os.environ.get("PATH", "").split(os.pathsep) if os.environ.get("PATH") else []
+        for d in cand_dirs:
+            s_dir = str(d)
+            if s_dir not in _CUDA_DLL_REGISTERED:
+                _CUDA_DLL_REGISTERED.add(s_dir)
+                if hasattr(os, "add_dll_directory"):
+                    try:
+                        _CUDA_DLL_HANDLES.append(os.add_dll_directory(s_dir))
+                    except OSError:
+                        pass
+            if s_dir not in path_parts:
+                path_parts.insert(0, s_dir)
+        if path_parts:
+            os.environ["PATH"] = os.pathsep.join(path_parts)
+
+        try:
+            import onnxruntime as ort  # type: ignore
+
+            preload = getattr(ort, "preload_dlls", None)
+            if callable(preload):
+                try:
+                    preload(cuda=True, cudnn=True)
+                except TypeError:
+                    preload()
+        except Exception:
+            pass
+
+        _CUDA_DLL_READY = True
+        return sorted(_CUDA_DLL_REGISTERED)
+
+
 def build_ort_providers(device: str | None = None) -> list[Any]:
     """Return verified ONNX Runtime provider list (`CUDAExecutionProvider` w/ `kSameAsRequested` + CPU)."""
     if device is not None and str(device).strip().lower() == "cpu":
@@ -670,6 +736,8 @@ def build_ort_providers(device: str | None = None) -> list[Any]:
 
 
 def _make_ort_session(onnx_path: str | Path, *, device: str | None = None) -> Any:
+    if device is None or str(device).strip().lower() != "cpu":
+        _ensure_ort_cuda_dlls()
     import onnxruntime as ort  # type: ignore
 
     p = Path(onnx_path)
@@ -857,77 +925,71 @@ class OnnxTopDownPoseBackend(PoseBackend):
         self.det_path = det_path
         self.pose_path = pose_path
 
+        self._device_pref = device
         self._lock = threading.Lock()
+        self._init_sessions(device=device)
+
+    def _init_sessions(self, *, device: str | None = None) -> None:
         self.det = _make_det_tool(
             self.det_type,
-            det_path,
-            tuple(spec["det_size"]),
+            self.det_path,
+            tuple(self.spec["det_size"]),
             det_rgb=self.det_rgb,
             device=device,
         )
         self.pose = _make_pose_tool(
             self.pose_type,
-            pose_path,
-            tuple(spec["pose_size"]),
+            self.pose_path,
+            tuple(self.spec["pose_size"]),
             pose_rgb=self.pose_rgb,
             device=device,
         )
         self.provider = f"ORT:{self.det._prov}+{self.pose._prov}"
 
-    def infer_batch(
+    def _run_topdown_locked(
         self,
-        frames_bgr: Sequence[np.ndarray],
+        imgs: list[np.ndarray],
         *,
-        imgsz: int | None = 480,
-        conf: float | None = 0.14,
-        device: str | None = None,
+        det_thr: float,
+        bs: int,
     ) -> list[PoseDetectionResult]:
-        imgs = list(frames_bgr)
-        if not imgs:
-            return []
-        eff_conf = 0.14 if conf is None else float(conf)
-        det_thr = 0.30 if self.det_type == "rfdetr" else max(0.22, eff_conf)
-        results: list[PoseDetectionResult] = []
-        t_start = time.perf_counter()
-
         all_boxes: list[np.ndarray] = []
         all_scores: list[np.ndarray] = []
         crop_inputs: list[np.ndarray] = []
         crop_meta: list[tuple[int, np.ndarray, np.ndarray]] = []
 
-        with self._lock:
-            td0 = time.perf_counter()
-            for fi, img_bgr in enumerate(imgs):
-                boxes, scores = self.det._detect_fn(img_bgr, conf_thr=det_thr)
-                if len(boxes) > self.max_persons_per_frame:
-                    order = np.argsort(-scores)[: self.max_persons_per_frame]
-                    boxes = boxes[order]
-                    scores = scores[order]
-                all_boxes.append(boxes)
-                all_scores.append(scores)
-                if len(boxes) > 0:
-                    img_pose = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB) if self.pose._rgb else img_bgr
-                    for b in boxes:
-                        rimg, ctr, scl = self.pose.preprocess(img_pose, b)
-                        crop_inputs.append(np.ascontiguousarray(rimg.transpose(2, 0, 1), dtype=np.float32))
-                        crop_meta.append((fi, ctr, scl))
-            self.det_sec += time.perf_counter() - td0
+        td0 = time.perf_counter()
+        for fi, img_bgr in enumerate(imgs):
+            boxes, scores = self.det._detect_fn(img_bgr, conf_thr=det_thr)
+            if len(boxes) > self.max_persons_per_frame:
+                order = np.argsort(-scores)[: self.max_persons_per_frame]
+                boxes = boxes[order]
+                scores = scores[order]
+            all_boxes.append(boxes)
+            all_scores.append(scores)
+            if len(boxes) > 0:
+                img_pose = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB) if self.pose._rgb else img_bgr
+                for b in boxes:
+                    rimg, ctr, scl = self.pose.preprocess(img_pose, b)
+                    crop_inputs.append(np.ascontiguousarray(rimg.transpose(2, 0, 1), dtype=np.float32))
+                    crop_meta.append((fi, ctr, scl))
+        self.det_sec += time.perf_counter() - td0
 
-            per_frame_kxy: list[list[np.ndarray]] = [[] for _ in imgs]
-            per_frame_kcf: list[list[np.ndarray]] = [[] for _ in imgs]
-            tp0 = time.perf_counter()
-            bs = self.max_batch
-            for c0 in range(0, len(crop_inputs), bs):
-                batch_arr = np.stack(crop_inputs[c0 : c0 + bs], axis=0)
-                outs = self.pose.session.run(self.pose._out_names, {self.pose._in_name: batch_arr})
-                for j in range(batch_arr.shape[0]):
-                    fi, ctr, scl = crop_meta[c0 + j]
-                    single_outs = [o[j : j + 1] for o in outs]
-                    kpts, sc = self.pose.postprocess(single_outs, ctr, scl)
-                    per_frame_kxy[fi].append(kpts[0])
-                    per_frame_kcf[fi].append(sc[0])
-            self.pose_sec += time.perf_counter() - tp0
+        per_frame_kxy: list[list[np.ndarray]] = [[] for _ in imgs]
+        per_frame_kcf: list[list[np.ndarray]] = [[] for _ in imgs]
+        tp0 = time.perf_counter()
+        for c0 in range(0, len(crop_inputs), bs):
+            batch_arr = np.stack(crop_inputs[c0 : c0 + bs], axis=0)
+            outs = self.pose.session.run(self.pose._out_names, {self.pose._in_name: batch_arr})
+            for j in range(batch_arr.shape[0]):
+                fi, ctr, scl = crop_meta[c0 + j]
+                single_outs = [o[j : j + 1] for o in outs]
+                kpts, sc = self.pose.postprocess(single_outs, ctr, scl)
+                per_frame_kxy[fi].append(kpts[0])
+                per_frame_kcf[fi].append(sc[0])
+        self.pose_sec += time.perf_counter() - tp0
 
+        results: list[PoseDetectionResult] = []
         for fi in range(len(imgs)):
             b = all_boxes[fi]
             s = all_scores[fi]
@@ -942,10 +1004,58 @@ class OnnxTopDownPoseBackend(PoseBackend):
                         np.stack(per_frame_kcf[fi], axis=0),
                     )
                 )
+        return results
+
+    def infer_batch(
+        self,
+        frames_bgr: Sequence[np.ndarray],
+        *,
+        imgsz: int | None = 480,
+        conf: float | None = 0.14,
+        device: str | None = None,
+        batch_size: int | None = None,
+    ) -> list[PoseDetectionResult]:
+        imgs = list(frames_bgr)
+        if not imgs:
+            return []
+        eff_conf = 0.14 if conf is None else float(conf)
+        det_thr = 0.30 if self.det_type == "rfdetr" else max(0.22, eff_conf)
+        bs = self.max_batch if batch_size is None else max(1, min(int(batch_size), self.max_batch))
+        t_start = time.perf_counter()
+
+        with self._lock:
+            if self.det is None or self.pose is None:
+                self._init_sessions(device=device or self._device_pref)
+            elif device is not None and str(device).strip().lower() == "cpu" and "CUDA" in self.provider:
+                self._init_sessions(device="cpu")
+            try:
+                results = self._run_topdown_locked(imgs, det_thr=det_thr, bs=bs)
+            except Exception:
+                if "CUDA" in self.provider:
+                    self._init_sessions(device="cpu")
+                    results = self._run_topdown_locked(imgs, det_thr=det_thr, bs=bs)
+                else:
+                    raise
 
         self.infer_sec += time.perf_counter() - t_start
         self.infer_frames += len(imgs)
         return results
+
+    def predict(
+        self,
+        source: Any,
+        *,
+        imgsz: int | None = None,
+        conf: float | None = None,
+        device: str | None = None,
+        half: bool = False,
+        verbose: bool = False,
+        batch_size: int | None = None,
+        **kwargs: Any,
+    ) -> list[PoseDetectionResult]:
+        is_single = isinstance(source, np.ndarray)
+        imgs = [source] if is_single else list(source)
+        return self.infer_batch(imgs, imgsz=imgsz, conf=conf, device=device, batch_size=batch_size)
 
     def close(self) -> None:
         with self._lock:
@@ -975,8 +1085,71 @@ class OnnxTopDownPoseBackend(PoseBackend):
 # Spec resolution, factory & process cache
 # ---------------------------------------------------------------------------
 
-_BACKEND_LOCK = threading.Lock()
-_BACKEND_CACHE: dict[str, PoseBackend] = {}
+_BACKEND_LOCK = threading.RLock()
+_BACKEND_CACHE: OrderedDict[str, PoseBackend] = OrderedDict()
+_DEFAULT_LOW_VRAM_CACHE_MAX = 2
+_DEFAULT_HIGH_VRAM_CACHE_MAX = 4
+
+
+def _resolve_max_cached_backends() -> int:
+    """Return VRAM-safe LRU backend cap (`2` on <=6 GB GPUs like GTX 1650, `4` on >=10 GB GPUs)."""
+    env_raw = os.environ.get("ARMORY_POSE_CACHE_MAX", "").strip()
+    if env_raw:
+        try:
+            return max(1, int(env_raw))
+        except ValueError:
+            pass
+    try:
+        import torch  # type: ignore
+
+        if torch.cuda.is_available():
+            total_b = int(torch.cuda.get_device_properties(0).total_memory)
+            if total_b >= 10 * 1024 * 1024 * 1024:
+                return _DEFAULT_HIGH_VRAM_CACHE_MAX
+    except Exception:
+        pass
+    return _DEFAULT_LOW_VRAM_CACHE_MAX
+
+
+def _is_heavy_backend(entry: dict[str, Any] | PoseBackend) -> bool:
+    if isinstance(entry, PoseBackend):
+        return entry.kind == "onnx_topdown" or entry.name != "yolo11n-pose"
+    return entry.get("kind") == "onnx_topdown" or str(entry.get("name") or "") != "yolo11n-pose"
+
+
+def _evict_cache_locked(max_keep: int, *, incoming_heavy: bool = False) -> None:
+    """Evict LRU cached backends down to `max_keep` (keeping <=1 heavy/ONNX resident on <=6 GB GPUs)."""
+    evicted: list[PoseBackend] = []
+    # On <=6 GB GPUs (max_keep <= 1 before adding incoming heavy), never hold 2 heavy/ONNX models simultaneously
+    if incoming_heavy and _resolve_max_cached_backends() <= _DEFAULT_LOW_VRAM_CACHE_MAX:
+        for k in list(_BACKEND_CACHE.keys()):
+            b = _BACKEND_CACHE[k]
+            if _is_heavy_backend(b):
+                evicted.append(_BACKEND_CACHE.pop(k))
+    while len(_BACKEND_CACHE) > max(0, max_keep):
+        victim_key: str | None = None
+        for k, b in _BACKEND_CACHE.items():
+            if b.name != "yolo11n-pose":
+                victim_key = k
+                break
+        if victim_key is None:
+            victim_key = next(iter(_BACKEND_CACHE))
+        evicted.append(_BACKEND_CACHE.pop(victim_key))
+
+    for b in evicted:
+        try:
+            b.close()
+        except Exception:
+            pass
+    if evicted:
+        gc.collect()
+        try:
+            import torch  # type: ignore
+
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
 
 
 def normalize_backend_name(spec: str | Path | None = None) -> str:
@@ -993,6 +1166,17 @@ def normalize_backend_name(spec: str | Path | None = None) -> str:
     if base_low in _ALIASES and not Path(raw).is_absolute():
         return _ALIASES[base_low]
     return raw
+
+
+def is_registered_backend(spec: str | Path | None) -> bool:
+    """True only when `spec` resolves to a known registered backend in `BACKEND_REGISTRY` (HTTP API whitelist)."""
+    if spec is None or not str(spec).strip():
+        return False
+    raw = str(spec).strip()
+    if any(sep in raw for sep in ("/", "\\", "..", "\x00")):
+        return False
+    norm = _ALIASES.get(raw.lower(), raw)
+    return norm in BACKEND_REGISTRY
 
 
 def is_onnx_backend_spec(spec: str | Path | None) -> bool:
@@ -1039,26 +1223,38 @@ def get_pose_backend(
     device: str | None = None,
     use_cache: bool = True,
 ) -> PoseBackend:
-    """Instantiate (or return cached) `PoseBackend` for Ultralytics YOLO or Apache-2.0 ONNX."""
+    """Instantiate (or return LRU-cached) `PoseBackend` for Ultralytics YOLO or Apache-2.0 ONNX."""
     resolved = resolve_backend_spec(spec)
     cache_key = f"{resolved['kind']}|{resolved.get('path') or resolved['name']}|{device or 'auto'}"
-    if use_cache:
-        with _BACKEND_LOCK:
-            cached = _BACKEND_CACHE.get(cache_key)
-            if cached is not None:
-                return cached
-
-    if resolved["kind"] == "yolo":
-        backend: PoseBackend = YoloPoseBackend(resolved["path"], device=device)
-    elif resolved["kind"] == "onnx_topdown":
-        backend = OnnxTopDownPoseBackend(resolved, device=device)
-    else:
+    if not use_cache:
+        if resolved["kind"] == "yolo":
+            return YoloPoseBackend(resolved["path"], device=device)
+        if resolved["kind"] == "onnx_topdown":
+            return OnnxTopDownPoseBackend(resolved, device=device)
         raise ValueError(f"Unsupported pose backend kind={resolved.get('kind')}")
 
-    if use_cache:
-        with _BACKEND_LOCK:
-            _BACKEND_CACHE[cache_key] = backend
-    return backend
+    with _BACKEND_LOCK:
+        cached = _BACKEND_CACHE.get(cache_key)
+        if cached is not None:
+            _BACKEND_CACHE.move_to_end(cache_key)
+            return cached
+
+        # Evict BEFORE loading the new backend so two heavy models never overlap in 4 GB VRAM
+        max_cap = _resolve_max_cached_backends()
+        inc_heavy = _is_heavy_backend(resolved)
+        if len(_BACKEND_CACHE) >= max_cap or (inc_heavy and max_cap <= _DEFAULT_LOW_VRAM_CACHE_MAX):
+            _evict_cache_locked(max_cap - 1, incoming_heavy=inc_heavy)
+
+        if resolved["kind"] == "yolo":
+            backend: PoseBackend = YoloPoseBackend(resolved["path"], device=device)
+        elif resolved["kind"] == "onnx_topdown":
+            backend = OnnxTopDownPoseBackend(resolved, device=device)
+        else:
+            raise ValueError(f"Unsupported pose backend kind={resolved.get('kind')}")
+
+        _BACKEND_CACHE[cache_key] = backend
+        _BACKEND_CACHE.move_to_end(cache_key)
+        return backend
 
 
 def clear_pose_backend_cache() -> None:
