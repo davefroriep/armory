@@ -1026,7 +1026,10 @@ public class WorkoutForegroundService extends Service {
         cardioActive = false;
         workoutActive = false;
         WorkoutServicePlugin.syncKeepScreenOnFromService(false);
-        WorkoutMetronome.stop();
+        WorkoutMetronome.release();
+        if (!appVisible) {
+            VoiceSpeaker.shutdown(this);
+        }
         handler.removeCallbacks(fireRestRunnable);
         handler.removeCallbacks(cardioEventRunnable);
         handler.removeCallbacks(overlayTickRunnable);

@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const svcMocks = vi.hoisted(() => ({
@@ -151,5 +153,24 @@ describe('WorkoutKeepAlive unified global coordinator', () => {
     // Ending preview stops FGS cleanly
     workoutKeepAlive.endWorkout('preview');
     expect(svcMocks.workoutService.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('Android native WorkoutMetronome is lazy-initialized and releases SoundPool on idle/background/destroy', () => {
+    const javaDir = path.resolve(__dirname, '../android/app/src/main/java/com/froriep/armoryfit');
+    const metro = fs.readFileSync(path.join(javaDir, 'WorkoutMetronome.java'), 'utf8');
+    const plugin = fs.readFileSync(path.join(javaDir, 'WorkoutServicePlugin.java'), 'utf8');
+    const fgs = fs.readFileSync(path.join(javaDir, 'WorkoutForegroundService.java'), 'utf8');
+
+    // Never allocate SoundPool eagerly on app startup (prevents idle AudioService/AudioMix wakelock leaks)
+    expect(plugin).not.toMatch(/WorkoutMetronome\.warm\s*\(/);
+    // SoundPool must be released cleanly with synchronized pool teardown + idle grace release
+    expect(metro).toMatch(/static synchronized void release\s*\(\)/);
+    expect(metro).toMatch(/p\.release\(\)/);
+    expect(metro).toMatch(/IDLE_RELEASE_MS/);
+    // All lifecycle teardown hooks must call release() rather than stop()-only
+    expect(fgs).toMatch(/WorkoutMetronome\.release\(\)/);
+    expect(fgs).not.toMatch(/WorkoutMetronome\.stop\(\)/);
+    expect(plugin).not.toMatch(/WorkoutMetronome\.stop\(\)/);
+    expect((plugin.match(/WorkoutMetronome\.release\(\)/g) ?? []).length).toBeGreaterThanOrEqual(3);
   });
 });

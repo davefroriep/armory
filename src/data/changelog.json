@@ -1,5 +1,14 @@
 [
   {
+    "tag": "v0.286",
+    "date": "2027-01-01",
+    "title": "Fix Background Audio Battery Drain",
+    "changes": [
+      "Fixed a background AudioMix wakelock and battery drain caused by Armory Fit creating its cycling metronome SoundPool on startup and never releasing it when idle.",
+      "The metronome SoundPool is now created only when you actually turn the cadence metronome on, releases automatically after 10 seconds idle, and shuts down immediately whenever a workout ends or you leave the app with no active workout."
+    ]
+  },
+  {
     "tag": "v0.285",
     "date": "2027-01-01",
     "title": "RackClip Buddy Cam Web Beta",

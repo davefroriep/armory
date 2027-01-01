@@ -98,12 +98,12 @@ public class WorkoutServicePlugin extends Plugin {
     @Override
     public void load() {
         instance = this;
-        WorkoutMetronome.warm(getContext());
+        // SoundPool is lazily initialized only when a cycling cadence metronome starts (avoid idle AudioService/AudioMix wakelock leaks).
     }
 
     @Override
     protected void handleOnDestroy() {
-        WorkoutMetronome.stop();
+        WorkoutMetronome.release();
         VoiceRecognitionManager.stop();
         VoiceSpeaker.shutdown(getContext());
         RoomRelayBridge.stopAll();
@@ -116,6 +116,10 @@ public class WorkoutServicePlugin extends Plugin {
         WorkoutForegroundService.appVisible = visible;
         VoiceRecognitionManager.onAppVisibilityChanged(c, visible);
         RoomRelayBridge.onAppVisibilityChanged(c, visible);
+        if (!visible && !WorkoutForegroundService.running) {
+            WorkoutMetronome.release();
+            VoiceSpeaker.shutdown(c);
+        }
         WorkoutServicePlugin p = instance;
         if (visible && p != null) {
             reapplyKeepScreenOn(p.getActivity());
@@ -1624,7 +1628,7 @@ public class WorkoutServicePlugin extends Plugin {
     /** Stops foreground workout service, voice recognizer, wallboard/media servers & metronome, and removes all Android Recents tasks cleanly. */
     @PluginMethod
     public void forceClose(PluginCall call) {
-        WorkoutMetronome.stop();
+        WorkoutMetronome.release();
         VoiceRecognitionManager.stop();
         VoiceSpeaker.shutdown(getContext());
         RoomRelayBridge.stopAll();

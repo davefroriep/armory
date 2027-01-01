@@ -20,6 +20,7 @@ import java.nio.ByteOrder;
 final class WorkoutMetronome {
     private static final String TAG = "ArmoryMetro";
     private static final int SAMPLE_RATE = 24_000;
+    private static final long IDLE_RELEASE_MS = 10_000L;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
     private static SoundPool pool;
@@ -36,46 +37,64 @@ final class WorkoutMetronome {
 
     private WorkoutMetronome() {}
 
+    private static final Runnable idleRelease = WorkoutMetronome::release;
+
     private static final Runnable tick = new Runnable() {
         @Override
         public void run() {
-            if (!playing || pool == null) return;
-            long now = SystemClock.uptimeMillis();
-            boolean accent = (beatIdx % 2) == 0;
-            int sid = accent ? hiId : loId;
-            boolean ready = accent ? hiReady : loReady;
-            if (sid != 0 && ready) {
-                float gain = accent ? vol : Math.max(0.05f, vol * 0.68f);
-                pool.play(sid, gain, gain, 1, 0, 1f);
+            synchronized (WorkoutMetronome.class) {
+                if (!playing || pool == null) return;
+                long now = SystemClock.uptimeMillis();
+                boolean accent = (beatIdx % 2) == 0;
+                int sid = accent ? hiId : loId;
+                boolean ready = accent ? hiReady : loReady;
+                if (sid != 0 && ready) {
+                    float gain = accent ? vol : Math.max(0.05f, vol * 0.68f);
+                    try {
+                        pool.play(sid, gain, gain, 1, 0, 1f);
+                    } catch (Exception e) {
+                        Log.w(TAG, "SoundPool play failed", e);
+                    }
+                }
+                beatIdx++;
+                nextBeatAt += periodMs;
+                if (nextBeatAt < now - periodMs) nextBeatAt = now + periodMs;
+                MAIN.postAtTime(this, nextBeatAt);
             }
-            beatIdx++;
-            nextBeatAt += periodMs;
-            if (nextBeatAt < now - periodMs) nextBeatAt = now + periodMs;
-            MAIN.postAtTime(this, nextBeatAt);
         }
     };
 
     static synchronized void warm(Context c) {
+        MAIN.removeCallbacks(idleRelease);
         if (pool != null) return;
         Context app = c.getApplicationContext();
         AudioAttributes attrs = new AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build();
-        pool = new SoundPool.Builder().setMaxStreams(2).setAudioAttributes(attrs).build();
-        pool.setOnLoadCompleteListener((sp, sampleId, status) -> {
-            if (status == 0) {
-                if (sampleId == hiId) hiReady = true;
-                else if (sampleId == loId) loReady = true;
+        final SoundPool created = new SoundPool.Builder().setMaxStreams(2).setAudioAttributes(attrs).build();
+        pool = created;
+        hiId = 0;
+        loId = 0;
+        hiReady = false;
+        loReady = false;
+        created.setOnLoadCompleteListener((sp, sampleId, status) -> {
+            synchronized (WorkoutMetronome.class) {
+                if (sp != pool) return;
+                if (status == 0) {
+                    if (sampleId == hiId) hiReady = true;
+                    else if (sampleId == loId) loReady = true;
+                }
             }
         });
         try {
             File hi = ensureClickWav(app, "armory_click_hi.wav", 1500.0, 0.85);
             File lo = ensureClickWav(app, "armory_click_lo.wav", 1100.0, 0.58);
-            hiId = pool.load(hi.getAbsolutePath(), 1);
-            loId = pool.load(lo.getAbsolutePath(), 1);
+            hiId = created.load(hi.getAbsolutePath(), 1);
+            loId = created.load(lo.getAbsolutePath(), 1);
         } catch (Exception e) {
             Log.w(TAG, "Failed to warm SoundPool metronome", e);
+            release();
         }
     }
 
@@ -85,7 +104,9 @@ final class WorkoutMetronome {
             stop();
             return;
         }
+        MAIN.removeCallbacks(idleRelease);
         warm(c);
+        if (pool == null) return;
         periodMs = Math.max(150L, Math.round(60_000.0 / bpm));
         if (playing) return;
         playing = true;
@@ -98,6 +119,34 @@ final class WorkoutMetronome {
     static synchronized void stop() {
         playing = false;
         MAIN.removeCallbacks(tick);
+        MAIN.removeCallbacks(idleRelease);
+        if (pool != null) {
+            MAIN.postDelayed(idleRelease, IDLE_RELEASE_MS);
+        }
+    }
+
+    /** Stops clicks and immediately releases the native SoundPool so AudioService/AudioFlinger never hold an idle player in the background. */
+    static synchronized void release() {
+        playing = false;
+        MAIN.removeCallbacks(tick);
+        MAIN.removeCallbacks(idleRelease);
+        SoundPool p = pool;
+        pool = null;
+        hiId = 0;
+        loId = 0;
+        hiReady = false;
+        loReady = false;
+        if (p != null) {
+            try {
+                p.autoPause();
+            } catch (Exception ignored) {
+            }
+            try {
+                p.release();
+            } catch (Exception e) {
+                Log.w(TAG, "Failed to release SoundPool metronome", e);
+            }
+        }
     }
 
     private static File ensureClickWav(Context c, String name, double freq, double amp) throws Exception {
