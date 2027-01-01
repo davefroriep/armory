@@ -1,5 +1,14 @@
 [
   {
+    "tag": "v0.284",
+    "date": "2027-01-01",
+    "title": "RackClip Buddy Upload API & Shared Client Layer",
+    "changes": [
+      "Added the isolated Buddy Phone-Cam backend on OptiPlex (`/api/rackclip/buddy/*`) with per-session bearer tokens, progressive chunked uploads, H.264 + AAC faststart transcoding, a single-worker GPU queue that yields only during active basement clip cuts, and an isolated storage seam.",
+      "Extended the shared RackClip client (`src/rackclip/`) with typed session, chunk upload, finalize, polling, and token-authenticated video streaming helpers ready for the standalone Buddy web beta."
+    ]
+  },
+  {
     "tag": "v0.283",
     "date": "2027-01-01",
     "title": "Bar Path Overlay in Clip Player & Compare",

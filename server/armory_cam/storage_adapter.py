@@ -8,6 +8,7 @@ and can swap to Cloudflare R2 / S3 later in ~20 lines without changing `RackEngi
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -16,7 +17,7 @@ import shutil
 import tempfile
 import threading
 import time
-from typing import Any, BinaryIO, Protocol, runtime_checkable
+from typing import Any, BinaryIO, Iterator, Protocol, runtime_checkable
 from urllib.parse import quote
 
 DEFAULT_RACKCLIP_SESSIONS_ROOT = Path(
@@ -204,3 +205,120 @@ def save_json_object(store: StorageAdapter, key: str, doc: dict[str, Any]) -> st
     """Serialize `doc` as strict RFC-8259 UTF-8 JSON and persist via `StorageAdapter.save_file`."""
     raw = (json.dumps(doc, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
     return store.save_file(key, raw, content_type="application/json")
+
+
+class R2Store:
+    """Cloudflare R2 / S3 swap seam conforming to the 3-method `StorageAdapter` contract.
+
+    Unenabled by default (`LocalDiskStore` remains active on OptiPlex). Lazily imports `boto3`
+    unless a prebuilt `s3_client` is injected (e.g. unit tests). When analyzing remote R2 videos,
+    pair with `download_to_temp_file()` so `RackEngine.analyze_clip()` operates on a local temp
+    file that is guaranteed to be deleted in `finally:`.
+    """
+
+    def __init__(
+        self,
+        bucket: str,
+        account_id: str = "",
+        *,
+        access_key_id: str | None = None,
+        secret_access_key: str | None = None,
+        endpoint_url: str | None = None,
+        default_expires_sec: int = 3600,
+        s3_client: Any = None,
+    ) -> None:
+        self.bucket = str(bucket or "").strip()
+        if not self.bucket:
+            raise ValueError("R2Store requires a non-empty bucket name")
+        self.account_id = str(account_id or "").strip()
+        self.endpoint_url = (
+            str(endpoint_url).strip()
+            if endpoint_url
+            else (f"https://{self.account_id}.r2.cloudflarestorage.com" if self.account_id else "")
+        )
+        self.default_expires_sec = max(60, int(default_expires_sec))
+        if s3_client is not None:
+            self._s3 = s3_client
+        else:
+            if not self.endpoint_url:
+                raise ValueError("R2Store requires account_id or endpoint_url when s3_client is not injected")
+            try:
+                import boto3  # type: ignore[import-not-found]
+            except ImportError as exc:
+                raise RuntimeError("boto3 is required to instantiate a live R2Store") from exc
+            self._s3 = boto3.client(
+                "s3",
+                endpoint_url=self.endpoint_url,
+                aws_access_key_id=access_key_id,
+                aws_secret_access_key=secret_access_key,
+                region_name="auto",
+            )
+
+    def save_file(
+        self,
+        key: str,
+        data: bytes | bytearray | memoryview | Path | str | BinaryIO,
+        *,
+        content_type: str | None = None,
+    ) -> str:
+        norm = normalize_storage_key(key)
+        extra: dict[str, Any] = {"ContentType": content_type} if content_type else {}
+        if isinstance(data, (bytes, bytearray, memoryview)):
+            self._s3.put_object(Bucket=self.bucket, Key=norm, Body=bytes(data), **extra)
+        elif isinstance(data, (Path, str)):
+            src = Path(data)
+            if not src.is_file():
+                raise FileNotFoundError(f"Source file does not exist: {src}")
+            with src.open("rb") as fh:
+                self._s3.put_object(Bucket=self.bucket, Key=norm, Body=fh, **extra)
+        elif hasattr(data, "read"):
+            self._s3.put_object(Bucket=self.bucket, Key=norm, Body=data, **extra)
+        else:
+            raise TypeError(f"Unsupported data type for save_file: {type(data).__name__}")
+        return norm
+
+    def get_url(self, key: str, *, expires_sec: int | None = None) -> str:
+        norm = normalize_storage_key(key)
+        ttl = max(60, int(expires_sec if expires_sec is not None else self.default_expires_sec))
+        return str(
+            self._s3.generate_presigned_url(
+                "get_object",
+                Params={"Bucket": self.bucket, "Key": norm},
+                ExpiresIn=ttl,
+            )
+        )
+
+    def delete_file(self, key: str) -> bool:
+        norm = normalize_storage_key(key)
+        try:
+            self._s3.head_object(Bucket=self.bucket, Key=norm)
+        except Exception as exc:
+            code = str(getattr(exc, "response", {}).get("Error", {}).get("Code", "") or "")
+            status = getattr(exc, "response", {}).get("ResponseMetadata", {}).get("HTTPStatusCode")
+            if code in ("404", "NoSuchKey", "NotFound") or status == 404 or isinstance(exc, FileNotFoundError):
+                return False
+            raise
+        self._s3.delete_object(Bucket=self.bucket, Key=norm)
+        return True
+
+    @contextmanager
+    def download_to_temp_file(self, key: str, *, suffix: str = ".mp4") -> Iterator[Path]:
+        """Download remote object to a local temp file for `RackEngine.analyze_clip()`, deleting on exit."""
+        norm = normalize_storage_key(key)
+        fd, tmp_name = tempfile.mkstemp(prefix="rackclip_r2_", suffix=suffix)
+        os.close(fd)
+        tmp_path = Path(tmp_name)
+        try:
+            if hasattr(self._s3, "download_file"):
+                self._s3.download_file(self.bucket, norm, str(tmp_path))
+            else:
+                obj = self._s3.get_object(Bucket=self.bucket, Key=norm)
+                body = obj["Body"]
+                with tmp_path.open("wb") as fh:
+                    shutil.copyfileobj(body, fh, length=1024 * 1024)
+            yield tmp_path
+        finally:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass

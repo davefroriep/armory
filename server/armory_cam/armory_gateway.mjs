@@ -143,6 +143,9 @@ function isLongLivedStreamPath(rawUrl) {
 export function resolveUpstreamTimeoutMs(rawUrl) {
   if (isLongLivedStreamPath(rawUrl)) return 0;
   const p = splitPathname(rawUrl);
+  if (hasPrefix(p, "/api/rackclip/buddy") && p.endsWith("/finalize")) {
+    return 130_000;
+  }
   if (
     hasPrefix(p, "/api/clip") ||
     hasPrefix(p, "/api/clips") ||
@@ -193,11 +196,11 @@ function buildProxyHeaders(req) {
   headers["x-forwarded-for"] = priorXff ? `${priorXff}, ${remoteIp}` : remoteIp;
   headers["x-armory-client-ip"] = trustedClientIp;
   if (req.headers.host) headers["x-forwarded-host"] = req.headers.host;
-  headers["x-forwarded-proto"] = "http";
+  headers["x-forwarded-proto"] = String(req.headers["x-forwarded-proto"] || "http");
   return headers;
 }
 
-function isAllowedOrigin(origin) {
+function isAllowedOrigin(origin, pathname = "") {
   const raw = String(origin || "").trim();
   if (!raw) return true;
   if (raw === "capacitor://localhost" || raw === "ionic://localhost") return true;
@@ -210,6 +213,13 @@ function isAllowedOrigin(origin) {
   if ((u.protocol !== "http:" && u.protocol !== "https:") || !u.hostname) return false;
   const host = u.hostname.toLowerCase().replace(/\.$/, "");
   const hostBare = host.replace(/^\[|\]$/g, "");
+  if (
+    hasPrefix(pathname, "/api/rackclip/buddy") &&
+    u.protocol === "https:" &&
+    hostBare === "davefroriep.github.io"
+  ) {
+    return true;
+  }
   if (
     hostBare === "localhost" ||
     hostBare === "127.0.0.1" ||
@@ -239,8 +249,9 @@ function isAllowedOrigin(origin) {
 
 function addCorsFallbackHeaders(req, headersObj) {
   const origin = String(req.headers.origin || "").trim();
+  const pathname = splitPathname(req.url || "/");
   if (origin) {
-    if (isAllowedOrigin(origin)) {
+    if (isAllowedOrigin(origin, pathname)) {
       headersObj["Access-Control-Allow-Origin"] = origin;
       headersObj["Vary"] = "Origin";
     }
@@ -248,7 +259,7 @@ function addCorsFallbackHeaders(req, headersObj) {
     headersObj["Access-Control-Allow-Origin"] = "*";
   }
   headersObj["Access-Control-Allow-Methods"] = "GET, POST, PUT, PATCH, DELETE, OPTIONS";
-  headersObj["Access-Control-Allow-Headers"] = "Content-Type, Range";
+  headersObj["Access-Control-Allow-Headers"] = "Content-Type, Range, Authorization, X-RackClip-Token";
   headersObj["Access-Control-Expose-Headers"] =
     "Content-Length, Content-Range, Accept-Ranges, X-Stream-Start-Ms, X-Stream-End-Ms";
   headersObj["Cache-Control"] = "no-store";

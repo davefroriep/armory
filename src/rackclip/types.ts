@@ -486,3 +486,207 @@ export function formatLoadReadout(rr: RackLoadSidecar | null | undefined): RackL
     tentative: rr.status === 'shadow',
   };
 }
+
+// ---------------------------------------------------------------------------
+// Buddy Phone-Cam isolated session / chunk upload / async job contracts
+// ---------------------------------------------------------------------------
+
+export type BuddyJobState = 'queued' | 'running' | 'done' | 'error';
+
+export const BUDDY_JOB_STATES: readonly BuddyJobState[] = ['queued', 'running', 'done', 'error'];
+
+export interface BuddyLimits {
+  maxChunkBytes: number;
+  maxClipBytes: number;
+  maxChunksPerClip: number;
+  maxClipsPerSession: number;
+  ttlSec: number;
+}
+
+export interface BuddySessionCreated {
+  sessionId: string;
+  token: string;
+  createdAtMs: number;
+  expiresAtMs: number;
+  ttlSec: number;
+  limits: BuddyLimits;
+}
+
+export interface BuddyClipCreated {
+  sessionId: string;
+  clipId: string;
+  chunkUrl: string;
+  finalizeUrl: string;
+  jobUrl: string;
+  maxChunkBytes: number;
+  maxClipBytes: number;
+  maxChunksPerClip: number;
+}
+
+export interface BuddyChunkAck {
+  sessionId: string;
+  clipId: string;
+  index: number;
+  bytes: number;
+  sha256: string;
+  duplicate: boolean;
+  totalBytes: number;
+  chunkCount: number;
+}
+
+export type BuddyArtifactUrls = Partial<Record<'video' | 'clip' | 'analytics' | 'load', string>>;
+
+export interface BuddyJobResult {
+  clip: RackClipSidecar;
+  analytics: RackAnalyticsSidecar;
+  load: RackLoadSidecar | null;
+  urls: BuddyArtifactUrls;
+}
+
+export interface BuddyJobStatus {
+  sessionId: string;
+  clipId: string;
+  state: BuddyJobState;
+  deferredForWorkout: boolean;
+  queuePosition?: number | null;
+  pct?: number;
+  createdAtMs?: number;
+  startedAtMs?: number | null;
+  finishedAtMs?: number | null;
+  transcodeCodec?: string | null;
+  transcodeMs?: number | null;
+  analyzeMs?: number | null;
+  result?: BuddyJobResult;
+  error?: string | null;
+}
+
+export interface BuddyFinalizeResult {
+  sessionId: string;
+  clipId: string;
+  alreadyFinalized: boolean;
+  storageKey: string;
+  videoUrl: string;
+  transcodeCodec?: string;
+  transcodeMs?: number;
+  job: BuddyJobStatus;
+}
+
+export interface BuddySessionClipSummary {
+  clipId: string;
+  status: string;
+  createdAtMs: number;
+  mime: string;
+  totalBytes: number;
+  chunkCount: number;
+  clip: RackClipSidecar | null;
+  job: BuddyJobStatus | null;
+  urls: BuddyArtifactUrls;
+}
+
+export interface BuddySessionListing {
+  sessionId: string;
+  createdAtMs: number;
+  expiresAtMs: number;
+  label: string;
+  limits?: BuddyLimits;
+  clips: BuddySessionClipSummary[];
+}
+
+export interface BuddyDeleteClipResult {
+  sessionId: string;
+  clipId: string;
+  deleted: {
+    'clip.mp4': boolean;
+    'clip.json': boolean;
+    'analytics.json': boolean;
+    'load.json': boolean;
+    chunks: number;
+  };
+}
+
+export function validateBuddyLimits(doc: unknown): RackValidation<BuddyLimits> {
+  if (!isObj(doc)) return { ok: false, errors: ['limits must be an object'] };
+  const errs: string[] = [];
+  for (const k of ['maxChunkBytes', 'maxClipBytes', 'maxChunksPerClip', 'maxClipsPerSession', 'ttlSec'] as const) {
+    if (!isNonNegInt(doc[k]) || (doc[k] as number) < 1) errs.push(`limits.${k} must be an integer >= 1`);
+  }
+  return done<BuddyLimits>(errs, doc);
+}
+
+function parseArtifactUrls(raw: unknown): BuddyArtifactUrls {
+  const urls: BuddyArtifactUrls = {};
+  if (!isObj(raw)) return urls;
+  for (const k of ['video', 'clip', 'analytics', 'load'] as const) {
+    const v = raw[k];
+    if (typeof v === 'string' && v) urls[k] = v;
+  }
+  return urls;
+}
+
+/** Validates a Buddy `/job` reply, including locked `RC`/`RA`/`RR` sidecars when `result` is present. */
+export function validateBuddyJobStatus(doc: unknown): RackValidation<BuddyJobStatus> {
+  if (!isObj(doc)) return { ok: false, errors: ['Buddy job status must be an object'] };
+  const errs: string[] = [];
+  if (!isNonEmptyStr(doc.sessionId)) errs.push('sessionId is required');
+  if (!isNonEmptyStr(doc.clipId)) errs.push('clipId is required');
+  if (!oneOf(BUDDY_JOB_STATES, doc.state)) errs.push(`state must be one of ${BUDDY_JOB_STATES.join(', ')}`);
+  if (doc.deferredForWorkout !== undefined && !isBool(doc.deferredForWorkout)) {
+    errs.push('deferredForWorkout must be a boolean');
+  }
+  if (doc.pct !== undefined && (!isFiniteNumber(doc.pct) || doc.pct < 0 || doc.pct > 100)) {
+    errs.push('pct must be a finite number in [0, 100]');
+  }
+  if (doc.queuePosition != null && (!isNonNegInt(doc.queuePosition) || doc.queuePosition < 1)) {
+    errs.push('queuePosition must be an integer >= 1 or null');
+  }
+  for (const k of ['createdAtMs', 'startedAtMs', 'finishedAtMs', 'transcodeMs', 'analyzeMs'] as const) {
+    checkOptNum(errs, k, doc[k]);
+  }
+  checkOptStr(errs, 'transcodeCodec', doc.transcodeCodec, true);
+  checkOptStr(errs, 'error', doc.error, true);
+
+  let validatedResult: BuddyJobResult | undefined;
+  if (doc.result !== undefined && doc.result !== null) {
+    if (!isObj(doc.result)) {
+      errs.push('result must be an object when present');
+    } else {
+      const rc = validateClipSidecar(doc.result.clip);
+      if (!rc.ok) errs.push(...rc.errors.map((e) => `result.clip: ${e}`));
+      const ra = validateAnalyticsSidecar(doc.result.analytics);
+      if (!ra.ok) errs.push(...ra.errors.map((e) => `result.analytics: ${e}`));
+      let rrVal: RackLoadSidecar | null = null;
+      if (doc.result.load != null) {
+        const rr = validateLoadSidecar(doc.result.load);
+        if (!rr.ok) errs.push(...rr.errors.map((e) => `result.load: ${e}`));
+        else rrVal = rr.value;
+      }
+      if (rc.ok && ra.ok && (doc.result.load == null || rrVal !== null)) {
+        validatedResult = {
+          clip: rc.value,
+          analytics: ra.value,
+          load: rrVal,
+          urls: parseArtifactUrls(doc.result.urls),
+        };
+      }
+    }
+  }
+
+  if (errs.length) return { ok: false, errors: errs };
+  const out: BuddyJobStatus = {
+    sessionId: String(doc.sessionId),
+    clipId: String(doc.clipId),
+    state: doc.state as BuddyJobState,
+    deferredForWorkout: Boolean(doc.deferredForWorkout),
+    ...(doc.queuePosition !== undefined ? { queuePosition: doc.queuePosition as number | null } : {}),
+    ...(doc.pct !== undefined ? { pct: doc.pct as number } : {}),
+    ...(doc.createdAtMs !== undefined ? { createdAtMs: doc.createdAtMs as number } : {}),
+    ...(doc.startedAtMs !== undefined ? { startedAtMs: doc.startedAtMs as number | null } : {}),
+    ...(doc.finishedAtMs !== undefined ? { finishedAtMs: doc.finishedAtMs as number | null } : {}),
+    ...(doc.transcodeCodec !== undefined ? { transcodeCodec: doc.transcodeCodec as string | null } : {}),
+    ...(doc.transcodeMs !== undefined ? { transcodeMs: doc.transcodeMs as number | null } : {}),
+    ...(doc.analyzeMs !== undefined ? { analyzeMs: doc.analyzeMs as number | null } : {}),
+    ...(doc.error !== undefined ? { error: doc.error as string | null } : {}),
+    ...(validatedResult !== undefined ? { result: validatedResult } : {}),
+  };
+  return { ok: true, value: out, errors: [] };
+}

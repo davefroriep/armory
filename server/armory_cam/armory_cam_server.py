@@ -4754,6 +4754,8 @@ class ArmoryCamService:
         self._nvenc_stream_sem = threading.Semaphore(1)
         self._fg_cuts_cond = threading.Condition()
         self._active_fg_cuts = 0
+        self._buddy_lock = threading.Lock()
+        self._buddy_service: Any = None
         self.port = DEFAULT_PORT
         self.retention_days = DEFAULT_RETENTION_DAYS
         self.tapes_max_gb = DEFAULT_TAPES_MAX_GB
@@ -5734,7 +5736,13 @@ class ArmoryCamService:
                 backfill_t.start()
                 share_prune_t = threading.Thread(target=self._share_prune_loop, name="share-expiry-prune", daemon=True)
                 share_prune_t.start()
-                new_threads.extend([backfill_t, share_prune_t])
+                buddy_prune_t = threading.Thread(target=self._buddy_prune_loop, name="buddy-session-prune", daemon=True)
+                buddy_prune_t.start()
+                new_threads.extend([backfill_t, share_prune_t, buddy_prune_t])
+                try:
+                    self.get_buddy_service().start(recover_pending=True)
+                except Exception as exc:
+                    self.log.warning("Buddy service background startup skipped: %s", exc)
             if run_hub:
                 adb_t = threading.Thread(target=self._adb_timer_loop, name="wallboard-adb-timers", daemon=True)
                 adb_t.start()
@@ -6065,6 +6073,60 @@ class ArmoryCamService:
             if self._stop_event.wait(6 * 3600.0):
                 break
 
+    def get_buddy_service(self) -> Any:
+        """Return isolated Buddy Phone-Cam service rooted strictly at `<root>/rackclip_sessions`."""
+        with self._buddy_lock:
+            if self._buddy_service is None:
+                try:
+                    from . import buddy_api as _buddy_mod
+                    from . import rack_engine as _re_mod
+                    from . import storage_adapter as _sa_mod
+                except ImportError:
+                    import buddy_api as _buddy_mod  # type: ignore[no-redef]
+                    import rack_engine as _re_mod  # type: ignore[no-redef]
+                    import storage_adapter as _sa_mod  # type: ignore[no-redef]
+                store = _sa_mod.LocalDiskStore(
+                    self.root / "rackclip_sessions",
+                    url_prefix=_buddy_mod.BUDDY_URL_PREFIX,
+                )
+                engine = _re_mod.RackEngine(
+                    storage=store,
+                    pose_backend=_buddy_mod.DEFAULT_BUDDY_POSE_BACKEND,
+                    stations_path=None,
+                )
+                self._buddy_service = _buddy_mod.BuddyService(
+                    store=store,
+                    engine=engine,
+                    ffmpeg_bin=self.ffmpeg,
+                    nvenc_sem=self._fg_encode_sem,
+                    is_live_cut_active_fn=lambda: bool(self._active_fg_cuts > 0),
+                    is_workout_active_fn=lambda: bool(
+                        self.recording
+                        or self.wallboard.workout_active
+                        or (self.role != "all" and is_workout_active_on_disk(self.root))
+                    ),
+                    logger=self.log,
+                )
+            return self._buddy_service
+
+    def _buddy_prune_loop(self) -> None:
+        """Periodically remove expired Buddy sessions strictly inside `<root>/rackclip_sessions/sessions/buddy-*`."""
+        if self._stop_event.wait(60.0):
+            return
+        try:
+            from . import buddy_api as _buddy_mod
+        except ImportError:
+            import buddy_api as _buddy_mod  # type: ignore[no-redef]
+        while not self._stop_event.is_set():
+            try:
+                res = _buddy_mod.prune_expired_sessions(self.root / "rackclip_sessions")
+                if res.get("removed"):
+                    self.log.info("Pruned expired buddy sessions: %s", res["removed"])
+            except Exception as exc:
+                self.log.warning("Buddy session prune loop error: %s", exc)
+            if self._stop_event.wait(6 * 3600.0):
+                break
+
     def _warn_rate_limited(self, key: str, msg: str, *args: Any, min_interval_sec: float = 60.0) -> None:
         now_m = time.monotonic()
         with self._warn_rate_lock:
@@ -6276,6 +6338,13 @@ class ArmoryCamService:
             except Exception:
                 pass
         self.shows.stop_active_show()
+        with self._buddy_lock:
+            bsvc = self._buddy_service
+        if bsvc is not None:
+            try:
+                bsvc.stop(timeout_sec=2.0)
+            except Exception:
+                pass
         self.house_audio.denon.stop_telnet_daemon()
         self.cardio_nodes.stop()
         self.espnow_bridge.stop()
@@ -20576,7 +20645,7 @@ def parse_http_range(range_header: str | None, file_size: int) -> tuple[int, int
     return (start, end)
 
 
-def _is_allowed_origin(origin: str) -> bool:
+def _is_allowed_origin(origin: str, *, allow_buddy_web: bool = False) -> bool:
     raw = str(origin or "").strip()
     if not raw:
         return True
@@ -20590,6 +20659,8 @@ def _is_allowed_origin(origin: str) -> bool:
         return False
     host = u.hostname.lower().rstrip(".")
     host_bare = host.strip("[]")
+    if allow_buddy_web and u.scheme == "https" and host_bare == "davefroriep.github.io":
+        return True
     if host_bare in ("localhost", "127.0.0.1", "::1") or host_bare.endswith((".local", ".home.arpa", ".ts.net")):
         return True
     if host_bare.startswith("fd7a:115c:a1e0:"):
@@ -20647,21 +20718,23 @@ def create_app(service: ArmoryCamService) -> Flask:
         if request.path.startswith("/internal/") and not is_loopback_request():
             return jsonify({"ok": False, "error": "Loopback only"}), 403
         origin = (request.headers.get("Origin") or "").strip()
-        if request.method in ("POST", "PUT", "DELETE", "PATCH") and origin and not _is_allowed_origin(origin):
+        is_buddy_route = request.path == "/api/rackclip/buddy" or request.path.startswith("/api/rackclip/buddy/")
+        if request.method in ("POST", "PUT", "DELETE", "PATCH") and origin and not _is_allowed_origin(origin, allow_buddy_web=is_buddy_route):
             return jsonify({"ok": False, "error": "Origin not allowed"}), 403
         return None
 
     @app.after_request
     def add_cors(resp: Response) -> Response:
         origin = (request.headers.get("Origin") or "").strip()
+        is_buddy_route = request.path == "/api/rackclip/buddy" or request.path.startswith("/api/rackclip/buddy/")
         if origin:
-            if _is_allowed_origin(origin):
+            if _is_allowed_origin(origin, allow_buddy_web=is_buddy_route):
                 resp.headers["Access-Control-Allow-Origin"] = origin
                 resp.headers["Vary"] = "Origin"
         else:
             resp.headers["Access-Control-Allow-Origin"] = "*"
-        resp.headers["Access-Control-Allow-Methods"] = "GET, POST, DELETE, OPTIONS"
-        resp.headers["Access-Control-Allow-Headers"] = "Content-Type, Range"
+        resp.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+        resp.headers["Access-Control-Allow-Headers"] = "Content-Type, Range, Authorization, X-RackClip-Token"
         resp.headers["Access-Control-Expose-Headers"] = "Content-Length, Content-Range, Accept-Ranges, X-Stream-Start-Ms, X-Stream-End-Ms"
         return resp
 
@@ -25781,7 +25854,17 @@ def create_app(service: ArmoryCamService) -> Flask:
     def rackengine_serve_file(relpath: str) -> Response:
         _engine, store = _get_rack_engine()
         try:
-            target = store.resolve_local_path(relpath)
+            from . import storage_adapter as _sa_mod
+        except ImportError:
+            import storage_adapter as _sa_mod  # type: ignore[no-redef]
+        try:
+            norm_rel = _sa_mod.normalize_storage_key(relpath)
+            parts = norm_rel.split("/")
+            if (len(parts) >= 2 and parts[0] == "sessions" and parts[1].startswith("buddy-")) or (
+                parts[-1] in ("session.json", "job.json")
+            ) or any(seg in ("_chunks", "_work") for seg in parts):
+                return jsonify({"ok": False, "error": "Buddy artifacts require /api/rackclip/buddy/files with session token"}), 403
+            target = store.resolve_local_path(norm_rel)
         except ValueError:
             return Response(status=403)
         if not target.is_file():
@@ -25800,12 +25883,228 @@ def create_app(service: ArmoryCamService) -> Flask:
     @app.delete("/api/clips/rackengine/sessions/<session_id>/<clip_id>")
     @app.delete("/api/rackclip/sessions/<session_id>/<clip_id>")
     def rackengine_delete_clip(session_id: str, clip_id: str) -> Response:
+        if str(session_id or "").strip().startswith("buddy-"):
+            return jsonify({"ok": False, "error": "Buddy clips must be deleted via /api/rackclip/buddy/sessions/<sid>/clips/<cid>"}), 403
         engine, _store = _get_rack_engine()
         try:
             deleted = engine.delete_clip_artifacts(session_id, clip_id)
             return jsonify({"ok": True, "deleted": deleted})
         except ValueError as exc:
             return jsonify({"ok": False, "error": str(exc)}), 400
+
+    # ------------------------------------------------------------------
+    # Buddy Phone-Cam isolated upload / finalize / queue API (`/api/rackclip/buddy/*`)
+    # ------------------------------------------------------------------
+    def _extract_buddy_token(*, allow_query: bool = False) -> str | None:
+        auth = (request.headers.get("Authorization") or "").strip()
+        if auth.lower().startswith("bearer "):
+            tok = auth[7:].strip()
+            if tok:
+                return tok
+        hdr = (request.headers.get("X-RackClip-Token") or "").strip()
+        if hdr:
+            return hdr
+        if allow_query:
+            q = (request.args.get("token") or "").strip()
+            if q:
+                return q
+        return None
+
+    def _buddy_client_ip() -> str:
+        if is_loopback_request():
+            proxied = (request.headers.get("X-Armory-Client-Ip") or "").strip()
+            if proxied:
+                return proxied
+        return (request.remote_addr or "127.0.0.1").strip()
+
+    def _buddy_err_response(exc: Any) -> tuple[Response, int]:
+        payload: dict[str, Any] = {"ok": False, "error": exc.message}
+        if getattr(exc, "extra", None):
+            payload.update(exc.extra)
+        resp = jsonify(payload)
+        resp.headers["Cache-Control"] = "no-store"
+        if exc.status == 429 and payload.get("retryAfterSec"):
+            resp.headers["Retry-After"] = str(int(payload["retryAfterSec"]))
+        return resp, exc.status
+
+    def _parse_optional_json_object() -> tuple[dict[str, Any] | None, tuple[Response, int] | None]:
+        raw_len = request.content_length
+        if raw_len == 0:
+            return {}, None
+        raw_body = request.get_json(silent=True)
+        if raw_body is None:
+            raw_bytes = request.get_data(cache=False) or b""
+            if not raw_bytes.strip():
+                return {}, None
+            return None, (jsonify({"ok": False, "error": "Request body must be valid JSON"}), 400)
+        if not isinstance(raw_body, dict):
+            return None, (jsonify({"ok": False, "error": "Request body must be a JSON object"}), 400)
+        return raw_body, None
+
+    @app.post("/api/rackclip/buddy/sessions")
+    def buddy_create_session() -> tuple[Response, int] | Response:
+        try:
+            from .buddy_api import BuddyError
+        except ImportError:
+            from buddy_api import BuddyError  # type: ignore[no-redef]
+        body, err_resp = _parse_optional_json_object()
+        if err_resp is not None:
+            return err_resp
+        try:
+            res = service.get_buddy_service().create_session(client_ip=_buddy_client_ip(), body=body)
+            resp = jsonify(res)
+            resp.headers["Cache-Control"] = "private, no-store"
+            resp.headers["Referrer-Policy"] = "no-referrer"
+            return resp, 201
+        except BuddyError as exc:
+            return _buddy_err_response(exc)
+
+    @app.get("/api/rackclip/buddy/sessions/<session_id>")
+    def buddy_list_session(session_id: str) -> tuple[Response, int] | Response:
+        try:
+            from .buddy_api import BuddyError
+        except ImportError:
+            from buddy_api import BuddyError  # type: ignore[no-redef]
+        try:
+            res = service.get_buddy_service().list_session(session_id, _extract_buddy_token())
+            resp = jsonify(res)
+            resp.headers["Cache-Control"] = "private, no-store"
+            resp.headers["Referrer-Policy"] = "no-referrer"
+            return resp
+        except BuddyError as exc:
+            return _buddy_err_response(exc)
+
+    @app.post("/api/rackclip/buddy/sessions/<session_id>/clips")
+    def buddy_create_clip(session_id: str) -> tuple[Response, int] | Response:
+        try:
+            from .buddy_api import BuddyError
+        except ImportError:
+            from buddy_api import BuddyError  # type: ignore[no-redef]
+        body, err_resp = _parse_optional_json_object()
+        if err_resp is not None:
+            return err_resp
+        try:
+            res = service.get_buddy_service().create_clip(session_id, _extract_buddy_token(), body=body)
+            resp = jsonify(res)
+            resp.headers["Cache-Control"] = "private, no-store"
+            return resp, 201
+        except BuddyError as exc:
+            return _buddy_err_response(exc)
+
+    @app.put("/api/rackclip/buddy/sessions/<session_id>/clips/<clip_id>/chunks/<chunk_index>")
+    def buddy_put_chunk(session_id: str, clip_id: str, chunk_index: str) -> tuple[Response, int] | Response:
+        try:
+            from .buddy_api import BuddyError
+        except ImportError:
+            from buddy_api import BuddyError  # type: ignore[no-redef]
+        if not re.fullmatch(r"\d+", str(chunk_index or "")):
+            return jsonify({"ok": False, "error": "Chunk index must be a non-negative integer"}), 400
+        idx = int(chunk_index)
+        buddy = service.get_buddy_service()
+        cl = request.content_length
+        if cl is not None and cl > buddy.limits.max_chunk_bytes:
+            return jsonify({"ok": False, "error": f"Chunk exceeds maxChunkBytes ({buddy.limits.max_chunk_bytes})"}), 413
+        data = request.stream.read(buddy.limits.max_chunk_bytes + 1)
+        if len(data) > buddy.limits.max_chunk_bytes:
+            return jsonify({"ok": False, "error": f"Chunk exceeds maxChunkBytes ({buddy.limits.max_chunk_bytes})"}), 413
+        try:
+            res = buddy.put_chunk(
+                session_id,
+                _extract_buddy_token(),
+                clip_id,
+                idx,
+                data,
+                content_type=request.headers.get("Content-Type"),
+            )
+            resp = jsonify(res)
+            resp.headers["Cache-Control"] = "private, no-store"
+            return resp
+        except BuddyError as exc:
+            return _buddy_err_response(exc)
+
+    @app.post("/api/rackclip/buddy/sessions/<session_id>/clips/<clip_id>/finalize")
+    def buddy_finalize_clip(session_id: str, clip_id: str) -> tuple[Response, int] | Response:
+        try:
+            from .buddy_api import BuddyError
+        except ImportError:
+            from buddy_api import BuddyError  # type: ignore[no-redef]
+        body, err_resp = _parse_optional_json_object()
+        if err_resp is not None:
+            return err_resp
+        try:
+            res, code = service.get_buddy_service().finalize_clip(
+                session_id,
+                _extract_buddy_token(),
+                clip_id,
+                body=body,
+            )
+            resp = jsonify(res)
+            resp.headers["Cache-Control"] = "private, no-store"
+            return resp, code
+        except BuddyError as exc:
+            return _buddy_err_response(exc)
+
+    @app.get("/api/rackclip/buddy/sessions/<session_id>/clips/<clip_id>/job")
+    def buddy_get_job(session_id: str, clip_id: str) -> tuple[Response, int] | Response:
+        try:
+            from .buddy_api import BuddyError
+        except ImportError:
+            from buddy_api import BuddyError  # type: ignore[no-redef]
+        try:
+            res = service.get_buddy_service().get_job(session_id, _extract_buddy_token(), clip_id)
+            resp = jsonify(res)
+            resp.headers["Cache-Control"] = "private, no-store"
+            return resp
+        except BuddyError as exc:
+            return _buddy_err_response(exc)
+
+    @app.delete("/api/rackclip/buddy/sessions/<session_id>/clips/<clip_id>")
+    def buddy_delete_clip(session_id: str, clip_id: str) -> tuple[Response, int] | Response:
+        try:
+            from .buddy_api import BuddyError
+        except ImportError:
+            from buddy_api import BuddyError  # type: ignore[no-redef]
+        try:
+            res = service.get_buddy_service().delete_clip(session_id, _extract_buddy_token(), clip_id)
+            resp = jsonify(res)
+            resp.headers["Cache-Control"] = "private, no-store"
+            return resp
+        except BuddyError as exc:
+            return _buddy_err_response(exc)
+
+    def _serve_buddy_relpath(relpath: str) -> tuple[Response, int] | Response:
+        try:
+            from .buddy_api import BuddyError
+        except ImportError:
+            from buddy_api import BuddyError  # type: ignore[no-redef]
+        buddy = service.get_buddy_service()
+        try:
+            target, norm = buddy.resolve_authorized_file(relpath, _extract_buddy_token(allow_query=True))
+        except BuddyError as exc:
+            return _buddy_err_response(exc)
+        ext = target.suffix.lower()
+        if ext == ".mp4":
+            resp = _serve_mp4_from_root(buddy.store.root_dir, norm)
+            resp.headers["Cache-Control"] = "private, no-store"
+            resp.headers["Referrer-Policy"] = "no-referrer"
+            return resp
+        try:
+            payload = target.read_bytes()
+        except FileNotFoundError:
+            return jsonify({"ok": False, "error": "Artifact not found"}), 404
+        mime = "application/json; charset=utf-8" if ext == ".json" else _SHARE_MIME.get(ext, "application/octet-stream")
+        resp = Response(payload, status=200, mimetype=mime)
+        resp.headers["Cache-Control"] = "private, no-store"
+        resp.headers["Referrer-Policy"] = "no-referrer"
+        return resp
+
+    @app.get("/api/rackclip/buddy/files/<path:relpath>")
+    def buddy_serve_file(relpath: str) -> tuple[Response, int] | Response:
+        return _serve_buddy_relpath(relpath)
+
+    @app.get("/api/rackclip/buddy/sessions/<session_id>/clips/<clip_id>/files/<filename>")
+    def buddy_serve_clip_file(session_id: str, clip_id: str, filename: str) -> tuple[Response, int] | Response:
+        return _serve_buddy_relpath(f"sessions/{session_id}/{clip_id}/{filename}")
 
     return app
 

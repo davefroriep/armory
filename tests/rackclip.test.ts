@@ -318,6 +318,195 @@ describe('rackclip/client — typed RackEngine API client', () => {
 });
 
 // ---------------------------------------------------------------------------
+// Isolated Buddy Phone-Cam client methods
+// ---------------------------------------------------------------------------
+
+describe('rackclip/client — Buddy Phone-Cam upload & job polling API', () => {
+  afterEach(() => vi.useRealTimers());
+
+  const buddyLimits = {
+    maxChunkBytes: 8 * 1024 * 1024,
+    maxClipBytes: 120 * 1024 * 1024,
+    maxChunksPerClip: 300,
+    maxClipsPerSession: 40,
+    ttlSec: 604800,
+  };
+
+  it('runs session create -> clip create -> chunk PUT -> finalize -> poll -> list -> delete', async () => {
+    const sid = 'buddy-abcdefghijklmnop';
+    const tok = 'secret-buddy-token-1234';
+    const cid = 'clip-0123456789abcdef';
+    let pollCalls = 0;
+
+    const { client, calls } = mkClient(async (url, init) => {
+      if (url.endsWith('/api/rackclip/buddy/sessions') && init?.method === 'POST') {
+        return jsonRes({ ok: true, sessionId: sid, token: tok, createdAtMs: 1000, expiresAtMs: 999999, ttlSec: 604800, limits: buddyLimits }, 201);
+      }
+      if (url.endsWith(`/sessions/${sid}/clips`) && init?.method === 'POST') {
+        return jsonRes({
+          ok: true, sessionId: sid, clipId: cid,
+          chunkUrl: `/api/rackclip/buddy/sessions/${sid}/clips/${cid}/chunks/{n}`,
+          finalizeUrl: `/api/rackclip/buddy/sessions/${sid}/clips/${cid}/finalize`,
+          jobUrl: `/api/rackclip/buddy/sessions/${sid}/clips/${cid}/job`,
+          maxChunkBytes: buddyLimits.maxChunkBytes, maxClipBytes: buddyLimits.maxClipBytes, maxChunksPerClip: 300,
+        }, 201);
+      }
+      if (url.includes(`/chunks/0`) && init?.method === 'PUT') {
+        return jsonRes({ ok: true, sessionId: sid, clipId: cid, index: 0, bytes: 4, sha256: 'abc', duplicate: false, totalBytes: 4, chunkCount: 1 });
+      }
+      if (url.endsWith('/finalize') && init?.method === 'POST') {
+        return jsonRes({
+          ok: true, sessionId: sid, clipId: cid, alreadyFinalized: false,
+          storageKey: `sessions/${sid}/${cid}/clip.mp4`,
+          videoUrl: `/api/rackclip/buddy/files/sessions/${sid}/${cid}/clip.mp4`,
+          transcodeCodec: 'h264_nvenc', transcodeMs: 420,
+          job: { sessionId: sid, clipId: cid, state: 'queued', deferredForWorkout: true, queuePosition: 1, pct: 0 },
+        }, 202);
+      }
+      if (url.endsWith('/job') && init?.method === 'GET') {
+        pollCalls += 1;
+        if (pollCalls === 1) {
+          return jsonRes({ ok: true, sessionId: sid, clipId: cid, state: 'queued', deferredForWorkout: true, queuePosition: 1, pct: 0 });
+        }
+        if (pollCalls === 2) {
+          return jsonRes({ ok: true, sessionId: sid, clipId: cid, state: 'running', deferredForWorkout: false, pct: 15 });
+        }
+        return jsonRes({
+          ok: true, sessionId: sid, clipId: cid, state: 'done', deferredForWorkout: false, pct: 100, analyzeMs: 5200,
+          result: {
+            clip: SQUAT.clip, analytics: SQUAT.analytics, load: SQUAT.load,
+            urls: { video: `/api/rackclip/buddy/files/sessions/${sid}/${cid}/clip.mp4` },
+          },
+        });
+      }
+      if (url.endsWith(`/sessions/${sid}`) && init?.method === 'GET') {
+        return jsonRes({
+          ok: true, sessionId: sid, createdAtMs: 1000, expiresAtMs: 999999, label: 'Gym', limits: buddyLimits,
+          clips: [{
+            clipId: cid, status: 'done', createdAtMs: 1005, mime: 'video/webm', totalBytes: 4, chunkCount: 0,
+            clip: SQUAT.clip,
+            job: { sessionId: sid, clipId: cid, state: 'done', deferredForWorkout: false, pct: 100 },
+            urls: { video: `/api/rackclip/buddy/files/sessions/${sid}/${cid}/clip.mp4` },
+          }],
+        });
+      }
+      if (url.endsWith(`/sessions/${sid}/clips/${cid}`) && init?.method === 'DELETE') {
+        return jsonRes({
+          ok: true, sessionId: sid, clipId: cid,
+          deleted: { 'clip.mp4': true, 'clip.json': true, 'analytics.json': true, 'load.json': true, chunks: 0 },
+        });
+      }
+      return jsonRes({ ok: false, error: `unexpected ${init?.method} ${url}` }, 404);
+    });
+
+    const sess = await client.createBuddySession({ label: 'Gym' });
+    expect(sess.sessionId).toBe(sid);
+    expect(sess.token).toBe(tok);
+
+    const clip = await client.createBuddyClip(sid, tok, { mime: 'video/webm', exName: 'Squat' });
+    expect(clip.clipId).toBe(cid);
+
+    const ack = await client.uploadBuddyChunk(sid, tok, cid, 0, new Uint8Array([1, 2, 3, 4]), { contentType: 'video/webm', retries: 0 });
+    expect(ack.bytes).toBe(4);
+    expect((calls[2][1]?.headers as Record<string, string>).Authorization).toBe(`Bearer ${tok}`);
+    expect((calls[2][1]?.headers as Record<string, string>)['Content-Type']).toBe('video/webm');
+
+    const fin = await client.finalizeBuddyClip(sid, tok, cid, { totalChunks: 1 });
+    expect(fin.transcodeCodec).toBe('h264_nvenc');
+    expect(fin.job.deferredForWorkout).toBe(true);
+
+    const seenStates: string[] = [];
+    const done = await client.pollBuddyJob(sid, tok, cid, {
+      intervalMs: 50,
+      maxWaitMs: 5000,
+      onUpdate: (j) => seenStates.push(`${j.state}:${j.deferredForWorkout}`),
+    });
+    expect(seenStates).toEqual(['queued:true', 'running:false', 'done:false']);
+    expect(done.result?.analytics.barPath?.length).toBe(192);
+
+    const listed = await client.listBuddySession(sid, tok);
+    expect(listed.clips.length).toBe(1);
+    expect(listed.clips[0].clip?.module).toBe('RC');
+
+    const urlFromRel = client.buddyFileUrl(done.result!.urls.video!, tok);
+    expect(urlFromRel).toBe(`http://192.168.1.152:8766/api/rackclip/buddy/files/sessions/${sid}/${cid}/clip.mp4?token=${tok}`);
+    const urlFromKey = client.buddyFileUrl(`sessions/${sid}/${cid}/clip.mp4`, tok);
+    expect(urlFromKey).toBe(urlFromRel);
+
+    const del = await client.deleteBuddyClip(sid, tok, cid);
+    expect(del.deleted['clip.mp4']).toBe(true);
+  });
+
+  it('retries idempotent chunk PUT on transient 503/network and stops immediately on 403/413', async () => {
+    let attempts = 0;
+    const { client } = mkClient(async () => {
+      attempts += 1;
+      if (attempts === 1) throw new TypeError('Failed to fetch');
+      if (attempts === 2) return jsonRes({ ok: false, error: 'Temporarily busy' }, 503);
+      return jsonRes({ ok: true, sessionId: 'buddy-123456789012', clipId: 'clip-12345678', index: 3, bytes: 3, sha256: 'hh', duplicate: true, totalBytes: 12, chunkCount: 4 });
+    });
+    const ack = await client.uploadBuddyChunk('buddy-123456789012', 'tok', 'clip-12345678', 3, new ArrayBuffer(3), {
+      retries: 2,
+      retryDelayMs: 1,
+    });
+    expect(attempts).toBe(3);
+    expect(ack.duplicate).toBe(true);
+
+    let authCalls = 0;
+    const { client: cAuth } = mkClient(async () => {
+      authCalls += 1;
+      return jsonRes({ ok: false, error: 'Invalid session token' }, 403);
+    });
+    await expect(
+      cAuth.uploadBuddyChunk('buddy-123456789012', 'bad', 'clip-12345678', 0, new Uint8Array([9]), { retries: 3, retryDelayMs: 1 }),
+    ).rejects.toMatchObject({ kind: 'http', status: 403 });
+    expect(authCalls).toBe(1);
+  });
+
+  it('enforces client-side validation, rejects Armory fields, and handles poll abort/timeout', async () => {
+    const { client, calls } = mkClient(async () => jsonRes({
+      ok: true, sessionId: 'buddy-123456789012', clipId: 'clip-12345678', state: 'queued', deferredForWorkout: true, pct: 0,
+    }));
+
+    // Validation before network I/O
+    await expect(client.listBuddySession('buddy-123456789012', '')).rejects.toMatchObject({ kind: 'request' });
+    await expect(client.uploadBuddyChunk('buddy-123456789012', 'tok', 'clip-12345678', -1, new Uint8Array([1]))).rejects.toMatchObject({ kind: 'request' });
+    await expect(client.uploadBuddyChunk('buddy-123456789012', 'tok', 'clip-12345678', 0, new Uint8Array([]))).rejects.toMatchObject({ kind: 'request' });
+    await expect(client.createBuddyClip('buddy-123456789012', 'tok', { lanUrl: '/clips/x.mp4' } as never)).rejects.toMatchObject({ kind: 'request' });
+    await expect(client.finalizeBuddyClip('buddy-123456789012', 'tok', 'clip-12345678', { fileName: 'x.mp4' } as never)).rejects.toMatchObject({ kind: 'request' });
+    expect(() => client.buddyFileUrl('sessions/../../clips/x.mp4', 'tok')).toThrow(RackClipError);
+    expect(() => client.buddyFileUrl('/api/rackclip/buddy/files/../secret', 'tok')).toThrow(RackClipError);
+    expect(() => client.buddyFileUrl('sessions/buddy-123456789012/clip-12345678/clip.mp4', '')).toThrow(RackClipError);
+    expect(calls.length).toBe(0);
+
+    // Abort poll during sleep
+    const ctrl = new AbortController();
+    const pollP = client.pollBuddyJob('buddy-123456789012', 'tok', 'clip-12345678', {
+      intervalMs: 5000,
+      maxWaitMs: 60_000,
+      signal: ctrl.signal,
+      onUpdate: () => ctrl.abort(),
+    });
+    await expect(pollP).rejects.toMatchObject({ kind: 'aborted' });
+
+    // Bounded poll timeout
+    await expect(
+      client.pollBuddyJob('buddy-123456789012', 'tok', 'clip-12345678', { intervalMs: 50, maxWaitMs: 120 }),
+    ).rejects.toMatchObject({ kind: 'timeout' });
+  });
+
+  it('rejects malformed RC/RA sidecars inside Buddy job results with kind=schema', async () => {
+    const badAnalytics = clone(SQUAT.analytics);
+    badAnalytics.barPath![0].y = 9.9;
+    const { client } = mkClient(async () => jsonRes({
+      ok: true, sessionId: 'buddy-123456789012', clipId: 'clip-12345678', state: 'done', deferredForWorkout: false, pct: 100,
+      result: { clip: SQUAT.clip, analytics: badAnalytics, load: SQUAT.load, urls: {} },
+    }));
+    await expect(client.getBuddyJob('buddy-123456789012', 'tok', 'clip-12345678')).rejects.toMatchObject({ kind: 'schema' });
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Overlay math + renderer
 // ---------------------------------------------------------------------------
 
