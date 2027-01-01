@@ -4918,6 +4918,11 @@ class ArmoryCamService:
         self._preview_drive_file_id: str | None = None
         self._preview_drive_url: str | None = None
         self._preview_drive_dest_str: str = ""
+        self._preview_drive_cache_mono: float = 0.0
+        self._preview_drive_cache_dir: str = ""
+        self._backup247_scan_lock = threading.Lock()
+        self._backup247_scan_cache: tuple[float, str, int, int] | None = None
+        self._backup247_scan_inflight: bool = False
 
         self._procs: dict[str, subprocess.Popen[bytes]] = {}
         self._proc_urls: dict[str, str] = {}
@@ -4926,6 +4931,7 @@ class ArmoryCamService:
         self._backup_procs: dict[str, subprocess.Popen[bytes]] = {}
         self._backup_proc_urls: dict[str, str] = {}
         self._backup_proc_started_mono: dict[str, float] = {}
+        self._backup_last_progress: dict[str, tuple[int, str, int, float]] = {}
         self._backup_worker_by_slug: dict[str, threading.Thread] = {}
         self._backup_gen: dict[str, int] = {}
         self._seg_audio_cache: OrderedDict[str, bool] = OrderedDict()
@@ -6881,30 +6887,52 @@ class ArmoryCamService:
 
         for cam, bproc, buptime in backup_candidates:
             out_dir = self.backup247_root / cam.slug
+            newest_path: str | None = None
+            newest_name = ""
             latest_mt = 0.0
+            latest_size = 0
             if out_dir.is_dir():
                 try:
-                    newest_entry = None
-                    newest_name = ""
                     with os.scandir(out_dir) as it:
                         for ent in it:
                             nm = ent.name
                             if nm.startswith("raw_") and nm.endswith(".ts") and nm > newest_name:
                                 newest_name = nm
-                                newest_entry = ent
-                    if newest_entry is not None:
+                                newest_path = ent.path
+                    if newest_path is not None:
                         try:
-                            latest_mt = newest_entry.stat().st_mtime
+                            # Use os.stat(path), NOT DirEntry.stat(): on Windows NTFS, FindNextFile caches
+                            # stale creation-time mtime & size=0 while FFmpeg keeps the raw chunk handle open.
+                            live_st = os.stat(newest_path)
+                            latest_mt = float(live_st.st_mtime)
+                            latest_size = int(live_st.st_size)
                         except OSError:
                             pass
                 except OSError:
                     pass
-            raw_age = (now_wall - latest_mt) if latest_mt > 0.0 else buptime
+            mtime_age = max(0.0, now_wall - latest_mt) if latest_mt > 0.0 else buptime
+            bpid = int(getattr(bproc, "pid", 0) or 0)
+            with self.lock:
+                prev_prog = self._backup_last_progress.get(cam.slug)
+                if not newest_name:
+                    grow_age = buptime
+                elif prev_prog is None or prev_prog[0] != bpid:
+                    init_mono = (now_m - mtime_age) if latest_mt > 0.0 else (now_m - buptime)
+                    self._backup_last_progress[cam.slug] = (bpid, newest_name, latest_size, init_mono)
+                    grow_age = max(0.0, now_m - init_mono)
+                else:
+                    _prev_pid, prev_name, prev_size, last_grow_m = prev_prog
+                    if (newest_name != prev_name and latest_size > 0) or (latest_size > prev_size and latest_size > 0):
+                        last_grow_m = now_m
+                        self._backup_last_progress[cam.slug] = (bpid, newest_name, latest_size, last_grow_m)
+                    grow_age = max(0.0, now_m - last_grow_m)
+            raw_age = min(mtime_age, grow_age) if latest_mt > 0.0 else grow_age
             if raw_age >= b_threshold:
                 with self.lock:
                     if self._backup_procs.get(cam.slug) is bproc:
                         self._backup_procs.pop(cam.slug, None)
                         self._backup_proc_started_mono.pop(cam.slug, None)
+                        self._backup_last_progress.pop(cam.slug, None)
                         self._cam_watchdog_restarts[cam.slug] = self._cam_watchdog_restarts.get(cam.slug, 0) + 1
                         backup_to_kill.append((cam, bproc, raw_age))
 
@@ -7544,7 +7572,13 @@ class ArmoryCamService:
                     for slug, proc in self._procs.items()
                     if proc is not None and proc.poll() is None
                 }
-        res = MESH.get_json("recorder", "/internal/recorder/state", timeout=0.45, default=None)
+        res = MESH.get_json(
+            "recorder",
+            "/internal/recorder/state",
+            params={"include_backup": "0", "include_preview": "0"},
+            timeout=0.45,
+            default=None,
+        )
         if isinstance(res, dict) and res.get("ok"):
             raw_ring = res.get("liveRingSegments")
             hydrated_ring: dict[str, list[SegmentInfo]] = {}
@@ -13778,7 +13812,24 @@ class ArmoryCamService:
         base_dir = dest_root.parent if dest_root.name.lower() == "clips" else dest_root
         return base_dir / PREVIEW_DRIVE_FILENAME
 
-    def preview_drive_info(self) -> dict[str, Any]:
+    def preview_drive_info(self, *, force: bool = False, cache_ttl_sec: float = 30.0) -> dict[str, Any]:
+        with self.lock:
+            backup_dir = self.drive_backup_dir.strip()
+        now_m = time.monotonic()
+        if (
+            not force
+            and cache_ttl_sec > 0.0
+            and self._preview_drive_cache_mono > 0.0
+            and (now_m - self._preview_drive_cache_mono) < cache_ttl_sec
+            and backup_dir == self._preview_drive_cache_dir
+        ):
+            return {
+                "fileName": PREVIEW_DRIVE_FILENAME,
+                "driveFileId": self._preview_drive_file_id,
+                "driveUrl": self._preview_drive_url,
+                "updatedMs": self._preview_updated_ms,
+                "localUrl": "/api/preview.jpg",
+            }
         dest = self._drive_preview_path()
         dest_str = str(dest) if dest is not None else ""
         if dest is not None and dest.is_file():
@@ -13804,6 +13855,10 @@ class ArmoryCamService:
                 updated_ms = int(self.preview_local_path.stat().st_mtime * 1000)
             except OSError:
                 pass
+        if updated_ms is not None:
+            self._preview_updated_ms = updated_ms
+        self._preview_drive_cache_mono = now_m
+        self._preview_drive_cache_dir = backup_dir
 
         return {
             "fileName": PREVIEW_DRIVE_FILENAME,
@@ -13941,7 +13996,7 @@ class ArmoryCamService:
                 except Exception as exc:
                     self.log.warning("Failed writing Drive preview overview %s: %s", dest, exc)
 
-            return {"ok": True, "views": total_views, "liveViews": live_views, **self.preview_drive_info()}
+            return {"ok": True, "views": total_views, "liveViews": live_views, **self.preview_drive_info(force=True)}
 
     def _trigger_preview_refresh_async(self) -> None:
         if self._preview_refresh_lock.locked():
@@ -17208,7 +17263,38 @@ class ArmoryCamService:
             "totalGb": round(usage.total / (1024**3), 1),
         }
 
-    def backup247_status(self) -> dict[str, Any]:
+    @staticmethod
+    def _scan_backup247_raw_dir(raw_root: Path) -> tuple[int, int]:
+        """Fast Win32/POSIX os.scandir walk avoiding extra per-file stat syscalls."""
+        if not raw_root.is_dir():
+            return 0, 0
+        raw_bytes = 0
+        raw_files = 0
+        stack = [str(raw_root)]
+        while stack:
+            cur = stack.pop()
+            try:
+                with os.scandir(cur) as it:
+                    for entry in it:
+                        try:
+                            if entry.is_dir(follow_symlinks=False):
+                                stack.append(entry.path)
+                            elif entry.is_file(follow_symlinks=False):
+                                name = entry.name
+                                if name.startswith("raw_") or name.startswith("raw_aud_"):
+                                    raw_bytes += int(entry.stat(follow_symlinks=False).st_size)
+                                    raw_files += 1
+                        except OSError:
+                            pass
+            except OSError:
+                pass
+        return raw_bytes, raw_files
+
+    def _invalidate_backup247_scan_cache(self) -> None:
+        with self._backup247_scan_lock:
+            self._backup247_scan_cache = None
+
+    def backup247_status(self, *, force_scan: bool = False, cache_ttl_sec: float = 30.0) -> dict[str, Any]:
         with self.lock:
             enabled = bool(self.backup247_enabled)
             raw_root = self.backup247_root
@@ -17219,19 +17305,46 @@ class ArmoryCamService:
                 for slug, p in self._backup_procs.items()
                 if p is not None and p.poll() is None
             ]
+        raw_root_str = str(raw_root)
+        now_m = time.monotonic()
         raw_bytes = 0
         raw_files = 0
-        if raw_root.is_dir():
-            try:
-                for p in raw_root.rglob("*"):
-                    if p.is_file() and (p.name.startswith("raw_") or p.name.startswith("raw_aud_")):
-                        try:
-                            raw_bytes += p.stat().st_size
-                            raw_files += 1
-                        except OSError:
-                            pass
-            except OSError:
-                pass
+        need_sync_scan = False
+        need_bg_refresh = False
+        with self._backup247_scan_lock:
+            cached = self._backup247_scan_cache
+            if not force_scan and cached is not None and cached[1] == raw_root_str:
+                raw_bytes, raw_files = cached[2], cached[3]
+                if cache_ttl_sec <= 0.0 or (now_m - cached[0]) >= cache_ttl_sec:
+                    if not self._backup247_scan_inflight:
+                        self._backup247_scan_inflight = True
+                        need_bg_refresh = True
+            else:
+                need_sync_scan = True
+
+        if need_sync_scan:
+            raw_bytes, raw_files = self._scan_backup247_raw_dir(raw_root)
+            with self._backup247_scan_lock:
+                self._backup247_scan_cache = (time.monotonic(), raw_root_str, raw_bytes, raw_files)
+        elif need_bg_refresh:
+            def _bg_scan(target_root: Path, target_key: str) -> None:
+                try:
+                    rb, rf = self._scan_backup247_raw_dir(target_root)
+                    with self._backup247_scan_lock:
+                        self._backup247_scan_cache = (time.monotonic(), target_key, rb, rf)
+                except Exception:
+                    pass
+                finally:
+                    with self._backup247_scan_lock:
+                        self._backup247_scan_inflight = False
+
+            threading.Thread(
+                target=_bg_scan,
+                args=(raw_root, raw_root_str),
+                name="backup247-scan",
+                daemon=True,
+            ).start()
+
         last_run: dict[str, Any] | None = None
         st_path = self.logs_root / "last_compact_status.json"
         if st_path.is_file():
@@ -17358,6 +17471,7 @@ class ArmoryCamService:
             except Exception as exc:
                 self.log.exception("On-demand 24/7 compact error (%s): %s", day_str, exc)
             finally:
+                self._invalidate_backup247_scan_cache()
                 with self._compact_lock:
                     if self._compact_proc is proc:
                         self._compact_proc = None
@@ -18729,7 +18843,13 @@ class ArmoryCamService:
         cam_offline_names: list[str] = []
         rec_cams_map: dict[str, dict[str, Any]] | None = None
         if self.role not in ("all", "recorder"):
-            rec_st = MESH.get_json("recorder", "/internal/recorder/state", timeout=0.75, default=None)
+            rec_st = MESH.get_json(
+                "recorder",
+                "/internal/recorder/state",
+                params={"include_backup": "0", "include_ring": "0", "include_preview": "0"},
+                timeout=0.75,
+                default=None,
+            )
             if isinstance(rec_st, dict) and isinstance(rec_st.get("cameras"), list):
                 rec_cams_map = {
                     str(rc.get("slug")): rc
@@ -20506,18 +20626,47 @@ def create_app(service: ArmoryCamService) -> Flask:
             rec = service.recording
             paused = service.paused
             ret_days = service.retention_days
-        prev = service.preview_drive_info()
-        vx = service.voice.status_dict()
+        prev: dict[str, Any] | None = None
+        vx: dict[str, Any] | None = None
         if service.role == "hub":
-            rec_st = MESH.get_json("recorder", "/internal/recorder/state", timeout=0.45, default=None)
+            with service._status_mesh_pool_lock:
+                if service._status_mesh_pool is None:
+                    service._status_mesh_pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="armory-status-mesh")
+                mesh_pool = service._status_mesh_pool
+            f_rec = mesh_pool.submit(
+                MESH.get_json,
+                "recorder",
+                "/internal/recorder/state",
+                params={"light": "1"},
+                timeout=0.45,
+                default=None,
+            )
+            f_vx = mesh_pool.submit(
+                MESH.get_json,
+                "voice",
+                "/internal/voice/state",
+                timeout=0.45,
+                default=None,
+            )
+            try:
+                rec_st = f_rec.result(timeout=0.55)
+            except Exception:
+                rec_st = None
+            try:
+                vx_st = f_vx.result(timeout=0.55)
+            except Exception:
+                vx_st = None
             if isinstance(rec_st, dict) and rec_st.get("ok"):
                 rec = bool(rec_st.get("recording"))
                 paused = bool(rec_st.get("paused"))
                 if isinstance(rec_st.get("preview"), dict):
                     prev = rec_st["preview"]
-            vx_st = MESH.get_json("voice", "/internal/voice/state", timeout=0.45, default=None)
             if isinstance(vx_st, dict) and vx_st.get("ok") and isinstance(vx_st.get("voice"), dict):
                 vx = vx_st["voice"]
+        if prev is None:
+            prev = service.preview_drive_info()
+        if vx is None:
+            vx = service.voice.status_dict()
         payload: dict[str, Any] = {
             "service": "armory-cam",
             "serverEpochMs": int(time.time() * 1000),
@@ -20618,7 +20767,13 @@ def create_app(service: ArmoryCamService) -> Flask:
         service._refresh_config_if_changed()
         rec_cams_by_slug: dict[str, dict[str, Any]] = {}
         if service.role == "hub":
-            rec_st = MESH.get_json("recorder", "/internal/recorder/state", timeout=0.45, default=None)
+            rec_st = MESH.get_json(
+                "recorder",
+                "/internal/recorder/state",
+                params={"include_backup": "0", "include_ring": "0", "include_preview": "0"},
+                timeout=0.45,
+                default=None,
+            )
             if isinstance(rec_st, dict) and isinstance(rec_st.get("cameras"), list):
                 for rc in rec_st["cameras"]:
                     if isinstance(rc, dict) and rc.get("slug"):
@@ -24868,6 +25023,32 @@ def create_app(service: ArmoryCamService) -> Flask:
 
     @app.get("/internal/recorder/state")
     def internal_recorder_state() -> Response:
+        light = str(request.args.get("light", "")).strip().lower() in ("1", "true", "yes")
+        include_backup = (not light) and (
+            str(request.args.get("include_backup", "1")).strip().lower() not in ("0", "false", "no")
+        )
+        include_ring = (not light) and (
+            str(request.args.get("include_ring", "1")).strip().lower() not in ("0", "false", "no")
+        )
+        include_preview = str(request.args.get("include_preview", "1")).strip().lower() not in ("0", "false", "no")
+        if light:
+            with service.lock:
+                rec = bool(service.recording)
+                paused = bool(service.paused)
+                asid = service.active_session_id
+                aname = service.active_session_name
+                lp_ms = int(service._last_poll_ok_ms)
+            payload: dict[str, Any] = {
+                "ok": True,
+                "recording": rec,
+                "paused": paused,
+                "activeSessionId": asid,
+                "activeSessionName": aname,
+                "lastPollOkMs": lp_ms,
+            }
+            if include_preview:
+                payload["preview"] = service.preview_drive_info()
+            return jsonify(payload)
         with service.lock:
             cams = [
                 {
@@ -24899,35 +25080,40 @@ def create_app(service: ArmoryCamService) -> Flask:
             asid = service.active_session_id
             aname = service.active_session_name
             lp_ms = int(service._last_poll_ok_ms)
-            live_ring = {
-                r_slug: [
-                    {
-                        "path": str(seg.path),
-                        "startMs": int(seg.start_ms),
-                        "endMs": int(seg.end_ms),
-                        "energy": float(seg.energy),
-                        "camera": str(seg.camera),
-                    }
-                    for seg in segs[-64:]
-                ]
-                for r_slug, segs in service.ring_segments.items()
-                if segs
-            }
-        return jsonify(
-            {
-                "ok": True,
-                "recording": rec,
-                "paused": paused,
-                "activeSessionId": asid,
-                "activeSessionName": aname,
-                "lastPollOkMs": lp_ms,
-                "capturingSlugs": cap_slugs,
-                "liveRingSegments": live_ring,
-                "cameras": cams,
-                "backup247": service.backup247_status(),
-                "preview": service.preview_drive_info(),
-            }
-        )
+            live_ring = (
+                {
+                    r_slug: [
+                        {
+                            "path": str(seg.path),
+                            "startMs": int(seg.start_ms),
+                            "endMs": int(seg.end_ms),
+                            "energy": float(seg.energy),
+                            "camera": str(seg.camera),
+                        }
+                        for seg in segs[-64:]
+                    ]
+                    for r_slug, segs in service.ring_segments.items()
+                    if segs
+                }
+                if include_ring
+                else {}
+            )
+        full_payload: dict[str, Any] = {
+            "ok": True,
+            "recording": rec,
+            "paused": paused,
+            "activeSessionId": asid,
+            "activeSessionName": aname,
+            "lastPollOkMs": lp_ms,
+            "capturingSlugs": cap_slugs,
+            "liveRingSegments": live_ring,
+            "cameras": cams,
+        }
+        if include_backup:
+            full_payload["backup247"] = service.backup247_status()
+        if include_preview:
+            full_payload["preview"] = service.preview_drive_info()
+        return jsonify(full_payload)
 
     @app.post("/internal/recorder/resume")
     def internal_recorder_resume() -> Response:

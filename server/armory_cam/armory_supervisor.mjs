@@ -471,7 +471,7 @@ async function detectWorkoutActivity() {
   const [recProbe, hubProbe, clipsProbe] = await Promise.all([
     disabledSet.has("recorder")
       ? Promise.resolve(null)
-      : loopbackHttpJson(WORKER_PORTS.recorder, "GET", "/internal/recorder/state", null, 450),
+      : loopbackHttpJson(WORKER_PORTS.recorder, "GET", "/internal/recorder/state?light=1&include_preview=0", null, 450),
     disabledSet.has("hub")
       ? Promise.resolve(null)
       : loopbackHttpJson(WORKER_PORTS.hub, "GET", "/internal/hub/voice-flags", null, 450),

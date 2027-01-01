@@ -22819,6 +22819,151 @@ console.log('CUBE_OK');
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_ping_light_recorder_state_and_backup247_scandir_cache(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="armory_ping_cache_"))
+        try:
+            svc = ac.ArmoryCamService(root_dir=tmp, voice_autostart=False)
+            app = ac.create_app(svc)
+            client = app.test_client()
+
+            # Seed raw247 files and verify os.scandir counts match and TTL cache avoids repeated walks
+            raw_dir = svc.backup247_root / "rack_cam"
+            raw_dir.mkdir(parents=True, exist_ok=True)
+            (raw_dir / "raw_20261231_190000.ts").write_bytes(b"a" * 1234)
+            (raw_dir / "raw_aud_20261231_190000.m4a").write_bytes(b"b" * 567)
+            (raw_dir / "ignore_me.tmp").write_bytes(b"c" * 999)
+
+            scan_calls: list[int] = []
+            orig_scan = svc._scan_backup247_raw_dir
+
+            def _counting_scan(root_p: Path) -> tuple[int, int]:
+                scan_calls.append(1)
+                return orig_scan(root_p)
+
+            svc._scan_backup247_raw_dir = _counting_scan  # type: ignore[method-assign]
+
+            st1 = svc.backup247_status()
+            self.assertEqual(st1["rawFiles"], 2)
+            self.assertEqual(st1["rawBytes"], 1234 + 567)
+            self.assertEqual(len(scan_calls), 1)
+
+            # Second call within TTL hits cache without re-scanning disk
+            st2 = svc.backup247_status()
+            self.assertEqual(st2["rawFiles"], 2)
+            self.assertEqual(len(scan_calls), 1)
+
+            # Explicit invalidation forces fresh scan on next call
+            (raw_dir / "raw_20261231_190500.ts").write_bytes(b"d" * 100)
+            svc._invalidate_backup247_scan_cache()
+            st3 = svc.backup247_status()
+            self.assertEqual(st3["rawFiles"], 3)
+            self.assertEqual(st3["rawBytes"], 1234 + 567 + 100)
+            self.assertEqual(len(scan_calls), 2)
+
+            # /internal/recorder/state?light=1 MUST NOT call backup247_status() or return heavy fields
+            with mock.patch.object(svc, "backup247_status", side_effect=AssertionError("light mode must not scan backup247")):
+                r_light = client.get("/internal/recorder/state?light=1")
+                self.assertEqual(r_light.status_code, 200)
+                doc_light = r_light.get_json()
+                self.assertTrue(doc_light["ok"])
+                self.assertIn("recording", doc_light)
+                self.assertIn("paused", doc_light)
+                self.assertIn("activeSessionId", doc_light)
+                self.assertIn("preview", doc_light)
+                self.assertNotIn("backup247", doc_light)
+                self.assertNotIn("liveRingSegments", doc_light)
+
+                # include_backup=0 also skips backup247_status() while keeping cameras
+                r_nobak = client.get("/internal/recorder/state?include_backup=0&include_ring=0&include_preview=0")
+                self.assertEqual(r_nobak.status_code, 200)
+                doc_nobak = r_nobak.get_json()
+                self.assertIn("cameras", doc_nobak)
+                self.assertNotIn("backup247", doc_nobak)
+                self.assertNotIn("preview", doc_nobak)
+                self.assertEqual(doc_nobak["liveRingSegments"], {})
+
+            # Hub /api/ping passes light=1 to recorder mesh call
+            svc.role = "hub"
+            mesh_calls: list[tuple[str, str, dict[str, Any] | None]] = []
+
+            def _fake_mesh_get(target: str, path: str, *, params=None, timeout=1.5, default=None):
+                mesh_calls.append((target, path, params))
+                if target == "recorder":
+                    return {"ok": True, "recording": True, "paused": False, "preview": {"driveUrl": "https://drive.google.com/file/d/abc/view", "updatedMs": 123456}}
+                if target == "voice":
+                    return {"ok": True, "voice": {"enabled": True, "ready": True, "listening": True, "device": "S330"}}
+                return default
+
+            with mock.patch.object(ac.MESH, "get_json", side_effect=_fake_mesh_get):
+                r_ping = client.get("/api/ping")
+            self.assertEqual(r_ping.status_code, 200)
+            p_doc = r_ping.get_json()
+            self.assertTrue(p_doc["recording"])
+            self.assertEqual(p_doc["previewDriveUrl"], "https://drive.google.com/file/d/abc/view")
+            self.assertEqual(p_doc["voice"]["device"], "S330")
+            rec_calls = [c for c in mesh_calls if c[0] == "recorder"]
+            self.assertEqual(len(rec_calls), 1)
+            self.assertEqual(rec_calls[0][1], "/internal/recorder/state")
+            self.assertEqual(rec_calls[0][2], {"light": "1"})
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_backup247_watchdog_uses_live_stat_and_tracks_growth(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="armory_b247_wd_"))
+        try:
+            svc = ac.ArmoryCamService(root_dir=tmp, voice_autostart=False)
+            cam = svc.cameras[0]
+            out_dir = svc.backup247_root / cam.slug
+            out_dir.mkdir(parents=True, exist_ok=True)
+            raw_f = out_dir / "raw_20261231_193026.ts"
+            raw_f.write_bytes(b"x" * 4096)
+
+            class _FakeProc:
+                def __init__(self, pid: int) -> None:
+                    self.pid = pid
+                    self.killed = False
+
+                def poll(self):
+                    return 1 if self.killed else None
+
+                def kill(self) -> None:
+                    self.killed = True
+
+            # 1. Actively written file (live os.stat fresh & growing) MUST NOT be killed even past 30s uptime
+            proc1 = _FakeProc(101)
+            now_m = 1000.0
+            with svc.lock:
+                svc._backup_procs[cam.slug] = proc1  # type: ignore[assignment]
+                svc._backup_proc_started_mono[cam.slug] = now_m - 45.0
+            # Even if DirEntry.stat() would have returned stale creation time, os.stat(path) sees fresh write
+            restarted1 = svc.check_camera_stall_watchdog(now_mono=now_m, backup_stall_sec=30.0)
+            self.assertEqual(restarted1, [])
+            self.assertFalse(proc1.killed)
+
+            # Growth keeps process alive even if wall mtime is mocked old
+            old_ts = time.time() - 60.0
+            raw_f.write_bytes(b"x" * 8192)
+            os.utime(raw_f, (old_ts, old_ts))
+            restarted2 = svc.check_camera_stall_watchdog(now_mono=now_m + 10.0, backup_stall_sec=30.0)
+            self.assertEqual(restarted2, [])
+            self.assertFalse(proc1.killed)
+
+            # 2. Truly stalled process (size unchanged AND mtime stale >= 30s) MUST be killed
+            restarted3 = svc.check_camera_stall_watchdog(now_mono=now_m + 45.0, backup_stall_sec=30.0)
+            self.assertEqual(restarted3, [cam.slug])
+            self.assertTrue(proc1.killed)
+
+            # 3. Cold hung process whose newest raw file has stale mtime >= 30s MUST be killed immediately
+            proc2 = _FakeProc(202)
+            with svc.lock:
+                svc._backup_procs[cam.slug] = proc2  # type: ignore[assignment]
+                svc._backup_proc_started_mono[cam.slug] = now_m + 50.0
+            restarted4 = svc.check_camera_stall_watchdog(now_mono=now_m + 95.0, backup_stall_sec=30.0)
+            self.assertEqual(restarted4, [cam.slug])
+            self.assertTrue(proc2.killed)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()
