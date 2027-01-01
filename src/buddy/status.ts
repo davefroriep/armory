@@ -180,5 +180,19 @@ export function summarizeAnalytics(a: RackAnalyticsSidecar | null | undefined): 
   return parts.join(' · ');
 }
 
+/** Compact pill summary for the seamless set-to-set floating banner (`Air Squat · 3 reps ✓`). */
+export function summarizeReadyPill(exName: string | null | undefined, a: RackAnalyticsSidecar | null | undefined): string {
+  const name = (exName || '').trim();
+  let metric = '';
+  if (a?.mode === 'hold') {
+    metric = fin(a.workDurSec) ? `Hold · ${a.workDurSec.toFixed(1)} s` : 'Hold';
+  } else if (a?.mode === 'reps') {
+    metric = `${a.detectedReps} rep${a.detectedReps === 1 ? '' : 's'}`;
+  } else {
+    metric = 'Ready';
+  }
+  return name ? `${name} · ${metric} ✓` : `${metric} ✓`;
+}
+
 /** Whether the job reached a terminal state. */
 export const isJobTerminal = (job: BuddyJobStatus | null | undefined): boolean => !!job && (job.state === 'done' || job.state === 'error');

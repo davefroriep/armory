@@ -218,6 +218,153 @@ def extract_bar_path_from_track(trk: dict[str, Any] | None) -> list[dict[str, An
     return None
 
 
+_HIP_BAR_PATH_KEYS: tuple[str, ...] = (
+    "squat",
+    "lunge",
+    "split-squat",
+    "split squat",
+    "bulgarian",
+    "deadlift",
+    "romanian",
+    "rdl",
+    "stiff-leg",
+    "stiff leg",
+    "hinge",
+    "good morning",
+    "good-morning",
+    "hip thrust",
+    "hip-thrust",
+    "glute bridge",
+    "glute-bridge",
+    "glute-ham",
+    "glute ham",
+    "step-up",
+    "step up",
+    "stepup",
+    "calf raise",
+    "calf-raise",
+    "leg press",
+    "leg-press",
+    "hack squat",
+    "hack-squat",
+    "back extension",
+    "back-extension",
+    "hyperextension",
+    "leg extension",
+    "leg-extension",
+    "leg curl",
+    "leg-curl",
+)
+
+_WRIST_BAR_PATH_KEYS: tuple[str, ...] = (
+    "bench",
+    "press",
+    "push-up",
+    "pushup",
+    "push up",
+    "dip",
+    "row",
+    "pull-up",
+    "pullup",
+    "pull up",
+    "chin-up",
+    "chinup",
+    "chin up",
+    "pulldown",
+    "pull-down",
+    "pull down",
+    "curl",
+    "pushdown",
+    "push-down",
+    "push down",
+    "tricep",
+    "bicep",
+    "fly",
+    "flye",
+    "lateral raise",
+    "lateral-raise",
+    "front raise",
+    "front-raise",
+    "rear delt",
+    "rear-delt",
+    "face pull",
+    "face-pull",
+    "upright",
+    "shrug",
+    "skull",
+    "extension",
+    "clean",
+    "snatch",
+    "jerk",
+    "swing",
+)
+
+
+def select_pose_bar_path_channel(
+    pose_frames: Sequence[Any],
+    *,
+    ex_id: str = "",
+    ex_name: str = "",
+    equipment: str = "",
+    detected_method: str = "",
+) -> str:
+    """Choose `'hip'` vs `'wrist'` for Zero-ROI / pose bar-path tracking.
+
+    Uses tagged/detected exercise name first (lower-body/squat/hinge/lunge -> `'hip'`,
+    pressing/pulling/rows/curls -> `'wrist'`), falling back to hip-vs-wrist vertical
+    oscillation dominance on the pose sequence when untagged.
+    """
+    hay = f"{ex_id} {ex_name}".lower().strip()
+    if hay:
+        # Check lower-body/hip movements BEFORE upper-body so e.g. 'leg press' / 'back extension' / 'leg curl' map to hip
+        if any(k in hay for k in _HIP_BAR_PATH_KEYS):
+            return "hip"
+        if any(k in hay for k in _WRIST_BAR_PATH_KEYS):
+            return "wrist"
+
+    pres = [pf for pf in pose_frames if getattr(pf, "present", False)]
+    if len(pres) < 3:
+        return "wrist"
+
+    w_pres = [pf for pf in pres if float(getattr(pf, "wrist_conf", 0.0) or 0.0) >= 0.20 and float(getattr(pf, "wrist_y", 0.0) or 0.0) > 0.0]
+    if len(w_pres) < 3:
+        return "hip"
+
+    def _span90(vals: Sequence[float]) -> float:
+        if len(vals) < 3:
+            return 0.0
+        arr = np.asarray(vals, dtype=np.float64)
+        return float(np.percentile(arr, 95) - np.percentile(arr, 5))
+
+    hip_span = _span90([float(getattr(pf, "hip_y", 0.0) or 0.0) for pf in pres])
+    sh_span = _span90([float(getattr(pf, "sh_y", 0.0) or 0.0) for pf in pres])
+    wrist_span = _span90([float(getattr(pf, "wrist_y", 0.0) or 0.0) for pf in w_pres])
+    wrist_rel_sh_span = _span90([
+        float(getattr(pf, "wrist_y", 0.0) or 0.0) - float(getattr(pf, "sh_y", 0.0) or 0.0)
+        for pf in w_pres
+    ])
+    knee_span = _span90([float(getattr(pf, "knee_ang", 170.0) or 170.0) for pf in pres])
+    elbow_span = _span90([float(getattr(pf, "elbow_ang", 150.0) or 150.0) for pf in pres])
+    torso_span = _span90([float(getattr(pf, "torso_ang", 0.0) or 0.0) for pf in pres])
+    med_w2s = float(np.median([float(getattr(pf, "wrist_to_sh_y", 0.5) or 0.5) for pf in w_pres]))
+
+    # Overhead hanging / pressing (pull-ups, OHP) -> wrist
+    if med_w2s <= -0.15 and elbow_span >= 40.0 and knee_span < 35.0:
+        return "wrist"
+    # Squat / lunge pattern: significant hip drop + knee flexion with hands moving primarily with torso
+    if hip_span >= 0.075 and knee_span >= 28.0 and wrist_rel_sh_span <= max(0.08, 0.75 * max(hip_span, sh_span)):
+        return "hip"
+    # Hinge / RDL / deadlift pattern: strong torso incline + shoulder travel with relatively straight arms
+    if hip_span >= 0.04 and torso_span >= 25.0 and sh_span >= 0.10 and elbow_span < 35.0 and wrist_rel_sh_span < 0.65 * sh_span:
+        return "hip"
+    # Direct hip vertical dominance over independent wrist travel
+    if hip_span >= 0.07 and hip_span >= wrist_rel_sh_span * 1.15 and hip_span >= wrist_span * 0.65:
+        return "hip"
+    if detected_method == "pose_v2:hip_y" and hip_span >= 0.06 and wrist_rel_sh_span <= hip_span * 1.15:
+        return "hip"
+    return "wrist"
+
+
 def extract_bar_path_from_pose(
     pose_frames: Sequence[Any],
     *,
@@ -255,8 +402,11 @@ def extract_bar_path_from_pose(
             hy = float(getattr(pf, "hip_y", 0.0) or 0.0)
             if hy <= 0.0:
                 continue
+            hx = float(getattr(pf, "hip_x", 0.0) or 0.0)
+            if hx <= 0.0:
+                hx = float(getattr(pf, "torso_cx", 0.0) or getattr(pf, "cx", 0.5) or 0.5)
             ts.append(float(pf.t))
-            xs.append(float(getattr(pf, "cx", 0.5) or 0.5))
+            xs.append(hx)
             ys.append(hy)
             confs.append(0.85)
     if len(ts) < 3:
@@ -795,6 +945,7 @@ class RackEngine:
         copy_video_to_store: bool = False,
         storage_key: str = "",
         media_url: str = "",
+        out_artifacts: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Analyze one clip through `RackEngine` (`RC` + `RA` + optional `RR`) with zero mutation to `clips/`."""
         p = Path(video_path)
@@ -837,7 +988,8 @@ class RackEngine:
                 logged_reps=eff_logged_reps,
                 cal_profile=cal_profile,
                 stations_path=self.stations_path,
-                out_artifacts=(artifacts if (include_bar_path and not is_known_hold) else None),
+                zero_roi=zero_roi,
+                out_artifacts=(artifacts if ((include_bar_path or out_artifacts is not None) and not is_known_hold) else None),
             )
             if raw_analytics is None:
                 raw_analytics = ca.summarize_reps_payload(
@@ -858,7 +1010,15 @@ class RackEngine:
                     bar_path = extract_bar_path_from_track(artifacts["bar_track"])
                 if bar_path is None and artifacts.get("pose_frames"):
                     pf = artifacts["pose_frames"]
-                    bar_path = extract_bar_path_from_pose(pf, channel="wrist") or extract_bar_path_from_pose(pf, channel="hip")
+                    pref_ch = select_pose_bar_path_channel(
+                        pf,
+                        ex_id=ex_id,
+                        ex_name=ex_name,
+                        equipment=equipment,
+                        detected_method=meth,
+                    )
+                    alt_ch = "wrist" if pref_ch == "hip" else "hip"
+                    bar_path = extract_bar_path_from_pose(pf, channel=pref_ch) or extract_bar_path_from_pose(pf, channel=alt_ch)
                 if bar_path is None and station and meth.startswith("bar_tracker:"):
                     try:
                         trk = bt.extract_equipment_track(
@@ -874,9 +1034,20 @@ class RackEngine:
                 if bar_path is None and geom["durationSec"] > 0.4 and not artifacts.get("pose_frames"):
                     try:
                         pf, _times = ca._read_pose_frames(p, sample_hz=6.0, cal_profile=cal_profile)
-                        bar_path = extract_bar_path_from_pose(pf, channel="wrist") or extract_bar_path_from_pose(pf, channel="hip")
+                        artifacts["pose_frames"] = pf
+                        pref_ch = select_pose_bar_path_channel(
+                            pf,
+                            ex_id=ex_id,
+                            ex_name=ex_name,
+                            equipment=equipment,
+                            detected_method=meth,
+                        )
+                        alt_ch = "wrist" if pref_ch == "hip" else "hip"
+                        bar_path = extract_bar_path_from_pose(pf, channel=pref_ch) or extract_bar_path_from_pose(pf, channel=alt_ch)
                     except Exception:
                         bar_path = None
+        if out_artifacts is not None:
+            out_artifacts.update(artifacts)
 
         analytics_doc = build_analytics_sidecar(
             raw_analytics,

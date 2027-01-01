@@ -30,6 +30,8 @@ import time
 import unittest
 from unittest import mock
 
+import numpy as np
+
 _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
@@ -766,6 +768,301 @@ class TestBuddyFifoQueueAndDeferral(unittest.TestCase):
             self.assertFalse((root / "sessions" / s_exp).exists())
             self.assertTrue((root / "sessions" / s_live).is_dir())
             self.assertTrue((root / "sessions" / "standalone" / "clip1" / "clip.json").is_file())
+
+
+class TestStep3CPortraitBarPathGeminiAndAutoTrim(unittest.TestCase):
+    def _make_portrait_squat_frames(
+        self,
+        *,
+        med_bh: float = 0.832,
+        med_cx: float = 0.507,
+        cx_drift: float = 0.0,
+        frame_w: int = 720,
+        frame_h: int = 1280,
+    ) -> list[object]:
+        import lift_detector as ld
+
+        frames: list[ld.PoseFrame] = []
+        n = 40
+        # 3 clean squat cycles across 0..7.8 s (matching Jenna's real air-squat kinematics)
+        for i in range(n):
+            t = i * 0.2
+            phase = 0.0
+            if 0.8 <= t <= 7.4:
+                # 3 cycles over 6.6s -> 2.2s/rep
+                phase = 0.5 - 0.5 * float(np.cos(2.0 * np.pi * (t - 0.8) / 2.2))
+            cx = med_cx + (cx_drift * (i / max(1, n - 1))) + 0.01 * float(np.sin(i * 0.7))
+            hip_y = 0.56 + 0.12 * phase
+            sh_y = 0.24 + 0.34 * phase
+            # Hands held near chest/shoulders so wrists ride vertically with shoulders (small elbow change)
+            wrist_y = sh_y + 0.09 + 0.03 * phase
+            bh = med_bh - 0.30 * phase
+            knee_ang = 176.0 - 68.0 * phase
+            elbow_ang = 34.0 + 14.0 * phase
+            frames.append(
+                ld.PoseFrame(
+                    t=t,
+                    present=True,
+                    cx=cx,
+                    cy=0.52 + 0.10 * phase,
+                    bw=0.36,
+                    bh=bh,
+                    torso_ang=6.0 + 16.0 * phase,
+                    sh_y=sh_y,
+                    hip_y=hip_y,
+                    wrist_y=wrist_y,
+                    wrist_to_sh_y=(wrist_y - sh_y) / 0.28,
+                    elbow_ang=elbow_ang,
+                    knee_ang=knee_ang,
+                    torso_len=0.28,
+                    wrist_conf=0.88,
+                    torso_cx=cx,
+                    wrist_x=cx + 0.02,
+                    hip_x=cx,
+                    frame_w=frame_w,
+                    frame_h=frame_h,
+                )
+            )
+        return frames
+
+    def test_portrait_med_bh_above_078_counts_3_reps_while_preserving_basement_and_walkby_guards(self) -> None:
+        import lift_detector as ld
+
+        # 1) Portrait 720x1280 with med_bh=0.832 -> counts 3 reps automatically AND with zero_roi=True
+        pf_port = self._make_portrait_squat_frames(med_bh=0.832, frame_w=720, frame_h=1280)
+        cyc_auto = ld._detect_rep_cycles(pf_port, 0, len(pf_port) - 1)
+        self.assertIsNotNone(cyc_auto)
+        self.assertEqual(cyc_auto["repCount"], 3.0)
+
+        cyc_zroi = ld._detect_rep_cycles(pf_port, 0, len(pf_port) - 1, zero_roi=True)
+        self.assertIsNotNone(cyc_zroi)
+        self.assertEqual(cyc_zroi["repCount"], 3.0)
+
+        # Off-center portrait lifter (med_cx=0.26) also accepted in zero_roi / portrait
+        pf_left = self._make_portrait_squat_frames(med_bh=0.832, med_cx=0.26, frame_w=720, frame_h=1280)
+        cyc_left = ld._detect_rep_cycles(pf_left, 0, len(pf_left) - 1, zero_roi=True)
+        self.assertIsNotNone(cyc_left)
+        self.assertEqual(cyc_left["repCount"], 3.0)
+
+        # 2) Basement 16:9 landscape DVR (`zero_roi=False`, 1920x1080) with `med_bh > 0.78` STILL rejects
+        pf_land_big = self._make_portrait_squat_frames(med_bh=0.98, frame_w=1920, frame_h=1080)
+        self.assertIsNone(ld._detect_rep_cycles(pf_land_big, 0, len(pf_land_big) - 1, zero_roi=False))
+
+        # 3) Horizontal walk-by (`cx_std > 0.065` / `cx_span > 0.15`) is STILL rejected even in portrait/zero_roi
+        pf_walk = self._make_portrait_squat_frames(med_bh=0.832, cx_drift=0.45, frame_w=720, frame_h=1280)
+        self.assertIsNone(ld._detect_rep_cycles(pf_walk, 0, len(pf_walk) - 1, zero_roi=True))
+
+    def test_smart_hip_vs_wrist_bar_path_selection(self) -> None:
+        import lift_detector as ld
+
+        squat_pf = self._make_portrait_squat_frames(med_bh=0.832)
+        # Named lower-body / squat / hinge / lunge -> hip
+        for name in ("Air Squat", "Barbell Back Squat", "Romanian Deadlift", "Bulgarian Split Squat", "Leg Press", "Lunge"):
+            self.assertEqual(re_mod.select_pose_bar_path_channel(squat_pf, ex_name=name), "hip", name)
+        # Named press / pull / row / curl -> wrist
+        for name in ("Barbell Bench Press", "Overhead Press", "Barbell Row", "Dumbbell Curl", "Pull-Up", "Cable Pushdown"):
+            self.assertEqual(re_mod.select_pose_bar_path_channel(squat_pf, ex_name=name), "wrist", name)
+        # Untagged air squat (even with wrist_y riding sh_y) -> hip
+        self.assertEqual(re_mod.select_pose_bar_path_channel(squat_pf, ex_name=""), "hip")
+
+        # Untagged standing curl / press: steady hips, big elbow & wrist-relative-to-shoulder stroke -> wrist
+        curl_pf = [
+            ld.PoseFrame(
+                t=i * 0.2,
+                present=True,
+                cx=0.5,
+                cy=0.5,
+                bw=0.35,
+                bh=0.75,
+                torso_ang=4.0,
+                sh_y=0.30,
+                hip_y=0.55 + 0.005 * float(np.sin(i)),
+                wrist_y=0.52 - 0.18 * (0.5 - 0.5 * float(np.cos(i * 0.8))),
+                wrist_to_sh_y=0.5,
+                elbow_ang=165.0 - 110.0 * (0.5 - 0.5 * float(np.cos(i * 0.8))),
+                knee_ang=175.0,
+                wrist_conf=0.9,
+                torso_cx=0.5,
+                wrist_x=0.5,
+                hip_x=0.5,
+            )
+            for i in range(25)
+        ]
+        self.assertEqual(re_mod.select_pose_bar_path_channel(curl_pf, ex_name=""), "wrist")
+
+    def test_auto_trim_window_and_lockstep_sidecar_shift_with_real_ffmpeg(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            src = _generate_test_video(Path(td) / "long.mp4", vcodec="libx264", acodec="aac", duration_sec=6.0)
+            rc = re_mod.build_clip_sidecar(
+                clip_id="clip-trimtest01",
+                session_id="buddy-trimtest123456",
+                file_name="clip.mp4",
+                source_kind="phone_stream",
+                duration_sec=6.0,
+                unrack_sec=2.0,
+                rerack_sec=4.0,
+                detector="pose_v2:sh_y",
+                confidence=0.82,
+                rep_count=2.0,
+            )
+            ra = re_mod.build_analytics_sidecar(
+                {
+                    "v": 1,
+                    "method": "pose_v2:sh_y",
+                    "mode": "reps",
+                    "detectedReps": 2,
+                    "confidence": 0.82,
+                    "clipDurSec": 6.0,
+                    "firstRepStartSec": 2.0,
+                    "lastRepEndSec": 4.0,
+                    "reps": [
+                        {"n": 1, "startSec": 2.0, "turnSec": 2.5, "endSec": 3.0, "durSec": 1.0, "upSec": 0.5, "downSec": 0.5, "pauseSec": 0.0},
+                        {"n": 2, "startSec": 3.0, "turnSec": 3.5, "endSec": 4.0, "durSec": 1.0, "upSec": 0.5, "downSec": 0.5, "pauseSec": 0.0},
+                    ],
+                    "analyzedAtMs": 123456,
+                },
+                clip_id="clip-trimtest01",
+                bar_path=[
+                    {"t": round(k * 0.25, 3), "x": 0.5, "y": 0.6, "conf": 0.9, "source": "hip"}
+                    for k in range(25)
+                ],
+            )
+            win = ba.compute_auto_trim_window(rc, ra)
+            self.assertEqual(win, (1.5, 4.5))
+
+            # Dead space < 1.5s -> no trim
+            ra_tight = dict(ra, firstRepStartSec=0.4, lastRepEndSec=5.6)
+            self.assertIsNone(ba.compute_auto_trim_window(rc, ra_tight))
+            # single_fallback -> no trim
+            ra_fb = dict(ra, method="pose_v2:single_fallback")
+            self.assertIsNone(ba.compute_auto_trim_window(rc, ra_fb))
+
+            dst = Path(td) / "trimmed.mp4"
+            info = ba.trim_mp4_clean(src, dst, start_sec=win[0], duration_sec=win[1] - win[0])
+            self.assertAlmostEqual(info["durationSec"], 3.0, delta=0.25)
+
+            rc_new, ra_new = ba.shift_sidecars_for_trim(rc, ra, trim_start_sec=win[0], new_geom=info, mp4_path=dst)
+            self.assertTrue(re_mod.validate_clip_sidecar(rc_new)[0])
+            self.assertTrue(re_mod.validate_analytics_sidecar(ra_new)[0])
+            self.assertEqual(ra_new["clipDurSec"], rc_new["media"]["durationSec"])
+            self.assertAlmostEqual(ra_new["firstRepStartSec"], 0.5, delta=0.05)
+            self.assertAlmostEqual(ra_new["lastRepEndSec"], 2.5, delta=0.05)
+            self.assertAlmostEqual(ra_new["reps"][0]["startSec"], 0.5, delta=0.05)
+            self.assertAlmostEqual(ra_new["reps"][1]["endSec"], 2.5, delta=0.05)
+            self.assertEqual(rc_new["window"]["unrackSec"], ra_new["firstRepStartSec"])
+            self.assertEqual(rc_new["window"]["rerackSec"], ra_new["lastRepEndSec"])
+            bp = ra_new["barPath"]
+            self.assertGreaterEqual(len(bp), 10)
+            self.assertGreaterEqual(bp[0]["t"], 0.0)
+            self.assertLessEqual(bp[-1]["t"], ra_new["clipDurSec"])
+
+    def test_gemini_identifier_timeout_daily_cap_and_non_fatal_buddy_fallback(self) -> None:
+        import lift_identifier as li
+        import lift_linker as ll
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            vid = _generate_test_video(root / "clip.mp4", vcodec="libx264", acodec="aac", duration_sec=2.0)
+            strip = li.build_clip_5frame_strip_jpeg(vid, start_sec=0.2, end_sec=1.8)
+            self.assertIsNotNone(strip)
+            assert strip is not None
+            self.assertGreater(len(strip), 1000)
+
+            # 1) Happy path with fake Gemini client -> parses JSON + logs usage row
+            class _FakeResp:
+                text = json.dumps({
+                    "is_lift": True,
+                    "ex_name": "Air Squat",
+                    "equipment": "bw",
+                    "is_hold": False,
+                    "confidence": 0.96,
+                    "reason": "Bodyweight squats",
+                })
+                usage_metadata = {"prompt_token_count": 1200, "candidates_token_count": 40, "thoughts_token_count": 80, "total_token_count": 1320}
+
+            fake_client = mock.MagicMock()
+            fake_client.models.generate_content.return_value = _FakeResp()
+            res_ok = li.identify_clip_from_strip(
+                strip,
+                usage_root=root,
+                duration_sec=2.0,
+                timeout_sec=3.0,
+                caller="buddy_strip_unit",
+                client_override=fake_client,
+            )
+            self.assertTrue(res_ok["ok"])
+            self.assertEqual(res_ok["exName"], "Air Squat")
+            self.assertEqual(res_ok["equipment"], "bw")
+            self.assertFalse(res_ok["isHold"])
+            ulog = ll.usage_log_path(root)
+            self.assertTrue(ulog.is_file())
+            self.assertIn("buddy_strip_unit", ulog.read_text(encoding="utf-8"))
+
+            # 2) Finite timeout fallback -> returns non-fatal timedOut=True promptly
+            def _slow_call(**_kw):
+                time.sleep(2.5)
+                return _FakeResp()
+
+            slow_client = mock.MagicMock()
+            slow_client.models.generate_content.side_effect = _slow_call
+            t0 = time.monotonic()
+            res_to = li.identify_clip_from_strip(strip, usage_root=root, timeout_sec=0.35, client_override=slow_client)
+            elapsed = time.monotonic() - t0
+            self.assertFalse(res_to["ok"])
+            self.assertTrue(res_to.get("timedOut"))
+            self.assertLess(elapsed, 1.5)
+
+            # 3) Daily spend cap -> skips call completely without invoking client
+            with mock.patch.object(ll, "summarize_gemini_usage", return_value={"todayUsd": 2.50, "dailyCapUsd": 2.00}):
+                cap_client = mock.MagicMock()
+                res_cap = li.identify_clip_from_strip(strip, usage_root=root, client_override=cap_client)
+                self.assertFalse(res_cap["ok"])
+                self.assertEqual(res_cap.get("skipped"), "daily_cap")
+                cap_client.models.generate_content.assert_not_called()
+
+            # 4) Buddy job survives identify timeout/failure AND populates name when identify succeeds
+            store = sa.LocalDiskStore(root / "rackclip_sessions", url_prefix=ba.BUDDY_URL_PREFIX)
+
+            def _fake_id_ok(_strip, **_kw):
+                return {"ok": True, "isLift": True, "exName": "Air Squat", "exId": "air-squat", "equipment": "bw", "isHold": False, "confidence": 0.97}
+
+            buddy = ba.BuddyService(store=store, identify_fn=_fake_id_ok, enable_auto_identify=True)
+            try:
+                def _stub_analyze(video_path, *, clip_id=None, session_id="standalone", ex_id="", ex_type="", **kw):
+                    return _make_stub_analyze_result(
+                        store, session_id=session_id, clip_id=str(clip_id), video_path=Path(video_path), ex_id=ex_id, ex_type=ex_type,
+                    )
+
+                with mock.patch.object(buddy.engine, "analyze_clip", side_effect=_stub_analyze):
+                    s = buddy.create_session()
+                    sid, tok = s["sessionId"], s["token"]
+                    cid = buddy.create_clip(sid, tok, body={"autoTrim": False})["clipId"]
+                    store.save_file(f"sessions/{sid}/{cid}/clip.mp4", vid, content_type="video/mp4")
+                    buddy._enqueue_job(sid, cid, {"exName": "", "exType": "", "autoTrim": False})
+                    deadline = time.monotonic() + 5.0
+                    while time.monotonic() < deadline:
+                        j = buddy.get_job(sid, tok, cid)
+                        if j["state"] in ("done", "error"):
+                            break
+                        time.sleep(0.03)
+                    self.assertEqual(j["state"], "done")
+                    self.assertEqual(j["result"]["clip"]["lift"]["exName"], "Air Squat")
+                    self.assertEqual(j["result"]["clip"]["lift"]["equipment"], "bw")
+
+                    # Non-fatal failure case: identify raises -> clip STILL finishes `done`
+                    buddy._identify_fn = mock.MagicMock(side_effect=RuntimeError("network down"))
+                    cid2 = buddy.create_clip(sid, tok, body={"autoTrim": False})["clipId"]
+                    store.save_file(f"sessions/{sid}/{cid2}/clip.mp4", vid, content_type="video/mp4")
+                    buddy._enqueue_job(sid, cid2, {"exName": "", "exType": "", "autoTrim": False})
+                    deadline = time.monotonic() + 5.0
+                    while time.monotonic() < deadline:
+                        j2 = buddy.get_job(sid, tok, cid2)
+                        if j2["state"] in ("done", "error"):
+                            break
+                        time.sleep(0.03)
+                    self.assertEqual(j2["state"], "done")
+            finally:
+                buddy.stop()
 
 
 if __name__ == "__main__":

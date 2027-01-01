@@ -39,6 +39,7 @@ export interface ClipUploadDeps {
   clipId: string;
   mime: string;
   tags: ClipTags;
+  autoTrim?: boolean;
   startedAtMs: number;
   storage?: BuddyStorage | null;
   onChange?: (clip: ClipUpload) => void;
@@ -62,6 +63,7 @@ export class ClipUpload {
   readonly startedAtMs: number;
   mime: string;
   tags: ClipTags;
+  autoTrim: boolean;
   phase: ClipUploadPhase = 'recording';
   durationSec = 0;
   error: unknown = null;
@@ -79,6 +81,7 @@ export class ClipUpload {
     this.creds = d.creds;
     this.mime = d.mime;
     this.tags = { ...d.tags };
+    this.autoTrim = d.autoTrim ?? true;
     this.startedAtMs = d.startedAtMs;
     this.wait = d.wait ?? sleep;
     this.queue = new ChunkUploadQueue({
@@ -218,6 +221,7 @@ export class ClipUpload {
       try {
         const res = await this.d.client.finalizeBuddyClip(this.creds.sessionId, this.creds.token, this.clipId, {
           totalChunks: total,
+          autoTrim: this.autoTrim,
           ...(truncate ? { truncate: true } : {}),
           ...(this.mime ? { mime: baseMime(this.mime) } : {}),
           ...this.tags,
@@ -304,6 +308,7 @@ export class ClipUpload {
       durationSec: this.stopped ? this.durationSec : 0,
       startedAtMs: this.startedAtMs,
       updatedAtMs: Date.now(),
+      autoTrim: this.autoTrim,
       ...(Object.keys(this.tags).length ? { tags: this.tags } : {}),
     };
     st.upsertPending(p);
@@ -323,7 +328,7 @@ export async function finalizeUploadedPrefix(
   creds: SessionCreds,
   clipId: string,
   serverChunkCount: number,
-  req: { mime?: string } & ClipTags,
+  req: { mime?: string; autoTrim?: boolean } & ClipTags,
   wait: (ms: number) => Promise<void> = sleep,
 ): Promise<{ result: BuddyFinalizeResult; totalChunks: number } | null> {
   let total = Math.floor(serverChunkCount);
@@ -384,7 +389,9 @@ export interface CaptureControllerDeps {
 export interface StartOptions {
   mime: string;
   tags: ClipTags;
+  autoTrim?: boolean;
   getTags?: () => ClipTags;
+  getAutoTrim?: () => boolean;
 }
 
 export class CaptureController {
@@ -395,6 +402,7 @@ export class CaptureController {
   private startGen = 0;
   private limitTimer: ReturnType<typeof setInterval> | null = null;
   private getTags: (() => ClipTags) | null = null;
+  private getAutoTrim: (() => boolean) | null = null;
   private readonly now: () => number;
 
   constructor(private readonly d: CaptureControllerDeps) {
@@ -461,6 +469,7 @@ export class CaptureController {
         clipId: created.clipId,
         mime: opts.mime,
         tags,
+        autoTrim: opts.getAutoTrim ? opts.getAutoTrim() : (opts.autoTrim ?? true),
         startedAtMs: this.now(),
         storage: this.d.storage ?? null,
         maxChunkBytes: created.maxChunkBytes,
@@ -490,6 +499,7 @@ export class CaptureController {
       this.recorder = rec;
       this.current = clip;
       this.getTags = opts.getTags ?? null;
+      this.getAutoTrim = opts.getAutoTrim ?? null;
       this.d.onClip?.(clip);
       this.setState('recording');
       this.limitTimer = setInterval(() => this.checkLimits(), 500);
@@ -546,6 +556,7 @@ export class CaptureController {
     if (clip) {
       const dur = rec?.elapsedSec ?? 0;
       if (this.getTags) clip.tags = { ...this.getTags() };
+      if (this.getAutoTrim) clip.autoTrim = this.getAutoTrim();
       clip.markStopped(dur);
       if (dur < (this.d.minClipSec ?? MIN_CLIP_SEC) || clip.queue.pushed === 0) {
         this.d.onNotice?.(dur < (this.d.minClipSec ?? MIN_CLIP_SEC)
@@ -557,6 +568,7 @@ export class CaptureController {
       }
     }
     this.getTags = null;
+    this.getAutoTrim = null;
     this.setState('idle');
     return clip;
   }

@@ -1,5 +1,17 @@
 [
   {
+    "tag": "v0.287",
+    "date": "2027-01-01",
+    "title": "RackClip Buddy Cam v2: Full-Screen Camera, Auto Naming, Smart Bar Path & Auto-Trim",
+    "changes": [
+      "Fixed portrait phone rep counting so full-height lifters filmed vertically (like bodyweight air squats) count every rep accurately instead of tripping the basement landscape framing guard, while leaving all 16:9 basement camera behavior untouched.",
+      "Smarter bar path tracking on phone clips: squats, lunges, and hinges now track the hip cleanly, while presses, rows, pulls, and curls track the wrist.",
+      "Untagged Buddy clips now identify the exercise and equipment automatically using a compact 5-frame strip, running in parallel with pose tracking so total turnaround stays under 20 seconds, with automatic fallback if the AI helper is unavailable or capped.",
+      "Added optional Auto-Trim (on by default, toggleable in Buddy Settings to keep the full clip) that clips extra walk-in and walkout around your reps while shifting every rep timestamp and bar-path sample in exact lockstep.",
+      "Redesigned Buddy Cam into a full-screen 100dvh native-camera viewfinder and clip player with translucent floating pills, seamless set-to-set background status pills, and pop-up bottom sheets for Clips, Optional Tags, Rep Details, and Settings."
+    ]
+  },
+  {
     "tag": "v0.286",
     "date": "2027-01-01",
     "title": "Fix Background Audio Battery Drain",

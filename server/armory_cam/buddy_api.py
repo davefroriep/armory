@@ -31,6 +31,7 @@ from typing import Any, Callable
 
 try:
     from . import clip_analytics as ca
+    from . import lift_identifier as li
     from . import pose_backends as pb
     from . import rack_engine as re_mod
     from .storage_adapter import (
@@ -41,6 +42,7 @@ try:
     )
 except ImportError:
     import clip_analytics as ca  # type: ignore[no-redef]
+    import lift_identifier as li  # type: ignore[no-redef]
     import pose_backends as pb  # type: ignore[no-redef]
     import rack_engine as re_mod  # type: ignore[no-redef]
     from storage_adapter import (  # type: ignore[no-redef]
@@ -332,6 +334,271 @@ def transcode_to_h264_faststart(
     }
 
 
+def compute_auto_trim_window(
+    clip_doc: dict[str, Any],
+    analytics_doc: dict[str, Any],
+    *,
+    pad_sec: float = 0.5,
+    min_trim_saved_sec: float = 1.5,
+    min_output_sec: float = 1.5,
+) -> tuple[float, float] | None:
+    """Return `(trim_start_sec, trim_end_sec)` when confident rep boundaries cut `>= 1.5 s` of dead space."""
+    if not isinstance(clip_doc, dict) or not isinstance(analytics_doc, dict):
+        return None
+    if analytics_doc.get("mode") != "reps":
+        return None
+    det_reps = int(analytics_doc.get("detectedReps") or 0)
+    method = str(analytics_doc.get("method") or "")
+    conf = float(analytics_doc.get("confidence") or 0.0)
+    if det_reps < 1 or method in ("", "none", "pose_v2:single_fallback") or conf < 0.60:
+        return None
+    first_s = analytics_doc.get("firstRepStartSec")
+    last_e = analytics_doc.get("lastRepEndSec")
+    if first_s is None or last_e is None:
+        return None
+    try:
+        fs = float(first_s)
+        le = float(last_e)
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(fs) and math.isfinite(le)) or le <= fs:
+        return None
+
+    media = clip_doc.get("media") if isinstance(clip_doc.get("media"), dict) else {}
+    orig_dur = float(media.get("durationSec") or analytics_doc.get("clipDurSec") or 0.0)
+    if not math.isfinite(orig_dur) or orig_dur <= 0.0:
+        return None
+
+    t0 = max(0.0, fs - max(0.0, float(pad_sec)))
+    t1 = min(orig_dur, le + max(0.0, float(pad_sec)))
+    new_span = t1 - t0
+    saved = t0 + max(0.0, orig_dur - t1)
+    if saved < float(min_trim_saved_sec) or new_span < float(min_output_sec):
+        return None
+    return (round(t0, 3), round(t1, 3))
+
+
+def trim_mp4_clean(
+    src_path: Path,
+    dst_path: Path,
+    *,
+    start_sec: float,
+    duration_sec: float,
+    ffmpeg_bin: str | None = None,
+    nvenc_sem: threading.Semaphore | None = None,
+    force_cpu: bool = False,
+    timeout_sec: int = 60,
+) -> dict[str, Any]:
+    """Frame-accurately trim `src_path` to `[start_sec, start_sec + duration_sec]` (NVENC w/ libx264 fallback + `+faststart`)."""
+    ff = _resolve_ffmpeg_bin(ffmpeg_bin)
+    t0 = time.monotonic()
+    target_fps, has_audio = _probe_input_fps_and_audio(ff, src_path)
+    audio_args = (
+        ["-map", "0:a:0?", "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2"]
+        if has_audio
+        else ["-an"]
+    )
+
+    def _run_trim(use_nvenc: bool) -> tuple[bool, str]:
+        if use_nvenc:
+            v_args = [
+                "-c:v", "h264_nvenc",
+                "-preset", "p4",
+                "-rc", "vbr",
+                "-cq", "21",
+                "-b:v", "0",
+                "-maxrate", "6500k",
+                "-bufsize", "13000k",
+                "-g", "30",
+                "-bf", "0",
+                "-pix_fmt", "yuv420p",
+            ]
+        else:
+            v_args = [
+                "-c:v", "libx264",
+                "-preset", "veryfast",
+                "-crf", "21",
+                "-maxrate", "6500k",
+                "-bufsize", "13000k",
+                "-g", "30",
+                "-bf", "0",
+                "-pix_fmt", "yuv420p",
+                "-threads", "4",
+            ]
+        # Place `-ss` after `-i` for exact frame-accurate 0.000 origin on short gym clips
+        cmd = [
+            ff,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            str(src_path),
+            "-ss",
+            f"{max(0.0, float(start_sec)):.3f}",
+            "-t",
+            f"{max(0.5, float(duration_sec)):.3f}",
+            "-map",
+            "0:v:0",
+            "-fps_mode",
+            "cfr",
+            "-r",
+            f"{target_fps:g}",
+            *v_args,
+            *audio_args,
+            "-movflags",
+            "+faststart",
+            "-f",
+            "mp4",
+            str(dst_path),
+        ]
+        acquired = False
+        try:
+            if use_nvenc and nvenc_sem is not None:
+                nvenc_sem.acquire()
+                acquired = True
+            res = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=max(15, int(timeout_sec)),
+                **_subprocess_no_window_kwargs(),
+            )
+            if res.returncode == 0 and dst_path.is_file() and dst_path.stat().st_size > 0:
+                return True, ""
+            err_tail = (res.stderr or res.stdout or f"ffmpeg exit {res.returncode}").strip()
+            return False, err_tail[-500:]
+        except subprocess.TimeoutExpired:
+            return False, f"ffmpeg auto-trim timed out after {timeout_sec}s"
+        except Exception as exc:
+            return False, str(exc)
+        finally:
+            if acquired and nvenc_sem is not None:
+                nvenc_sem.release()
+
+    use_nvenc = (not force_cpu) and _probe_nvenc_available(ff)
+    codec_used = "h264_nvenc" if use_nvenc else "libx264"
+    ok, err = _run_trim(use_nvenc)
+    if not ok and use_nvenc:
+        try:
+            dst_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        codec_used = "libx264"
+        ok, err = _run_trim(False)
+    if not ok:
+        try:
+            dst_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise RuntimeError(f"FFmpeg auto-trim failed: {err or 'unknown error'}")
+
+    geom = re_mod._probe_video_geometry(dst_path)
+    if geom.get("width", 0) <= 0 or geom.get("height", 0) <= 0 or geom.get("durationSec", 0.0) <= 0.4:
+        try:
+            dst_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise RuntimeError("Auto-trimmed MP4 has invalid video stream")
+
+    return {
+        "codec": codec_used,
+        "elapsedMs": int(round((time.monotonic() - t0) * 1000)),
+        "bytes": int(dst_path.stat().st_size),
+        "hasAudio": has_audio,
+        "fps": geom["fps"],
+        "width": geom["width"],
+        "height": geom["height"],
+        "durationSec": geom["durationSec"],
+    }
+
+
+def shift_sidecars_for_trim(
+    clip_doc: dict[str, Any],
+    analytics_doc: dict[str, Any],
+    *,
+    trim_start_sec: float,
+    new_geom: dict[str, Any],
+    mp4_path: Path | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Shift `RC` and `RA` timestamps in exact lockstep after trimming `clip.mp4` by `trim_start_sec`."""
+    offset = max(0.0, float(trim_start_sec))
+    new_dur = round(max(0.1, float(new_geom.get("durationSec") or 0.0)), 2)
+
+    rc = json.loads(json.dumps(clip_doc))
+    ra = json.loads(json.dumps(analytics_doc))
+
+    ra["clipDurSec"] = new_dur
+    if mp4_path is not None and mp4_path.is_file():
+        st = mp4_path.stat()
+        ra["clipMtimeNs"] = int(st.st_mtime_ns)
+        ra["clipSize"] = int(st.st_size)
+
+    reps_in = ra.get("reps")
+    shifted_reps: list[dict[str, Any]] = []
+    if isinstance(reps_in, list):
+        for r in reps_in:
+            if not isinstance(r, dict):
+                continue
+            rcopy = dict(r)
+            s_new = round(max(0.0, min(new_dur, float(r.get("startSec") or 0.0) - offset)), 2)
+            t_new = round(max(s_new, min(new_dur, float(r.get("turnSec") or s_new) - offset)), 2)
+            e_new = round(max(t_new, min(new_dur, float(r.get("endSec") or t_new) - offset)), 2)
+            rcopy["startSec"] = s_new
+            rcopy["turnSec"] = t_new
+            rcopy["endSec"] = e_new
+            shifted_reps.append(rcopy)
+        ra["reps"] = shifted_reps
+
+    if shifted_reps:
+        ra["firstRepStartSec"] = shifted_reps[0]["startSec"]
+        ra["lastRepEndSec"] = shifted_reps[-1]["endSec"]
+    else:
+        if ra.get("firstRepStartSec") is not None:
+            ra["firstRepStartSec"] = round(max(0.0, min(new_dur, float(ra["firstRepStartSec"]) - offset)), 2)
+        if ra.get("lastRepEndSec") is not None:
+            fs_ref = float(ra.get("firstRepStartSec") or 0.0)
+            ra["lastRepEndSec"] = round(max(fs_ref, min(new_dur, float(ra["lastRepEndSec"]) - offset)), 2)
+
+    bp_in = ra.get("barPath")
+    if isinstance(bp_in, list) and bp_in:
+        shifted_bp: list[dict[str, Any]] = []
+        for pt in bp_in:
+            if not isinstance(pt, dict):
+                continue
+            t_raw = float(pt.get("t") or 0.0) - offset
+            if t_raw < -0.08 or t_raw > new_dur + 0.08:
+                continue
+            pt_copy = dict(pt)
+            pt_copy["t"] = round(max(0.0, min(new_dur, t_raw)), 3)
+            shifted_bp.append(pt_copy)
+        if shifted_bp:
+            ra["barPath"] = shifted_bp
+        else:
+            ra.pop("barPath", None)
+
+    media = rc.setdefault("media", {})
+    media["durationSec"] = new_dur
+    if new_geom.get("bytes") is not None:
+        media["bytes"] = max(0, int(new_geom["bytes"]))
+    if new_geom.get("fps") is not None:
+        media["fps"] = round(max(0.0, float(new_geom["fps"])), 3)
+    if new_geom.get("width") is not None:
+        media["width"] = max(0, int(new_geom["width"]))
+    if new_geom.get("height") is not None:
+        media["height"] = max(0, int(new_geom["height"]))
+
+    win = rc.setdefault("window", {})
+    win["trimStartSec"] = 0.0
+    win["trimEndSec"] = new_dur
+    win["unrackSec"] = ra.get("firstRepStartSec")
+    win["rerackSec"] = ra.get("lastRepEndSec")
+
+    return rc, ra
+
+
 class _SlidingWindowLimiter:
     """Thread-safe per-key sliding-window rate limiter."""
 
@@ -505,6 +772,10 @@ class BuddyService:
         limits: BuddyLimits | None = None,
         defer_poll_sec: float = 0.5,
         force_cpu_transcode: bool = False,
+        usage_root: str | Path | None = None,
+        enable_auto_identify: bool = True,
+        identify_timeout_sec: float = li.DEFAULT_IDENTIFY_TIMEOUT_SEC,
+        identify_fn: Callable[..., dict[str, Any]] | None = None,
         logger: logging.Logger | None = None,
     ) -> None:
         self.store = (
@@ -531,6 +802,10 @@ class BuddyService:
         self.limits = limits or BuddyLimits()
         self.defer_poll_sec = max(0.02, float(defer_poll_sec))
         self.force_cpu_transcode = bool(force_cpu_transcode)
+        self.usage_root = Path(usage_root) if usage_root is not None else None
+        self.enable_auto_identify = bool(enable_auto_identify)
+        self.identify_timeout_sec = max(0.2, float(identify_timeout_sec))
+        self._identify_fn = identify_fn or li.identify_clip_from_strip
         self.log = logger or logging.getLogger("rackclip.buddy")
 
         self._meta_lock = threading.RLock()
@@ -785,6 +1060,10 @@ class BuddyService:
                     extra={"allowedBackends": sorted(pb.BACKEND_REGISTRY.keys())},
                 )
             out["poseBackend"] = pb.normalize_backend_name(raw_b)
+        if "autoTrim" in body and body["autoTrim"] is not None:
+            if not isinstance(body["autoTrim"], bool):
+                raise BuddyError(400, "autoTrim must be a boolean")
+            out["autoTrim"] = body["autoTrim"]
         return out
 
     # ------------------------------------------------------------------
@@ -924,6 +1203,7 @@ class BuddyService:
                 "loggedReps": lift_fields.get("loggedReps"),
                 "loggedWeightLb": lift_fields.get("loggedWeightLb"),
                 "poseBackend": lift_fields.get("poseBackend", self.default_pose_backend),
+                "autoTrim": lift_fields.get("autoTrim", True),
                 "chunks": {},
                 "totalBytes": 0,
                 "finalizedAtMs": None,
@@ -1117,7 +1397,7 @@ class BuddyService:
             stranded_chunks = list(extra) if truncate else []
 
             # Merge any finalize-time metadata overrides
-            for k in ("mime", "exId", "exName", "exType", "equipment", "loggedReps", "loggedWeightLb", "poseBackend"):
+            for k in ("mime", "exId", "exName", "exType", "equipment", "loggedReps", "loggedWeightLb", "poseBackend", "autoTrim"):
                 if k in lift_fields:
                     cmeta[k] = lift_fields[k]
             cmeta["status"] = "finalizing"
@@ -1262,7 +1542,18 @@ class BuddyService:
                 raise BuddyError(404, "Buddy clip not found")
             self._save_session_raw(sid, doc)
 
-        deleted = self.engine.delete_clip_artifacts(sid, cid)
+        deleted: dict[str, bool] = {"clip.mp4": False, "clip.json": False, "analytics.json": False, "load.json": False}
+        for attempt in range(4):
+            try:
+                cur = self.engine.delete_clip_artifacts(sid, cid)
+                for k_art, val in cur.items():
+                    deleted[k_art] = deleted.get(k_art, False) or bool(val)
+                break
+            except PermissionError:
+                # On Windows NTFS, OpenCV/FFmpeg in `_run_single_job` may briefly hold `clip.mp4`;
+                # `_run_single_job`'s `finally:` checks `self._cancelled` and cleans up as soon as the handle closes.
+                if attempt < 3:
+                    time.sleep(0.06)
         try:
             self.store.delete_file(self._job_key(sid, cid))
         except Exception:
@@ -1370,6 +1661,7 @@ class BuddyService:
                 "loggedReps": cmeta.get("loggedReps"),
                 "loggedWeightLb": cmeta.get("loggedWeightLb"),
                 "poseBackend": str(cmeta.get("poseBackend") or self.default_pose_backend),
+                "autoTrim": bool(cmeta.get("autoTrim", True)),
             },
         }
         with self._queue_cond:
@@ -1522,6 +1814,43 @@ class BuddyService:
             if not mp4_path.is_file():
                 raise FileNotFoundError("Finalized clip.mp4 not found")
 
+            with self._queue_cond:
+                if key in self._cancelled:
+                    return
+
+            # Start Gemini 5-frame exercise identification concurrently with GPU pose analysis on untagged clips
+            # so stop->Ready latency stays bounded (<= ~18-20 s). If the full-clip strip misses a lift tucked inside
+            # a long setup/walkout, we fall back to a targeted [unrackSec .. rerackSec] strip after pose finishes.
+            pre_tagged_name = str(meta.get("exName") or "").strip()
+            need_identify = self.enable_auto_identify and not pre_tagged_name
+            id_thread: threading.Thread | None = None
+            id_box: dict[str, Any] = {}
+            if need_identify:
+                try:
+                    pre_geom = re_mod._probe_video_geometry(mp4_path)
+                    pre_dur = float(pre_geom.get("durationSec") or 0.0)
+                    pre_strip = li.build_clip_5frame_strip_jpeg(mp4_path)
+                except Exception as exc:
+                    self.log.debug("Buddy pre-strip build skipped for %s/%s: %s", sid, cid, exc)
+                    pre_dur = 0.0
+                    pre_strip = None
+                if pre_strip:
+                    def _run_pre_identify(strip_bytes: bytes = pre_strip, dur_val: float = pre_dur) -> None:
+                        try:
+                            id_box["res"] = self._identify_fn(
+                                strip_bytes,
+                                usage_root=self.usage_root,
+                                duration_sec=dur_val,
+                                timeout_sec=self.identify_timeout_sec,
+                                caller="buddy_strip",
+                            )
+                        except Exception as exc:
+                            id_box["res"] = {"ok": False, "error": str(exc)[:200]}
+
+                    id_thread = threading.Thread(target=_run_pre_identify, name=f"buddy-id-{cid[:10]}", daemon=True)
+                    id_thread.start()
+
+            pose_artifacts: dict[str, Any] = {}
             res = self.engine.analyze_clip(
                 mp4_path,
                 clip_id=cid,
@@ -1529,7 +1858,7 @@ class BuddyService:
                 source_kind="phone_stream",
                 camera="",
                 ex_id=str(meta.get("exId") or ""),
-                ex_name=str(meta.get("exName") or ""),
+                ex_name=pre_tagged_name,
                 ex_type=str(meta.get("exType") or ""),
                 equipment=str(meta.get("equipment") or "other"),
                 logged_reps=meta.get("loggedReps"),
@@ -1542,6 +1871,7 @@ class BuddyService:
                 copy_video_to_store=False,
                 storage_key=video_key,
                 media_url=self.store.get_url(video_key),
+                out_artifacts=pose_artifacts,
             )
 
             # Guard against clip deletion while analysis was running
@@ -1554,6 +1884,155 @@ class BuddyService:
                 except Exception:
                     pass
                 return
+
+            clip_doc = res["clip"]
+            analytics_doc = res["analytics"]
+            load_doc = res.get("load")
+            sidecars_dirty = False
+
+            if id_thread is not None:
+                id_thread.join(timeout=max(0.5, self.identify_timeout_sec + 1.0))
+            id_res: dict[str, Any] | None = id_box.get("res")
+
+            # Targeted [unrackSec .. rerackSec] strip fallback if full-clip strip missed a lift inside long dead space
+            tagged_after = pre_tagged_name or str((clip_doc.get("lift") or {}).get("exName") or "").strip()
+            win_doc = clip_doc.get("window") or {}
+            ur_s = win_doc.get("unrackSec")
+            rr_s = win_doc.get("rerackSec")
+            orig_dur = float((clip_doc.get("media") or {}).get("durationSec") or 0.0)
+            id_has_name = bool(isinstance(id_res, dict) and id_res.get("ok") and str(id_res.get("exName") or "").strip())
+            id_skipped_budget = bool(isinstance(id_res, dict) and (id_res.get("skipped") in ("daily_cap", "no_key") or id_res.get("quotaPaused")))
+            if (
+                self.enable_auto_identify
+                and not tagged_after
+                and not id_has_name
+                and not id_skipped_budget
+                and ur_s is not None
+                and rr_s is not None
+                and orig_dur > 0.0
+                and (float(rr_s) - float(ur_s)) >= 0.8
+                and (id_res is None or (float(rr_s) - float(ur_s)) < orig_dur * 0.70)
+            ):
+                try:
+                    win_strip = li.build_clip_5frame_strip_jpeg(mp4_path, start_sec=float(ur_s), end_sec=float(rr_s))
+                    if win_strip:
+                        id_res = self._identify_fn(
+                            win_strip,
+                            usage_root=self.usage_root,
+                            duration_sec=orig_dur,
+                            timeout_sec=self.identify_timeout_sec,
+                            caller="buddy_strip",
+                        )
+                except Exception as exc:
+                    self.log.debug("Buddy targeted strip identify skipped for %s/%s: %s", sid, cid, exc)
+
+            reclassified_hold = False
+            if isinstance(id_res, dict) and id_res.get("ok") and not tagged_after:
+                id_name = str(id_res.get("exName") or "").strip()
+                id_slug = str(id_res.get("exId") or "").strip()
+                id_eq = str(id_res.get("equipment") or "other").strip()
+                id_hold = bool(id_res.get("isHold"))
+                if id_name:
+                    lift_sec = clip_doc.setdefault("lift", {})
+                    lift_sec["exName"] = id_name
+                    if id_slug and str(lift_sec.get("exId") or "").strip() in ("", "clip"):
+                        lift_sec["exId"] = id_slug
+                        analytics_doc["exId"] = id_slug
+                    if str(lift_sec.get("equipment") or "other") == "other" and id_eq in re_mod.VALID_EQUIPMENT:
+                        lift_sec["equipment"] = id_eq
+                        if isinstance(load_doc, dict) and str(load_doc.get("equipment") or "other") == "other":
+                            load_doc["equipment"] = id_eq
+                    sidecars_dirty = True
+
+                det_reps_now = int(analytics_doc.get("detectedReps") or 0)
+                det_meth_now = str(analytics_doc.get("method") or "")
+                if id_hold and (det_reps_now == 0 or det_meth_now in ("", "none", "pose_v2:single_fallback")):
+                    reclassified_hold = True
+                    clip_doc.setdefault("detection", {})["isHold"] = True
+                    clip_doc["detection"]["repCount"] = 0.0
+                    clip_doc["detection"]["lowRepVerified"] = False
+                    analytics_doc["mode"] = "hold"
+                    analytics_doc["detectedReps"] = 0
+                    analytics_doc["reps"] = []
+                    analytics_doc["workDurSec"] = round(orig_dur, 2)
+                    analytics_doc.pop("barPath", None)
+                    sidecars_dirty = True
+                elif id_name and pose_artifacts.get("pose_frames") and analytics_doc.get("mode") != "hold":
+                    pf = pose_artifacts["pose_frames"]
+                    pref_ch = re_mod.select_pose_bar_path_channel(
+                        pf,
+                        ex_id=str((clip_doc.get("lift") or {}).get("exId") or ""),
+                        ex_name=id_name,
+                        equipment=str((clip_doc.get("lift") or {}).get("equipment") or "other"),
+                        detected_method=det_meth_now,
+                    )
+                    cur_bp = analytics_doc.get("barPath")
+                    cur_src = str(cur_bp[0].get("source") or "") if (isinstance(cur_bp, list) and cur_bp) else ""
+                    if cur_src != pref_ch:
+                        alt_ch = "wrist" if pref_ch == "hip" else "hip"
+                        new_bp = re_mod.extract_bar_path_from_pose(pf, channel=pref_ch) or re_mod.extract_bar_path_from_pose(pf, channel=alt_ch)
+                        if new_bp:
+                            analytics_doc["barPath"] = new_bp
+                            sidecars_dirty = True
+
+            # Optional Auto-Trim: trim dead lead-in / walkout when confident rep bounds save >= 1.5 s
+            auto_trim_enabled = bool(meta.get("autoTrim", True))
+            trim_win = compute_auto_trim_window(clip_doc, analytics_doc) if (auto_trim_enabled and not reclassified_hold) else None
+            if trim_win is not None:
+                t_start, t_end = trim_win
+                trim_tmp = mp4_path.with_name(f".trim_{secrets.token_hex(4)}.mp4")
+                try:
+                    trim_info = trim_mp4_clean(
+                        mp4_path,
+                        trim_tmp,
+                        start_sec=t_start,
+                        duration_sec=max(0.5, t_end - t_start),
+                        ffmpeg_bin=self.ffmpeg_bin,
+                        nvenc_sem=self.nvenc_sem,
+                        force_cpu=self.force_cpu_transcode,
+                    )
+                    # Check cancellation before replacing clip.mp4
+                    with self._queue_cond:
+                        was_cancelled = key in self._cancelled
+                    if was_cancelled:
+                        try:
+                            trim_tmp.unlink(missing_ok=True)
+                            self.engine.delete_clip_artifacts(sid, cid)
+                            self.store.delete_file(self._job_key(sid, cid))
+                        except Exception:
+                            pass
+                        return
+                    self.store.save_file(video_key, trim_tmp, content_type="video/mp4")
+                    clip_doc, analytics_doc = shift_sidecars_for_trim(
+                        clip_doc,
+                        analytics_doc,
+                        trim_start_sec=t_start,
+                        new_geom=trim_info,
+                        mp4_path=mp4_path,
+                    )
+                    sidecars_dirty = True
+                except Exception as exc:
+                    self.log.warning("Buddy auto-trim skipped for %s/%s: %s", sid, cid, exc)
+                finally:
+                    try:
+                        trim_tmp.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+
+            if sidecars_dirty:
+                urls = self.engine.save_sidecars(
+                    sid,
+                    cid,
+                    clip_doc=clip_doc,
+                    analytics_doc=analytics_doc,
+                    load_doc=load_doc,
+                )
+                res = {
+                    "clip": clip_doc,
+                    "analytics": analytics_doc,
+                    "load": load_doc,
+                    "urls": urls,
+                }
 
             elapsed_ms = int(round((time.monotonic() - t0) * 1000))
             now = _now_ms()
@@ -1596,3 +2075,21 @@ class BuddyService:
                     doc["clips"][cid]["status"] = "error"
                     doc["clips"][cid]["error"] = str(exc)
                     self._save_session_raw(sid, doc)
+        finally:
+            with self._queue_cond:
+                was_cancelled_end = key in self._cancelled
+            if was_cancelled_end:
+                try:
+                    self.engine.delete_clip_artifacts(sid, cid)
+                except Exception:
+                    pass
+                try:
+                    self.store.delete_file(self._job_key(sid, cid))
+                except Exception:
+                    pass
+                try:
+                    clip_dir = self.store.resolve_local_path(f"sessions/{sid}/{cid}")
+                    if clip_dir.is_dir():
+                        clip_dir.rmdir()
+                except OSError:
+                    pass

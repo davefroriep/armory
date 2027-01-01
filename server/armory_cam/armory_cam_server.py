@@ -6105,6 +6105,7 @@ class ArmoryCamService:
                         or self.wallboard.workout_active
                         or (self.role != "all" and is_workout_active_on_disk(self.root))
                     ),
+                    usage_root=self.root,
                     logger=self.log,
                 )
             return self._buddy_service

@@ -69,6 +69,9 @@ class PoseFrame:
     wrist_conf: float = 0.0
     torso_cx: float = 0.0
     wrist_x: float = 0.0
+    hip_x: float = 0.0
+    frame_w: int = 0
+    frame_h: int = 0
 
 
 _MODEL_LOCK = threading.Lock()
@@ -390,6 +393,8 @@ _SMOOTH_POSE_ATTRS: tuple[str, ...] = (
     "wrist_spread",
     "wrist_conf",
     "torso_cx",
+    "wrist_x",
+    "hip_x",
 )
 
 
@@ -432,6 +437,8 @@ def smooth_pose_frames_one_euro(
                 out[k] = PoseFrame(
                     t=pf.t,
                     present=True,
+                    frame_w=pf.frame_w,
+                    frame_h=pf.frame_h,
                     **{attr: float(smoothed_cols[attr][off]) for attr in _SMOOTH_POSE_ATTRS},
                 )
         i = j + 1
@@ -481,7 +488,7 @@ def extract_pose_frames(
             if miss_streak > 4:
                 prev_cx = None
                 prev_bh = None
-            out.append(PoseFrame(t=float(t_s), present=False))
+            out.append(PoseFrame(t=float(t_s), present=False, frame_w=int(fw), frame_h=int(fh)))
             continue
 
         xyxy = boxes.xyxy.cpu().numpy()
@@ -499,7 +506,7 @@ def extract_pose_frames(
         )
         if idx < 0:
             miss_streak += 1
-            out.append(PoseFrame(t=float(t_s), present=False))
+            out.append(PoseFrame(t=float(t_s), present=False, frame_w=int(fw), frame_h=int(fh)))
             continue
 
         x0, y0, x1, y1 = [float(v) for v in xyxy[idx]]
@@ -527,7 +534,7 @@ def extract_pose_frames(
 
         if prefer_seated and bh >= 0.84 and hip_y >= 0.60 and torso_ang < 16.0:
             miss_streak += 1
-            out.append(PoseFrame(t=float(t_s), present=False))
+            out.append(PoseFrame(t=float(t_s), present=False, frame_w=int(fw), frame_h=int(fh)))
             continue
 
         miss_streak = 0
@@ -556,6 +563,7 @@ def extract_pose_frames(
         else:
             torso_cx = cx
         wrist_x = (wr[0] / max(1, fw)) if wr is not None else torso_cx
+        hip_x = (hp[0] / max(1, fw)) if hp is not None else torso_cx
         ankle_x = (ak[0] / max(1, fw)) if ak is not None else cx
         ankle_y = (ak[1] / max(1, fh)) if ak is not None else (y1 / max(1, fh))
         hip_ankle_dy = max(0.0, ankle_y - hip_y)
@@ -611,6 +619,9 @@ def extract_pose_frames(
                 wrist_conf=wrist_conf,
                 torso_cx=torso_cx,
                 wrist_x=wrist_x,
+                hip_x=hip_x,
+                frame_w=int(fw),
+                frame_h=int(fh),
             )
         )
 
@@ -1076,12 +1087,20 @@ def _detect_rep_cycles(
     expected_reps: float | None = None,
     is_unilateral: bool = False,
     cal_profile: dict[str, Any] | None = None,
+    zero_roi: bool = False,
+    is_portrait: bool | None = None,
 ) -> dict[str, Any] | None:
     """Confirm stationary periodic rep oscillations inside `[s..e]` and isolate exact first/last rep indices."""
     seg = frames[s : e + 1]
     pres_local = [idx for idx, p in enumerate(seg) if p.present]
     if len(pres_local) < 6:
         return None
+    eff_portrait = (
+        any(p.frame_h > p.frame_w > 0 for p in seg)
+        if is_portrait is None
+        else bool(is_portrait)
+    )
+    free_cam = bool(zero_roi or eff_portrait)
 
     m = len(seg)
     times = np.array([p.t for p in seg], dtype=np.float64)
@@ -1201,9 +1220,9 @@ def _detect_rep_cycles(
         med_w2s = float(np.median([p.wrist_to_sh_y for p in rep_pts]))
         if cx_std > 0.065 or cx_span > 0.15:
             continue
-        if posture != "bench" and med_bh < 0.33:
+        if posture != "bench" and med_bh < (0.24 if free_cam else 0.33):
             continue
-        if med_cx < 0.32 and med_bw < 0.45:
+        if not free_cam and med_cx < 0.32 and med_bw < 0.45:
             continue
         # Reject single-stroke 1.5-rep blips (plate bending / reaching up / brief adjustments)
         if rep_count < 2.0:
@@ -1217,8 +1236,8 @@ def _detect_rep_cycles(
                 continue
             if med_bh >= 0.64 and med_kn >= 158.0 and med_w2s >= 0.15 and hip_span < 0.042 and elb_rng < 55.0:
                 continue
-        # Kill foreground camera walks while preserving stationary seated machine, standing curl, and overhead pull-up
-        if med_bh > 0.78:
+        # Kill foreground camera walks in 16:9 basement landscape DVR while preserving well-framed portrait/Zero-ROI phone lifts
+        if not free_cam and med_bh > 0.78:
             is_stationary_arm = cx_std <= 0.055 and (
                 (
                     hip_span <= 0.055
@@ -1431,6 +1450,7 @@ def detect_lift_blocks_from_pose(
     is_unilateral: bool = False,
     cal_profile: dict[str, Any] | None = None,
     logged_hold_sec: float | None = None,
+    zero_roi: bool = False,
 ) -> list[dict[str, Any]]:
     """Detect clean `[unrack -> reps -> rack] +/- 1.0s` block(s) from pose + optional grayscale frames."""
     if not frames:
@@ -1481,6 +1501,7 @@ def detect_lift_blocks_from_pose(
             expected_reps=expected_reps,
             is_unilateral=is_unilateral,
             cal_profile=cal_profile,
+            zero_roi=zero_roi,
         )
         if cyc is not None and cyc["repCount"] >= 2.0 and _span_has_real_motion(
             frames_gray, frames, int(cyc["firstRepIdx"]), int(cyc["lastRepIdx"])
@@ -1559,6 +1580,7 @@ def detect_lift_blocks_from_pose(
             expected_reps=expected_reps,
             is_unilateral=is_unilateral,
             cal_profile=cal_profile,
+            zero_roi=zero_roi,
         )
         if cyc is not None:
             r0, r1 = int(cyc["firstRepIdx"]), int(cyc["lastRepIdx"])
@@ -1662,6 +1684,7 @@ def detect_lift_blocks_from_pose(
                     expected_reps=None,
                     is_unilateral=is_unilateral,
                     cal_profile=cal_profile,
+                    zero_roi=zero_roi,
                 )
                 blind_reps = float(blind_cyc["repCount"]) if blind_cyc is not None else rep_count
             else:

@@ -52,6 +52,7 @@ export interface PendingClip {
   durationSec: number;
   startedAtMs: number;
   updatedAtMs: number;
+  autoTrim?: boolean;
   tags?: ClipTags;
 }
 
@@ -61,6 +62,7 @@ export interface BuddyPrefs {
   displayName: string;
   apiOriginOverride: string;
   pathOn: boolean;
+  autoTrim: boolean;
   speed: 0.5 | 1;
   format: FormatPref;
   liftTag: string;
@@ -72,6 +74,7 @@ export const DEFAULT_PREFS: BuddyPrefs = {
   displayName: '',
   apiOriginOverride: '',
   pathOn: true,
+  autoTrim: true,
   speed: 1,
   format: 'auto',
   liftTag: '',
@@ -139,6 +142,7 @@ function validatePending(raw: unknown): PendingClip | null {
     durationSec: finite(raw.durationSec) && raw.durationSec >= 0 ? raw.durationSec : 0,
     startedAtMs: int(raw.startedAtMs),
     updatedAtMs: int(raw.updatedAtMs),
+    ...(typeof raw.autoTrim === 'boolean' ? { autoTrim: raw.autoTrim } : {}),
     ...(tags ? { tags } : {}),
   };
 }
@@ -266,6 +270,7 @@ export class BuddyStorage {
     if (typeof raw.displayName === 'string') p.displayName = raw.displayName.slice(0, 80);
     if (typeof raw.apiOriginOverride === 'string') p.apiOriginOverride = raw.apiOriginOverride.slice(0, 200);
     if (typeof raw.pathOn === 'boolean') p.pathOn = raw.pathOn;
+    if (typeof raw.autoTrim === 'boolean') p.autoTrim = raw.autoTrim;
     if (raw.speed === 0.5 || raw.speed === 1) p.speed = raw.speed;
     if (raw.format === 'auto' || raw.format === 'mp4' || raw.format === 'webm') p.format = raw.format;
     if (typeof raw.liftTag === 'string') p.liftTag = raw.liftTag.slice(0, 40);

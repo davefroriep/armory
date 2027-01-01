@@ -1,4 +1,4 @@
-// RackClip Buddy Phone-Cam Web Beta — app shell.
+// RackClip Buddy Phone-Cam Web Beta — full-screen 100dvh native-camera shell.
 // Isolation invariant: imports ONLY ./* and ../rackclip (tests/buddy.test.ts enforces it).
 
 import './styles.css';
@@ -10,19 +10,29 @@ import {
   type BuddyJobStatus,
   type BuddySessionClipSummary,
   type BuddySessionListing,
+  type RackClipSidecar,
   type RackEquipment,
 } from '../rackclip';
 import { finalizeUploadedPrefix, CaptureController, type ClipUpload, type SessionCreds } from './capture';
 import { BUDDY_PUBLIC_APP_URL, MAX_RECORDING_SEC, normalizeOrigin, resolveApiOrigin } from './config';
-import { append, armConfirm, clear, h, openSheet } from './dom';
+import { append, armConfirm, clear, h, openSheet, type SheetHandle } from './dom';
 import { JobWatcher, isGoneError } from './jobs';
 import { openPlayer } from './player';
 import { classifyCameraError, openCameraStream, pickRecorderMime, stopStream, WakeLockKeeper } from './recorder';
 import { BuddyStorage, resolveBrowserKV, type BuddyPrefs, type ClipTags, type StoredSession } from './storage';
-import { describeBuddyError, describeClipStatus, describeExpiry, formatBytes, formatClock, isJobTerminal, summarizeAnalytics } from './status';
+import {
+  describeBuddyError,
+  describeClipStatus,
+  describeExpiry,
+  formatBytes,
+  formatClock,
+  isJobTerminal,
+  summarizeAnalytics,
+  summarizeReadyPill,
+} from './status';
 
 // ---------------------------------------------------------------------------
-// Optional tags (zero-input by default)
+// Optional tags (zero-input by default — leave on Auto for automatic naming)
 // ---------------------------------------------------------------------------
 
 interface LiftTag { key: string; label: string; exName?: string; exType?: 'weight' | 'bodyweight' | 'time' }
@@ -54,6 +64,7 @@ interface ClipView {
   clipId: string;
   createdAtMs: number;
   serverStatus: string | null;
+  clipMeta: RackClipSidecar | null;
   job: BuddyJobStatus | null;
   result: BuddyJobResult | null;
   upload: ClipUpload | null;
@@ -61,6 +72,7 @@ interface ClipView {
   pollIssue: string | null;
   durationSec: number | null;
   tags: ClipTags;
+  autoName: string | null;
   videoUrl: string | null;
   note: string | null;
   busy: 'deleting' | 'recovering' | null;
@@ -69,7 +81,14 @@ interface ClipView {
 
 type Tone = 'info' | 'warn' | 'error';
 
-const clipTitleTag = (t: ClipTags): string => t.exName || '';
+const clipDisplayName = (v: ClipView): string =>
+  (v.result?.clip.lift.exName || v.autoName || v.tags.exName || '').trim();
+
+const isClipProcessing = (v: ClipView): boolean => {
+  if (v.upload && ['recording', 'uploading', 'finalizing'].includes(v.upload.phase)) return true;
+  if (v.job && (v.job.state === 'queued' || v.job.state === 'running')) return true;
+  return v.serverStatus === 'finalizing';
+};
 
 class BuddyApp {
   private readonly storage = new BuddyStorage(resolveBrowserKV());
@@ -86,6 +105,9 @@ class BuddyApp {
   private cameraStarting = false;
   private cameraError: string | null = null;
   private cameraInsecure = false;
+  private hasMultiCam = false;
+  private recentClipId: string | null = null;
+  private clipsSheet: SheetHandle | null = null;
   private readonly wake = new WakeLockKeeper(navigator as never, document);
   private renderQueued = new Set<string>();
   private renderRaf = 0;
@@ -94,21 +116,66 @@ class BuddyApp {
   private maxChunksPerClip = 0;
   private readonly capture: CaptureController;
 
-  // DOM refs
+  // Full-screen HUD + viewfinder refs
   private readonly root: HTMLElement;
-  private readonly banners = h('div', { class: 'rb-banners', 'aria-live': 'polite' });
-  private readonly sessionChip = h('button', { class: 'rb-chip rb-session-chip', type: 'button', 'data-testid': 'session-chip' }, 'Connecting…');
-  private readonly preview = h('video', { class: 'rb-preview', playsinline: true, 'webkit-playsinline': true, muted: true, autoplay: true, 'aria-label': 'Camera preview' });
+  private readonly preview = h('video', {
+    class: 'rb-preview',
+    playsinline: true,
+    'webkit-playsinline': true,
+    muted: true,
+    autoplay: true,
+    'aria-label': 'Camera preview',
+  });
   private readonly camOverlay = h('div', { class: 'rb-cam-overlay' });
-  private readonly recBadge = h('div', { class: 'rb-rec-badge', hidden: true }, h('i'), h('span', null, '0:00'));
-  private readonly liveUpload = h('div', { class: 'rb-live-upload', hidden: true });
-  private readonly recordBtn = h('button', { class: 'rb-record', type: 'button', 'aria-label': 'Record', 'data-testid': 'record' }, h('span', { class: 'rb-record-dot' }));
-  private readonly recordLabel = h('div', { class: 'rb-record-label' }, 'Record');
-  private readonly flipBtn = h('button', { class: 'rb-icon-btn rb-flip', type: 'button', 'aria-label': 'Switch camera', hidden: true }, '⟲');
-  private readonly camNote = h('p', { class: 'rb-cam-note', hidden: true });
-  private readonly tagSummary = h('span', { class: 'rb-tag-summary' });
+  private readonly brandPill = h('button', {
+    class: 'rb-fpill rb-brand-pill',
+    type: 'button',
+    'data-testid': 'session-chip',
+    'aria-label': 'RackClip session & settings',
+  }, h('b', null, 'RackClip'), h('em', null, 'beta'));
+  private readonly recBadge = h('div', { class: 'rb-fpill rb-rec-pill', hidden: true, 'data-testid': 'rec-badge' }, h('i'), h('span', null, '0:00'));
+  private readonly liveUpload = h('div', { class: 'rb-fpill rb-live-upload', hidden: true, 'data-testid': 'live-upload' });
+  private readonly clipsDot = h('i', { class: 'rb-proc-dot', hidden: true });
+  private readonly clipsText = h('span', null, 'Clips (0)');
+  private readonly clipsBtn = h('button', {
+    class: 'rb-fpill rb-clips-btn',
+    type: 'button',
+    'data-testid': 'clips-btn',
+    'aria-label': 'Open clips library',
+  }, this.clipsDot, this.clipsText);
+  private readonly settingsBtn = h('button', {
+    class: 'rb-fpill rb-fpill-icon',
+    type: 'button',
+    'aria-label': 'Settings',
+    'data-testid': 'settings',
+  }, '⚙');
+  private readonly banners = h('div', { class: 'rb-banners', 'aria-live': 'polite' });
+  private readonly camNote = h('div', { class: 'rb-cam-note', hidden: true });
+  private readonly recentPill = h('div', { class: 'rb-recent-pill', hidden: true, 'data-testid': 'recent-pill', role: 'status', 'aria-live': 'polite' });
+  private readonly tagBtn = h('button', {
+    class: 'rb-fpill rb-tag-btn',
+    type: 'button',
+    'data-testid': 'tag-btn',
+    'aria-label': 'Optional lift tag',
+  }, 'Tag: Auto ▾');
+  private readonly recordBtn = h('button', {
+    class: 'rb-record',
+    type: 'button',
+    'aria-label': 'Record',
+    'data-testid': 'record',
+  }, h('span', { class: 'rb-record-dot' }));
+  private readonly recordLabel = h('span', { class: 'rb-record-label' }, 'Record');
+  private readonly flipBtn = h('button', {
+    class: 'rb-fpill rb-fpill-icon rb-flip-btn',
+    type: 'button',
+    'aria-label': 'Switch camera',
+    'data-testid': 'flip-btn',
+  }, '⟲');
+
+  // Clips sheet live list refs (kept in sync even while sheet is open)
   private readonly list = h('ol', { class: 'rb-clips', 'data-testid': 'clip-list' });
-  private readonly emptyNote = h('p', { class: 'rb-empty' }, 'No clips yet. Prop the phone so the whole lift is in frame, tap the red button, and tap again when the set is done.');
+  private readonly emptyNote = h('p', { class: 'rb-empty' }, 'No clips yet. Prop the phone so your whole lift is in frame, tap record, and tap again when the set finishes.');
+  private readonly clipsSheetTitle = h('h2', null, 'Clips (0)');
   private readonly toastEl = h('div', { class: 'rb-toast', role: 'status', 'aria-live': 'polite', hidden: true });
   private toastTimer = 0;
 
@@ -121,7 +188,7 @@ class BuddyApp {
       maxRecordingSec: MAX_RECORDING_SEC,
       onState: (st) => {
         this.renderRecordControls();
-        // Release the camera as soon as the recorder has flushed if we're backgrounded (iOS suspends it anyway).
+        this.renderRecentPill();
         if (st === 'idle' && document.visibilityState === 'hidden') this.releaseCamera(false);
       },
       onClip: (clip) => this.addLocalClip(clip),
@@ -132,10 +199,6 @@ class BuddyApp {
         ...(this.maxChunksPerClip ? { maxChunksPerClip: this.maxChunksPerClip } : {}),
       }),
     });
-    this.preview.addEventListener('loadedmetadata', () => {
-      const { videoWidth: w, videoHeight: hgt } = this.preview;
-      if (w && hgt) this.root.style.setProperty('--rb-cam-ar', `${w} / ${hgt}`);
-    });
   }
 
   // -------------------------------------------------------------------------
@@ -145,7 +208,7 @@ class BuddyApp {
   boot(): void {
     this.renderShell();
     if (!this.storage.persistent) {
-      this.banner('storage', 'warn', 'Private browsing: your clip list will be lost if you reload this page.');
+      this.banner('storage', 'warn', 'Private browsing: your clip list will be lost if you reload.');
     }
     if (!window.isSecureContext) {
       this.cameraInsecure = true;
@@ -154,6 +217,7 @@ class BuddyApp {
       this.cameraError = 'This browser cannot record video. Update iOS (14.3+) or use Chrome.';
     }
     this.renderCamera();
+    this.renderClipsButton();
     this.installLifecycle();
     void this.loadSessionAndLibrary();
     void this.maybeAutoStartCamera();
@@ -182,7 +246,7 @@ class BuddyApp {
       if (!this.session) void this.loadSessionAndLibrary();
     });
     window.addEventListener('offline', () => {
-      this.banner('offline', 'warn', "You're offline. Active recordings keep saving — uploads resume automatically when you reconnect.");
+      this.banner('offline', 'warn', "You're offline — active clips keep saving and upload when back online.");
     });
     window.addEventListener('beforeunload', (ev) => {
       if (this.capture.state === 'recording' || [...this.views.values()].some((v) => v.upload && v.upload.queueSnap.pendingCount > 0)) {
@@ -204,7 +268,6 @@ class BuddyApp {
   }
 
   private async mintSession(): Promise<StoredSession> {
-    this.sessionChip.textContent = 'Starting session…';
     try {
       const label = this.prefs.displayName.trim();
       const created = await this.client.createBuddySession(label ? { label } : {});
@@ -221,7 +284,6 @@ class BuddyApp {
       this.maxClipBytes = created.limits.maxClipBytes;
       this.maxChunksPerClip = created.limits.maxChunksPerClip;
       this.clearBanner('session');
-      this.renderSessionChip();
       return s;
     } catch (err) {
       const retry = rackClipRetryAfterMs(err);
@@ -229,7 +291,6 @@ class BuddyApp {
         ? `Too many new sessions from this network right now${retry ? ` — try again in ${Math.ceil(retry / 60_000)} min` : ''}.`
         : `Couldn't start a session: ${describeBuddyError(err)}`;
       this.banner('session', 'error', msg, { label: 'Retry', run: () => void this.loadSessionAndLibrary() });
-      this.sessionChip.textContent = 'No session';
       throw err;
     }
   }
@@ -239,13 +300,12 @@ class BuddyApp {
     if (reason === 'expired') this.toast('Your previous session expired — starting a fresh one.', 'info');
     if (session) {
       this.session = session;
-      this.renderSessionChip();
       await this.refreshLibrary();
     } else {
       try {
         await this.ensureSession();
       } catch {
-        /* banner already shown by mintSession */
+        /* banner already shown */
       }
     }
     this.renderList();
@@ -286,7 +346,6 @@ class BuddyApp {
     }
     for (const c of listing.clips) this.mergeServerClip(c);
     this.recoverPending(listing);
-    this.renderSessionChip();
     this.renderList();
   }
 
@@ -296,12 +355,12 @@ class BuddyApp {
       v.upload?.queue.abort();
     }
     this.views.clear();
+    this.recentClipId = null;
     this.storage.clearSession();
     this.session = null;
     this.renderList();
   }
 
-  /** Clips still recording / uploading / finalizing in this tab (would be lost by a session reset). */
   private activeUploads(): number {
     return [...this.views.values()].filter((v) => v.upload && ['recording', 'uploading', 'finalizing'].includes(v.upload.phase)).length;
   }
@@ -332,8 +391,8 @@ class BuddyApp {
 
   private newView(clipId: string, createdAtMs: number): ClipView {
     return {
-      clipId, createdAtMs, serverStatus: null, job: null, result: null, upload: null, watcher: null,
-      pollIssue: null, durationSec: null, tags: {}, videoUrl: null, note: null, busy: null, actionError: null,
+      clipId, createdAtMs, serverStatus: null, clipMeta: null, job: null, result: null, upload: null, watcher: null,
+      pollIssue: null, durationSec: null, tags: {}, autoName: null, videoUrl: null, note: null, busy: null, actionError: null,
     };
   }
 
@@ -346,11 +405,15 @@ class BuddyApp {
     v.serverStatus = c.status;
     if (c.job) v.job = { ...c.job, ...(v.job?.result ? { result: v.job.result } : {}) };
     if (c.clip) {
+      v.clipMeta = c.clip;
       v.durationSec = c.clip.media.durationSec || v.durationSec;
-      if (c.clip.lift.exName) v.tags = { ...v.tags, exName: c.clip.lift.exName };
+      if (c.clip.lift.exName) v.autoName = c.clip.lift.exName;
     }
     if (c.urls.video) v.videoUrl = c.urls.video;
-    if ((c.job && !isJobTerminal(c.job)) || (!c.job && c.status === 'finalizing')) this.watch(v);
+    if ((c.job && !isJobTerminal(c.job)) || (!c.job && c.status === 'finalizing')) {
+      this.watch(v);
+      if (!this.recentClipId) this.recentClipId = v.clipId;
+    }
     this.queueRender(v.clipId);
   }
 
@@ -359,6 +422,7 @@ class BuddyApp {
     v.upload = clip;
     v.tags = { ...clip.tags };
     this.views.set(clip.clipId, v);
+    this.recentClipId = clip.clipId;
     this.renderList();
   }
 
@@ -368,14 +432,19 @@ class BuddyApp {
     v.tags = { ...clip.tags };
     if (clip.durationSec) v.durationSec = clip.durationSec;
     if (clip.note) v.note = clip.note;
+    if (clip.phase === 'uploading' || clip.phase === 'finalizing') {
+      this.recentClipId = clip.clipId;
+    }
     if (clip.phase === 'finalized' && clip.result) {
       v.job = clip.result.job;
       v.videoUrl = clip.result.videoUrl;
       v.serverStatus = clip.result.job.state;
       v.upload = null;
+      this.recentClipId = clip.clipId;
       if (isJobTerminal(v.job)) this.applyTerminalJob(v, v.job);
       else this.watch(v);
     } else if (clip.phase === 'discarded') {
+      if (this.recentClipId === clip.clipId) this.recentClipId = null;
       this.dropView(clip.clipId);
       this.renderList();
       return;
@@ -388,6 +457,7 @@ class BuddyApp {
     if (!v) return;
     v.watcher?.stop();
     this.views.delete(clipId);
+    if (this.recentClipId === clipId) this.recentClipId = null;
     this.list.querySelector(`[data-clip="${CSS.escape(clipId)}"]`)?.remove();
   }
 
@@ -431,12 +501,13 @@ class BuddyApp {
   private applyTerminalJob(v: ClipView, job: BuddyJobStatus): void {
     if (job.result) {
       v.result = job.result;
+      v.clipMeta = job.result.clip;
       v.durationSec = job.result.clip.media.durationSec || v.durationSec;
+      if (job.result.clip.lift.exName) v.autoName = job.result.clip.lift.exName;
       if (job.result.urls.video) v.videoUrl = job.result.urls.video;
     }
   }
 
-  /** Reload recovery for clips whose upload was interrupted (pending record and/or server status `uploading`). */
   private recoverPending(listing: BuddySessionListing): void {
     const pend = this.storage.listPending(listing.sessionId);
     for (const p of pend) {
@@ -446,21 +517,22 @@ class BuddyApp {
         this.storage.removePending(p.clipId);
         continue;
       }
-      if (v.upload) continue; // still live in this tab
+      if (v.upload) continue;
       if (c.status === 'uploading') {
         v.tags = p.tags ?? v.tags;
-        void this.recoverClip(v, c.chunkCount, p.mime, true);
+        void this.recoverClip(v, c.chunkCount, p.mime, p.autoTrim ?? this.prefs.autoTrim, true);
       } else {
         this.storage.removePending(p.clipId);
       }
     }
   }
 
-  private async recoverClip(v: ClipView, serverChunks: number, mime: string, auto: boolean): Promise<void> {
+  private async recoverClip(v: ClipView, serverChunks: number, mime: string, autoTrim: boolean, auto: boolean): Promise<void> {
     const s = this.session;
     if (!s || v.busy) return;
     v.busy = 'recovering';
     v.actionError = null;
+    this.recentClipId = v.clipId;
     this.queueRender(v.clipId);
     try {
       if (serverChunks < 1) {
@@ -475,6 +547,7 @@ class BuddyApp {
       }
       const out = await finalizeUploadedPrefix(this.client, { sessionId: s.sessionId, token: s.token }, v.clipId, serverChunks, {
         ...(mime ? { mime: mime.split(';', 1)[0] } : {}),
+        autoTrim,
         ...v.tags,
       });
       this.storage.removePending(v.clipId);
@@ -497,13 +570,12 @@ class BuddyApp {
     }
   }
 
-  /** "Save what uploaded": re-read the server's chunk count first (the boot-time listing may be stale). */
   private async recoverFromServer(v: ClipView): Promise<void> {
     const s = this.session;
     if (!s) return;
     try {
       const listing = await this.client.listBuddySession(s.sessionId, s.token);
-        const c = listing.clips.find((x) => x.clipId === v.clipId);
+      const c = listing.clips.find((x) => x.clipId === v.clipId);
       if (!c) {
         this.dropView(v.clipId);
         this.renderList();
@@ -513,7 +585,7 @@ class BuddyApp {
         this.mergeServerClip(c);
         return;
       }
-      await this.recoverClip(v, c.chunkCount, c.mime, false);
+      await this.recoverClip(v, c.chunkCount, c.mime, this.prefs.autoTrim, false);
     } catch (err) {
       v.actionError = `Couldn't check this clip: ${describeBuddyError(err)}`;
       this.queueRender(v.clipId);
@@ -526,7 +598,6 @@ class BuddyApp {
     v.busy = 'deleting';
     v.actionError = null;
     this.queueRender(v.clipId);
-    // Server first: if the DELETE fails (offline) the upload/poll keep running and the clip stays recoverable.
     try {
       await this.client.deleteBuddyClip(s.sessionId, s.token, v.clipId);
     } catch (err) {
@@ -548,9 +619,9 @@ class BuddyApp {
     const s = this.session;
     if (!s) return;
     const idx = this.clipNumber(v);
-    const tag = clipTitleTag(v.tags);
+    const name = clipDisplayName(v);
     openPlayer({
-      title: `Clip ${idx}${tag ? ` · ${tag}` : ''}`,
+      title: name || `Clip #${idx}`,
       pathOn: this.prefs.pathOn,
       speed: this.prefs.speed,
       onPrefs: (patch) => { this.prefs = this.storage.savePrefs(patch); },
@@ -568,6 +639,7 @@ class BuddyApp {
           videoUrl: this.client.buddyFileUrl(videoPath, s.token),
           analytics: result?.analytics ?? null,
           load: result?.load ?? null,
+          ...(result?.clip.lift.exName ? { exName: result.clip.lift.exName } : {}),
         };
       },
     });
@@ -588,7 +660,6 @@ class BuddyApp {
       const st = await navigator.permissions?.query({ name: 'camera' as PermissionName });
       if (st?.state === 'granted') await this.startCamera();
     } catch (err) {
-      // Safari/Firefox don't support querying 'camera' — the Start camera button covers it.
       console.info('[buddy] camera permission query unsupported', err);
     }
   }
@@ -612,7 +683,7 @@ class BuddyApp {
       vt?.addEventListener('ended', () => {
         if (this.stream !== cam.stream) return;
         void (async () => {
-          await this.capture.stop('error'); // flush what was recorded first
+          await this.capture.stop('error');
           this.releaseCamera(false, true);
           this.cameraError = 'The camera was turned off (another app may have taken it). Tap Start camera.';
           this.renderCamera();
@@ -643,11 +714,17 @@ class BuddyApp {
   private async refreshFlipAvailability(): Promise<void> {
     try {
       const devs = await navigator.mediaDevices.enumerateDevices();
-      this.flipBtn.hidden = devs.filter((d) => d.kind === 'videoinput').length < 2;
+      this.hasMultiCam = devs.filter((d) => d.kind === 'videoinput').length >= 2;
     } catch (err) {
       console.warn('[buddy] enumerateDevices failed', err);
-      this.flipBtn.hidden = true;
+      this.hasMultiCam = false;
     }
+    this.renderFlipButton();
+  }
+
+  private renderFlipButton(): void {
+    this.flipBtn.classList.toggle('is-invisible', !this.stream || !this.hasMultiCam);
+    this.flipBtn.disabled = !this.stream || !this.hasMultiCam || this.capture.state !== 'idle';
   }
 
   private async flipCamera(): Promise<void> {
@@ -679,76 +756,74 @@ class BuddyApp {
       this.prefs.format,
     );
     try {
-      await this.capture.toggle(this.stream, { mime, tags: this.currentTags(), getTags: () => this.currentTags() });
+      await this.capture.toggle(this.stream, {
+        mime,
+        tags: this.currentTags(),
+        autoTrim: this.prefs.autoTrim,
+        getTags: () => this.currentTags(),
+        getAutoTrim: () => this.prefs.autoTrim,
+      });
     } catch (err) {
       this.toast(`Couldn't start recording: ${describeBuddyError(err)}`, 'error');
     }
   }
 
   // -------------------------------------------------------------------------
-  // Rendering
+  // Full-screen 100dvh Shell Rendering
   // -------------------------------------------------------------------------
 
   private renderShell(): void {
     clear(this.root);
-    const settingsBtn = h('button', { class: 'rb-icon-btn', type: 'button', 'aria-label': 'Settings', 'data-testid': 'settings' }, '⚙');
-    settingsBtn.addEventListener('click', () => this.openSettings());
-    this.sessionChip.addEventListener('click', () => this.openSettings());
+    this.brandPill.addEventListener('click', () => this.openSettings());
+    this.settingsBtn.addEventListener('click', () => this.openSettings());
+    this.clipsBtn.addEventListener('click', () => this.openClipsSheet());
+    this.tagBtn.addEventListener('click', () => this.openTagSheet());
     this.recordBtn.addEventListener('click', () => void this.onRecordTap());
     this.flipBtn.addEventListener('click', () => void this.flipCamera());
-
-    const tagBox = h('details', { class: 'rb-tags' },
-      h('summary', null, 'Tag this lift ', h('small', null, '(optional)'), ' ', this.tagSummary),
-      this.chipRow('Lift', LIFT_TAGS, () => this.prefs.liftTag, (k) => { this.prefs = this.storage.savePrefs({ liftTag: k }); }),
-      this.chipRow('Equipment', EQUIP_TAGS, () => this.prefs.equipmentTag, (k) => { this.prefs = this.storage.savePrefs({ equipmentTag: k }); }),
-    );
-    this.renderTagSummary();
-
     this.list.addEventListener('click', (ev) => this.onListClick(ev));
 
-    append(this.root,
-      h('header', { class: 'rb-top' },
-        h('div', { class: 'rb-brand' }, h('b', null, 'RackClip'), h('span', null, 'Buddy Cam'), h('em', null, 'beta')),
-        h('div', { class: 'rb-top-right' }, this.sessionChip, settingsBtn),
+    this.renderTagButton();
+    this.renderFlipButton();
+
+    const hudTop = h('header', { class: 'rb-hud-top' },
+      h('div', { class: 'rb-hud-top-left' }, this.brandPill, this.recBadge, this.liveUpload),
+      h('div', { class: 'rb-hud-top-right' }, this.clipsBtn, this.settingsBtn),
+    );
+
+    const hudMid = h('div', { class: 'rb-hud-banners' }, this.banners, this.camNote);
+
+    const hudBottom = h('div', { class: 'rb-hud-bottom' },
+      this.recentPill,
+      h('div', { class: 'rb-deck' },
+        h('div', { class: 'rb-deck-left' }, this.tagBtn),
+        h('div', { class: 'rb-deck-center' }, this.recordBtn, this.recordLabel),
+        h('div', { class: 'rb-deck-right' }, this.flipBtn),
       ),
-      this.banners,
-      h('main', { class: 'rb-main' },
-        h('section', { class: 'rb-cam', 'aria-label': 'Camera' },
-          h('div', { class: 'rb-stage' }, this.preview, this.camOverlay, this.recBadge, this.liveUpload, this.flipBtn),
-          this.camNote,
-          h('div', { class: 'rb-controls' }, this.recordBtn, this.recordLabel),
-          tagBox,
-        ),
-        h('section', { class: 'rb-lib', 'aria-label': 'Your clips' },
-          h('h2', { class: 'rb-h2' }, 'Your clips'),
-          this.emptyNote,
-          this.list,
-        ),
+    );
+
+    append(this.root,
+      h('section', { class: 'rb-stage', 'aria-label': 'Camera viewfinder' },
+        this.preview,
+        h('div', { class: 'rb-scrim-top', 'aria-hidden': 'true' }),
+        h('div', { class: 'rb-scrim-bottom', 'aria-hidden': 'true' }),
+        this.camOverlay,
+        hudTop,
+        hudMid,
+        hudBottom,
       ),
       this.toastEl,
     );
   }
 
-  private chipRow(label: string, items: Array<{ key: string; label: string }>, get: () => string, set: (k: string) => void): HTMLElement {
-    const row = h('div', { class: 'rb-chiprow', role: 'group', 'aria-label': label }, h('span', { class: 'rb-chiprow-label' }, label));
-    const btns = items.map((it) => {
-      const b = h('button', { class: 'rb-chip', type: 'button', 'aria-pressed': String(get() === it.key), 'data-key': it.key }, it.label);
-      b.addEventListener('click', () => {
-        set(it.key);
-        for (const x of btns) x.setAttribute('aria-pressed', String(x.dataset.key === it.key));
-        this.renderTagSummary();
-      });
-      return b;
-    });
-    append(row, ...btns);
-    return row;
-  }
-
-  private renderTagSummary(): void {
+  private renderTagButton(): void {
     const t = this.currentTags();
-    const eq = EQUIP_TAGS.find((x) => x.key === t.equipment)?.label;
-    const parts = [t.exName, eq].filter(Boolean);
-    this.tagSummary.textContent = parts.length ? `· ${parts.join(' · ')}` : '· Auto';
+    const liftLabel = LIFT_TAGS.find((x) => x.key === this.prefs.liftTag)?.label ?? 'Auto';
+    const eqLabel = EQUIP_TAGS.find((x) => x.key === this.prefs.equipmentTag)?.label;
+    const summary = t.exName
+      ? (eqLabel && this.prefs.equipmentTag ? `${liftLabel} · ${eqLabel}` : liftLabel)
+      : (eqLabel && this.prefs.equipmentTag ? eqLabel : 'Auto');
+    this.tagBtn.textContent = `Tag: ${summary} ▾`;
+    this.tagBtn.classList.toggle('is-active', summary !== 'Auto');
   }
 
   private renderCamera(): void {
@@ -757,13 +832,13 @@ class BuddyApp {
     this.camOverlay.hidden = live && !this.cameraStarting;
     if (!live) {
       if (this.cameraStarting) {
-        append(this.camOverlay, h('p', { class: 'rb-cam-msg' }, 'Starting camera…'));
+        append(this.camOverlay, h('div', { class: 'rb-cam-card' }, h('p', null, 'Starting camera…')));
       } else if (this.cameraError) {
-        const box = h('div', { class: 'rb-cam-msg is-err', 'data-testid': 'camera-error' }, h('p', null, this.cameraError));
+        const box = h('div', { class: 'rb-cam-card is-err', 'data-testid': 'camera-error' }, h('p', null, this.cameraError));
         if (this.cameraInsecure) {
-          append(box, h('a', { class: 'rb-btn', href: BUDDY_PUBLIC_APP_URL }, 'Open the secure page'));
+          append(box, h('a', { class: 'rb-btn rb-btn-primary', href: BUDDY_PUBLIC_APP_URL }, 'Open the secure page'));
         } else if (typeof MediaRecorder !== 'undefined') {
-          const retry = h('button', { class: 'rb-btn', type: 'button' }, 'Start camera');
+          const retry = h('button', { class: 'rb-btn rb-btn-primary', type: 'button' }, 'Start camera');
           retry.addEventListener('click', () => void this.startCamera());
           append(box, retry);
         }
@@ -771,28 +846,35 @@ class BuddyApp {
       } else {
         const start = h('button', { class: 'rb-btn rb-btn-primary', type: 'button', 'data-testid': 'start-camera' }, 'Start camera');
         start.addEventListener('click', () => void this.startCamera());
-        append(this.camOverlay, h('div', { class: 'rb-cam-msg' }, start, h('p', null, 'Rear camera · 720p · sound if allowed')));
+        append(this.camOverlay, h('div', { class: 'rb-cam-card' },
+          h('strong', null, 'RackClip Buddy Cam'),
+          h('p', null, 'Prop the phone so the whole lift is in frame. Lift name, reps, and bar path return automatically.'),
+          start,
+        ));
       }
     }
+    this.renderFlipButton();
     this.renderRecordControls();
   }
 
   private renderRecordControls(): void {
     const st = this.capture.state;
     const live = !!this.stream;
-    this.recordBtn.classList.toggle('is-recording', st === 'recording');
+    const rec = st === 'recording';
+    this.recordBtn.classList.toggle('is-recording', rec);
     this.recordBtn.disabled = st === 'starting' || st === 'stopping' || (!live && !!this.cameraError && !this.cameraInsecure && typeof MediaRecorder === 'undefined');
-    this.recordBtn.setAttribute('aria-label', st === 'recording' ? 'Stop recording' : live ? 'Record' : 'Start camera');
+    this.recordBtn.setAttribute('aria-label', rec ? 'Stop recording' : live ? 'Record' : 'Start camera');
     this.recordBtn.dataset.state = st;
     this.recordLabel.textContent = st === 'starting' ? 'Starting…'
-      : st === 'recording' ? 'Tap to stop'
+      : rec ? 'Tap to stop'
         : st === 'stopping' ? 'Saving…'
-          : live ? 'Record' : 'Start camera';
-    this.recBadge.hidden = st !== 'recording';
-    this.flipBtn.disabled = st !== 'idle';
-    if (st === 'recording' && !this.recTimer) {
+          : live ? 'Record' : 'Camera';
+    this.brandPill.hidden = rec;
+    this.recBadge.hidden = !rec;
+    this.renderFlipButton();
+    if (rec && !this.recTimer) {
       this.recTimer = window.setInterval(() => this.renderRecTick(), 250);
-    } else if (st !== 'recording' && this.recTimer) {
+    } else if (!rec && this.recTimer) {
       clearInterval(this.recTimer);
       this.recTimer = 0;
     }
@@ -809,16 +891,84 @@ class BuddyApp {
       const waiting = q.state === 'backoff' || q.state === 'stalled';
       this.liveUpload.classList.toggle('is-wait', waiting);
       this.liveUpload.textContent = waiting
-        ? `Network hiccup — ${q.pendingCount} part${q.pendingCount === 1 ? '' : 's'} waiting`
-        : `Uploading live · ${q.acked}/${q.pushed} parts · ${formatBytes(q.uploadedBytes)}`;
+        ? `Offline · ${q.pendingCount} waiting`
+        : `${q.acked}/${q.pushed} · ${formatBytes(q.uploadedBytes)}`;
     } else {
       this.liveUpload.hidden = true;
     }
   }
 
-  private renderSessionChip(): void {
-    const s = this.session;
-    this.sessionChip.textContent = s ? `${s.label ? `${s.label} · ` : ''}${describeExpiry(s.expiresAtMs)}` : 'No session';
+  private renderClipsButton(): void {
+    const total = this.views.size;
+    let active = 0;
+    for (const v of this.views.values()) {
+      if (isClipProcessing(v)) active += 1;
+    }
+    this.clipsDot.hidden = active === 0;
+    this.clipsText.textContent = active > 0 ? `Clips (${total}) · ${active}` : `Clips (${total})`;
+    this.clipsSheetTitle.textContent = `Clips (${total})`;
+  }
+
+  private renderRecentPill(): void {
+    // Tuck cleanly while recording/starting so the next set has a 100% unobstructed viewfinder.
+    if (this.capture.state === 'recording' || this.capture.state === 'starting') {
+      this.recentPill.hidden = true;
+      return;
+    }
+    const v = this.recentClipId ? this.views.get(this.recentClipId) ?? null : null;
+    if (!v || v.upload?.phase === 'recording' || v.upload?.phase === 'discarded') {
+      this.recentPill.hidden = true;
+      return;
+    }
+
+    const local = v.upload
+      ? { phase: v.upload.phase, queue: v.upload.queueSnap, error: v.upload.error, note: v.upload.note }
+      : null;
+    const badge = describeClipStatus({ local, job: v.job, serverStatus: v.serverStatus, pollIssue: v.pollIssue });
+    const ready = v.job?.state === 'done';
+    const name = clipDisplayName(v);
+
+    this.recentPill.hidden = false;
+    this.recentPill.dataset.tone = badge.tone;
+    clear(this.recentPill);
+
+    const dot = h('i', { class: `rb-recent-dot tone-${badge.tone}` });
+    let text = badge.label;
+    if (ready) {
+      text = summarizeReadyPill(name, v.result?.analytics);
+    } else if (local && local.phase === 'uploading' && local.queue.pushed > 0) {
+      text = `${badge.label} (${local.queue.acked}/${local.queue.pushed})`;
+    } else if (name) {
+      text = `${name} · ${badge.label}`;
+    }
+
+    const labelEl = h('span', { class: 'rb-recent-text' }, text);
+    const actions = h('div', { class: 'rb-recent-actions' });
+
+    if (ready) {
+      const watchBtn = h('button', { class: 'rb-mini-btn is-primary', type: 'button', 'data-testid': 'recent-watch' }, 'Watch');
+      watchBtn.addEventListener('click', () => void this.openClip(v));
+      actions.appendChild(watchBtn);
+    } else if (local?.phase === 'error') {
+      const retryBtn = h('button', { class: 'rb-mini-btn', type: 'button' }, 'Retry');
+      retryBtn.addEventListener('click', () => void v.upload?.retryFinalize());
+      actions.appendChild(retryBtn);
+    } else if (!v.upload && v.serverStatus === 'uploading' && !v.busy) {
+      const recBtn = h('button', { class: 'rb-mini-btn', type: 'button' }, 'Recover');
+      recBtn.addEventListener('click', () => void this.recoverFromServer(v));
+      actions.appendChild(recBtn);
+    }
+
+    if (ready || badge.tone === 'err' || badge.tone === 'muted') {
+      const dismissBtn = h('button', { class: 'rb-mini-x', type: 'button', 'aria-label': 'Dismiss status' }, '✕');
+      dismissBtn.addEventListener('click', () => {
+        this.recentClipId = null;
+        this.renderRecentPill();
+      });
+      actions.appendChild(dismissBtn);
+    }
+
+    append(this.recentPill, dot, labelEl, actions);
   }
 
   private queueRender(clipId: string): void {
@@ -832,6 +982,8 @@ class BuddyApp {
         const v = this.views.get(id);
         if (v) this.renderClip(v);
       }
+      this.renderClipsButton();
+      this.renderRecentPill();
     });
   }
 
@@ -844,8 +996,10 @@ class BuddyApp {
     }
     for (const v of ordered) {
       const li = this.renderClip(v);
-      this.list.appendChild(li); // re-append keeps newest-first order
+      this.list.appendChild(li);
     }
+    this.renderClipsButton();
+    this.renderRecentPill();
   }
 
   private renderClip(v: ClipView): HTMLElement {
@@ -857,14 +1011,27 @@ class BuddyApp {
     const badge = describeClipStatus({ local, job: v.job, serverStatus: v.serverStatus, pollIssue: v.pollIssue });
     const ready = v.job?.state === 'done';
     const a = v.result?.analytics ?? null;
+    const readySummary = a
+      ? summarizeAnalytics(a)
+      : v.clipMeta
+        ? (v.clipMeta.detection.isHold
+          ? 'Timed hold'
+          : v.clipMeta.detection.repCount > 0
+            ? `${Math.round(v.clipMeta.detection.repCount)} rep${Math.round(v.clipMeta.detection.repCount) === 1 ? '' : 's'}`
+            : 'No reps detected')
+        : '';
     const when = new Date(v.createdAtMs || Date.now()).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-    const tag = clipTitleTag(v.tags);
+    const name = clipDisplayName(v);
     const dur = v.durationSec ? formatClock(v.durationSec) : '';
 
     clear(li);
     li.dataset.state = badge.tone;
-    const title = h('div', { class: 'rb-clip-title' }, `#${this.clipNumber(v)}`, tag ? ` · ${tag}` : '', dur ? h('span', { class: 'rb-clip-dur' }, dur) : null);
-    const sub = h('div', { class: 'rb-clip-sub' }, when, ready && a ? ` · ${summarizeAnalytics(a)}` : '');
+    const title = h('div', { class: 'rb-clip-title' },
+      name ? `${name}` : `#${this.clipNumber(v)}`,
+      name ? h('span', { class: 'rb-clip-dur' }, `#${this.clipNumber(v)}`) : null,
+      dur ? h('span', { class: 'rb-clip-dur' }, dur) : null,
+    );
+    const sub = h('div', { class: 'rb-clip-sub' }, when, ready && readySummary ? ` · ${readySummary}` : '');
     const badgeEl = h('span', { class: `rb-badge tone-${badge.tone}`, 'data-testid': 'clip-badge' }, badge.label);
     const main = h('div', { class: 'rb-clip-main' }, title, sub);
     if (local && (local.phase === 'recording' || local.phase === 'uploading') && local.queue.pushed > 0) {
@@ -876,7 +1043,7 @@ class BuddyApp {
 
     const actions = h('div', { class: 'rb-clip-actions' });
     const recording = local?.phase === 'recording';
-    if (ready) append(actions, h('button', { class: 'rb-btn rb-btn-primary', type: 'button', 'data-action': 'play' }, '▶ Play'));
+    if (ready) append(actions, h('button', { class: 'rb-btn rb-btn-primary', type: 'button', 'data-action': 'play' }, '▶ Watch'));
     if (local?.phase === 'error') {
       const label = v.upload?.queue.isTerminal ? (v.upload.queue.acked > 0 ? 'Save what uploaded' : null) : 'Retry';
       if (label) append(actions, h('button', { class: 'rb-btn', type: 'button', 'data-action': 'retry' }, label));
@@ -908,9 +1075,7 @@ class BuddyApp {
       case 'retry': void v.upload?.retryFinalize(); break;
       case 'resume': v.upload?.queue.resume(); break;
       case 'poke': v.watcher ? v.watcher.poke() : this.watch(v); break;
-      case 'recover':
-        void this.recoverFromServer(v);
-        break;
+      case 'recover': void this.recoverFromServer(v); break;
       case 'delete':
         if (armConfirm(btn, 'Delete', 'Confirm?')) void this.deleteClip(v).catch(() => undefined);
         break;
@@ -918,11 +1083,69 @@ class BuddyApp {
   }
 
   // -------------------------------------------------------------------------
-  // Settings drawer
+  // Pop-up Bottom Sheets (Clips Library, Optional Tag Picker, Settings)
   // -------------------------------------------------------------------------
+
+  private openClipsSheet(): void {
+    if (this.clipsSheet) return;
+    this.renderList();
+    const closeBtn = h('button', { class: 'rb-icon-btn', type: 'button', 'aria-label': 'Close clips' }, '✕');
+    const card = h('div', { class: 'rb-sheet-card rb-clips-sheet', 'data-testid': 'clips-sheet' },
+      h('header', { class: 'rb-sheet-head' }, this.clipsSheetTitle, closeBtn),
+      this.emptyNote,
+      this.list,
+    );
+    const sheet = openSheet(card, {
+      label: 'Clips library',
+      onClose: () => { this.clipsSheet = null; },
+    });
+    this.clipsSheet = sheet;
+    closeBtn.addEventListener('click', () => sheet.close());
+  }
+
+  private openTagSheet(): void {
+    const closeBtn = h('button', { class: 'rb-icon-btn', type: 'button', 'aria-label': 'Close tag picker' }, '✕');
+    const chipRow = (label: string, items: Array<{ key: string; label: string }>, get: () => string, set: (k: string) => void): HTMLElement => {
+      const row = h('div', { class: 'rb-chiprow', role: 'group', 'aria-label': label }, h('span', { class: 'rb-chiprow-label' }, label));
+      const btns = items.map((it) => {
+        const b = h('button', { class: 'rb-chip', type: 'button', 'aria-pressed': String(get() === it.key), 'data-key': it.key }, it.label);
+        b.addEventListener('click', () => {
+          set(it.key);
+          for (const x of btns) x.setAttribute('aria-pressed', String(x.dataset.key === it.key));
+          this.renderTagButton();
+        });
+        return b;
+      });
+      append(row, ...btns);
+      return row;
+    };
+    const doneBtn = h('button', { class: 'rb-btn rb-btn-primary', type: 'button' }, 'Done');
+    const card = h('div', { class: 'rb-sheet-card rb-tag-sheet', 'data-testid': 'tag-sheet' },
+      h('header', { class: 'rb-sheet-head' }, h('h2', null, 'Tag this lift'), closeBtn),
+      h('p', { class: 'rb-muted' }, 'Optional — leave on Auto to detect the exercise automatically.'),
+      chipRow('Lift', LIFT_TAGS, () => this.prefs.liftTag, (k) => { this.prefs = this.storage.savePrefs({ liftTag: k }); }),
+      chipRow('Equipment', EQUIP_TAGS, () => this.prefs.equipmentTag, (k) => { this.prefs = this.storage.savePrefs({ equipmentTag: k }); }),
+      h('footer', { class: 'rb-sheet-foot' }, doneBtn),
+    );
+    const sheet = openSheet(card, { label: 'Tag this lift' });
+    closeBtn.addEventListener('click', () => sheet.close());
+    doneBtn.addEventListener('click', () => sheet.close());
+  }
 
   private openSettings(): void {
     const s = this.session;
+
+    const autoTrimIn = h('input', {
+      class: 'rb-switch',
+      type: 'checkbox',
+      'data-testid': 'auto-trim',
+      'aria-label': 'Auto-trim dead space',
+    });
+    autoTrimIn.checked = this.prefs.autoTrim;
+    autoTrimIn.addEventListener('change', () => {
+      this.prefs = this.storage.savePrefs({ autoTrim: autoTrimIn.checked });
+    });
+
     const nameIn = h('input', { class: 'rb-input', type: 'text', maxlength: '40', placeholder: 'e.g. Mike', value: this.prefs.displayName, autocomplete: 'nickname' });
     nameIn.addEventListener('change', () => { this.prefs = this.storage.savePrefs({ displayName: nameIn.value.trim() }); });
 
@@ -943,7 +1166,7 @@ class BuddyApp {
         return;
       }
       this.storage.savePrefs({ apiOriginOverride: raw ? (normalizeOrigin(raw) as string) : '' });
-      sheet.close(); // pops our history entry first so Back keeps working after the reload
+      sheet.close();
       window.setTimeout(() => window.location.reload(), 150);
     });
 
@@ -969,8 +1192,15 @@ class BuddyApp {
     });
 
     const closeBtn = h('button', { class: 'rb-icon-btn', type: 'button', 'aria-label': 'Close settings' }, '✕');
-    const card = h('div', { class: 'rb-sheet-card rb-settings' },
+    const card = h('div', { class: 'rb-sheet-card rb-settings', 'data-testid': 'settings-sheet' },
       h('header', { class: 'rb-sheet-head' }, h('h2', null, 'Settings'), closeBtn),
+      h('label', { class: 'rb-toggle-row' },
+        h('div', { class: 'rb-toggle-copy' },
+          h('strong', null, 'Auto-trim dead space'),
+          h('small', { class: 'rb-muted' }, 'Trims extra walk-in & walkout around your reps (off keeps the full clip).'),
+        ),
+        autoTrimIn,
+      ),
       h('label', { class: 'rb-field' }, h('span', null, 'Your name (optional)'), nameIn, h('small', { class: 'rb-muted' }, 'Used to label new sessions.')),
       h('div', { class: 'rb-field' },
         h('span', null, 'Session'),
@@ -999,7 +1229,7 @@ class BuddyApp {
     this.clearBanner(id);
     const el = h('div', { class: `rb-banner tone-${tone}`, 'data-banner': id, role: tone === 'error' ? 'alert' : 'status' }, h('span', null, text));
     if (action) {
-      const b = h('button', { class: 'rb-btn', type: 'button' }, action.label);
+      const b = h('button', { class: 'rb-mini-btn', type: 'button' }, action.label);
       b.addEventListener('click', () => action.run());
       el.appendChild(b);
     }

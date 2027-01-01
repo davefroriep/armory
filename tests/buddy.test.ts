@@ -8,7 +8,7 @@ import { CaptureController, ClipUpload, finalizeUploadedPrefix } from '../src/bu
 import { JobWatcher } from '../src/buddy/jobs';
 import { BuddyRecorder, RECORDER_MIME_CANDIDATES, baseMime, classifyCameraError, openCameraStream, pickRecorderMime, type RecorderLike } from '../src/buddy/recorder';
 import { BUDDY_STORAGE_PREFIX, BuddyStorage, MemoryKV, PENDING_KEY, PREFS_KEY, SESSION_EXPIRY_MARGIN_MS, SESSION_KEY, type StoredSession } from '../src/buddy/storage';
-import { buildRepRows, describeClipStatus, summarizeAnalytics } from '../src/buddy/status';
+import { buildRepRows, describeClipStatus, summarizeAnalytics, summarizeReadyPill } from '../src/buddy/status';
 import { ChunkUploadQueue, backoffDelayMs, isRetryableUploadError } from '../src/buddy/uploadQueue';
 
 const SID = 'buddy-AAAAAAAAAAAAAAAA';
@@ -766,5 +766,55 @@ describe('RackClipClient buddy error details', () => {
     const e2 = await client.createBuddySession().catch((e) => e);
     expect(rackClipRetryAfterMs(e2)).toBe(7000);
     await expect(client.finalizeBuddyClip(SID, TOKEN, CID, { truncate: 'yes' as unknown as boolean })).rejects.toMatchObject({ kind: 'request' });
+    await expect(client.finalizeBuddyClip(SID, TOKEN, CID, { autoTrim: 'yes' as unknown as boolean })).rejects.toMatchObject({ kind: 'request' });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 8. Step 3C: autoTrim preference & finalize wiring + compact ready pill
+// ---------------------------------------------------------------------------
+
+describe('Step 3C Buddy v2 prefs, autoTrim & pill summary', () => {
+  it('defaults autoTrim=true, persists false, and sends autoTrim on /finalize', async () => {
+    const st = new BuddyStorage(new MemoryKV());
+    expect(st.loadPrefs().autoTrim).toBe(true);
+    expect(st.savePrefs({ autoTrim: false }).autoTrim).toBe(false);
+    expect(st.loadPrefs().autoTrim).toBe(false);
+
+    const { ctl, client, clock } = makeCapture(makeClient(), st);
+    const clip = await ctl.start(stream, {
+      mime: 'video/webm',
+      tags: {},
+      autoTrim: false,
+      getAutoTrim: () => st.loadPrefs().autoTrim,
+    });
+    FakeRecorder.last!.emit(100);
+    clock.advance(3000);
+    await ctl.stop('user');
+    await clip!.complete();
+    expect(client.finalizeBuddyClip).toHaveBeenCalledTimes(1);
+    expect(client.finalizeBuddyClip.mock.calls[0][3]).toMatchObject({ autoTrim: false });
+
+    // Toggle back ON for Set 2
+    st.savePrefs({ autoTrim: true });
+    clock.advance(1000);
+    const clip2 = await ctl.start(stream, {
+      mime: 'video/webm',
+      tags: {},
+      getAutoTrim: () => st.loadPrefs().autoTrim,
+    });
+    FakeRecorder.last!.emit(100);
+    clock.advance(3000);
+    await ctl.stop('user');
+    await clip2!.complete();
+    expect(client.finalizeBuddyClip.mock.calls[1][3]).toMatchObject({ autoTrim: true });
+  });
+
+  it('formats compact set-to-set ready pill summaries cleanly', () => {
+    const reps = { v: 1, method: 'pose_v2:sh_y', mode: 'reps' as const, detectedReps: 3, analyzedAtMs: 1, reps: [] };
+    expect(summarizeReadyPill('Air Squat', reps)).toBe('Air Squat · 3 reps ✓');
+    expect(summarizeReadyPill('', reps)).toBe('3 reps ✓');
+    expect(summarizeReadyPill('Plank', { ...reps, mode: 'hold', detectedReps: 0, workDurSec: 32.4 })).toBe('Plank · Hold · 32.4 s ✓');
+    expect(summarizeReadyPill('Deadlift', { ...reps, detectedReps: 1 })).toBe('Deadlift · 1 rep ✓');
   });
 });

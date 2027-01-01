@@ -144,6 +144,8 @@ export interface BuddyFinalizeClipRequest {
   totalChunks?: number;
   /** Save only chunks `[0, totalChunks)` and discard any stranded past a gap (reload / lost-chunk recovery). */
   truncate?: boolean;
+  /** Trim dead lead-in/walkout (`[unrackSec - 0.5s .. rerackSec + 0.5s]`) when confident reps save >= 1.5 s. */
+  autoTrim?: boolean;
   mime?: string;
   exId?: string;
   exName?: string;
@@ -732,6 +734,9 @@ export class RackClipClient {
       }
       if (req.truncate !== undefined && typeof req.truncate !== 'boolean') {
         throw new RackClipError('request', 'truncate must be a boolean');
+      }
+      if (req.autoTrim !== undefined && typeof req.autoTrim !== 'boolean') {
+        throw new RackClipError('request', 'autoTrim must be a boolean');
       }
     }
     const { body, url } = await this.requestJsonAbsolute(this.buddyApiUrl(`/sessions/${sid}/clips/${cid}/finalize`), {

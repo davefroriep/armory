@@ -557,6 +557,7 @@ def _extract_pose_reps(
     is_unilat: bool,
     clip_dur: float,
     cal_profile: dict[str, Any] | None = None,
+    zero_roi: bool = False,
     out_artifacts: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], str, float]:
     """Run YOLO11-Pose kinematics (`pose_situp`, `pose_v2`, or single-rep 1RM pulse)."""
@@ -609,6 +610,7 @@ def _extract_pose_reps(
         expected_reps=logged_reps,
         is_unilateral=is_unilat,
         cal_profile=cal_profile,
+        zero_roi=zero_roi,
     )
     if cyc and cyc.get("extremaLocal"):
         ch = str(cyc.get("channel") or "hip_y")
@@ -950,6 +952,7 @@ def analyze_clip_file(
     logged_reps: float | None = None,
     cal_profile: dict[str, Any] | None = None,
     stations_path: str | Path | None = None,
+    zero_roi: bool = False,
     out_artifacts: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Run unified per-rep kinematics extraction on one saved MP4 clip."""
@@ -1032,6 +1035,7 @@ def analyze_clip_file(
                     is_unilat=is_unilat,
                     clip_dur=dur,
                     cal_profile=cal_profile,
+                    zero_roi=zero_roi,
                     out_artifacts=out_artifacts,
                 )
         except Exception:
