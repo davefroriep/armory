@@ -1,5 +1,14 @@
 [
   {
+    "tag": "v0.281",
+    "date": "2026-12-31",
+    "title": "Clean Template Targets & Cursor Sync on Exercise Swaps",
+    "changes": [
+      "Swapping an exercise with This day or Everywhere now clears the old exercise's saved prescription (rep range, RPE, or fixed load) from your day templates so future sessions and Day Zoom automatically load the new exercise's own targets and history while keeping set counts and supersets intact.",
+      "Phone exercise swaps now keep the active voice/target cursor anchored on the swapped card (matching Wallboard swaps) and restore the 45-second default hold when swapping to a triceps isometric hold with no prior history."
+    ]
+  },
+  {
     "tag": "v0.280",
     "date": "2026-12-31",
     "title": "Auto-Recovering Room Pill & Snappy Tread Fan Toggle",
