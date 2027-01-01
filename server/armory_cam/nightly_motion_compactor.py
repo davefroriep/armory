@@ -1615,12 +1615,13 @@ def _delete_raw_for_day(raw_backup_root: Path, day_str: str) -> int:
         if sub.name == "s330_audio":
             aud_day = sub / day_str
             if aud_day.is_dir():
-                for p in list(aud_day.glob("raw_aud_*.m4a")):
-                    try:
-                        p.unlink(missing_ok=True)
-                        removed += 1
-                    except OSError:
-                        pass
+                for pat in ("raw_aud_*.m4a", ".tmp_raw_aud_*.m4a"):
+                    for p in list(aud_day.glob(pat)):
+                        try:
+                            p.unlink(missing_ok=True)
+                            removed += 1
+                        except OSError:
+                            pass
                 try:
                     if not any(aud_day.iterdir()):
                         aud_day.rmdir()

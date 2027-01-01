@@ -15,6 +15,7 @@
 - Show strictly **one** blue cam icon per set row (extra angles live inside Coach View); keep the empty grey dashed cam icon centered in the fixed far-right column so Reps stay left-aligned.
 - Prefer `Rack Cam` whenever ~90%+ of the lift stays in frame (`Smith Wide` has a rack upright obstruction).
 - Every `exId` needs `>=1` assigned cam (`rear-delt-fly` / `reverse-pec-deck` → `['Rack Cam']`, never `Fly Machine Cam`).
+- **Windows NTFS Active-Write Stat & Recorder Guard (`D209`):** Never use `os.scandir()` `DirEntry.stat()` on actively-written `raw_*.ts` files (`FindNextFile` caches stale `t0`/`size=0` and causes 38s kill loops); always use live `os.stat(path)` + byte-growth tracking. `/internal/health` flags `backup247_stopped` (idle `backup247_enabled`) and `camera_watchdog_churn` (`>=3` kills/15m + immediate `ntfy`), `optiplex_health_sentinel.py` alerts on Raw247 `fileCount > 1200`, truncated median recent closed chunks `<80 MB`, and `/api/ping > 250 ms`, and `optiplex_guards.py` mechanically blocks NTFS `DirEntry.stat()` regressions + runs post-edit unit/log/ping verification.
 
 ## Dead Ends / Retired — DO NOT RESURRECT
 - No top `Play All` or global speed bar on the highlights share page (`d8fe545`).

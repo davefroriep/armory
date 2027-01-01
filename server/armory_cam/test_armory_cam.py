@@ -22964,6 +22964,61 @@ console.log('CUBE_OK');
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_recorder_health_degraded_and_watchdog_churn(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="armory_rec_health_"))
+        try:
+            svc = ac.ArmoryCamService(root_dir=tmp, voice_autostart=False, role="recorder")
+            svc.ntfy_topic = "TestTopic"
+            svc.backup247_enabled = True
+            svc.motion_record_247 = False
+            svc.cameras[0].enabled = True
+            svc.cameras[0].rtsp_url = "rtsp://127.0.0.1:554/ch0"
+            for extra_cam in svc.cameras[1:]:
+                extra_cam.enabled = False
+            app = ac.create_app(svc)
+            client = app.test_client()
+
+            class _AliveProc:
+                def __init__(self, pid: int, alive: bool = True) -> None:
+                    self.pid = pid
+                    self._alive = alive
+
+                def poll(self):
+                    return None if self._alive else 1
+
+                def kill(self) -> None:
+                    self._alive = False
+
+            # Simulate uptime >= 60s via monotonic patch in /internal/health
+            base_m = time.monotonic() + 120.0
+            with mock.patch.object(ac.time, "monotonic", return_value=base_m):
+                # 1. Idle recorder with backup247_enabled=True and NO running backup proc MUST flag backup247_stopped
+                h1 = client.get("/internal/health").get_json()
+                self.assertIn(f"backup247_stopped:{svc.cameras[0].slug}", h1["degraded"])
+
+                # 2. Alive backup proc clears backup247_stopped
+                svc._backup_procs[svc.cameras[0].slug] = _AliveProc(501, True)  # type: ignore[assignment]
+                h2 = client.get("/internal/health").get_json()
+                self.assertEqual(h2["degraded"], [])
+
+                # 3. 3 watchdog kills within 15m triggers degraded churn + single rate-limited ntfy alert
+                sent_alerts: list[tuple[Any, ...]] = []
+                with mock.patch.object(ac, "send_ntfy_alert", side_effect=lambda *a, **kw: sent_alerts.append(a) or True):
+                    svc._record_camera_watchdog_kill(svc.cameras[0], base_m - 120.0, kind="backup247", detail="raw_age=31s")
+                    svc._record_camera_watchdog_kill(svc.cameras[0], base_m - 60.0, kind="backup247", detail="raw_age=32s")
+                    self.assertEqual(svc.camera_watchdog_churn_issues(now_mono=base_m), [])
+                    svc._record_camera_watchdog_kill(svc.cameras[0], base_m - 10.0, kind="backup247", detail="raw_age=33s")
+                    # 4th kill within 30m cooldown must NOT spam a duplicate ntfy alert
+                    svc._record_camera_watchdog_kill(svc.cameras[0], base_m - 2.0, kind="backup247", detail="raw_age=34s")
+                    time.sleep(0.15)
+                self.assertEqual(len(sent_alerts), 1)
+                self.assertIn("Kill Loop", sent_alerts[0][1])
+
+                h3 = client.get("/internal/health").get_json()
+                self.assertIn(f"camera_watchdog_churn:{svc.cameras[0].slug}:4_in_15m", h3["degraded"])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4943,6 +4943,8 @@ class ArmoryCamService:
         self._last_frame_mono: dict[str, float] = {}
         self._last_seg_mono: dict[str, float] = {}
         self._cam_watchdog_restarts: dict[str, int] = {}
+        self._cam_watchdog_kill_times: dict[str, deque[float]] = {}
+        self._cam_watchdog_alert_last_mono: dict[str, float] = {}
         self._worker_by_slug: dict[str, threading.Thread] = {}
         self._worker_threads: list[threading.Thread] = []
         self._clips_index_lock = clips_index_lock(self.clips_root)
@@ -6949,6 +6951,12 @@ class ArmoryCamService:
                 proc.kill()
             except Exception:
                 pass
+            self._record_camera_watchdog_kill(
+                cam,
+                now_m,
+                kind="live_rtsp",
+                detail=f"frame_age={frame_age:.1f}s, seg_age={seg_age:.1f}s",
+            )
             restarted.append(cam.slug)
         for cam, bproc, raw_age in backup_to_kill:
             self.log.warning(
@@ -6961,9 +6969,84 @@ class ArmoryCamService:
                 bproc.kill()
             except Exception:
                 pass
+            self._record_camera_watchdog_kill(
+                cam,
+                now_m,
+                kind="backup247",
+                detail=f"raw_age={raw_age:.1f}s",
+            )
             if cam.slug not in restarted:
                 restarted.append(cam.slug)
         return restarted
+
+    def _record_camera_watchdog_kill(
+        self,
+        cam: CameraConfig,
+        now_mono: float,
+        *,
+        kind: str,
+        detail: str,
+        window_sec: float = 900.0,
+        churn_threshold: int = 3,
+        alert_cooldown_sec: float = 1800.0,
+    ) -> None:
+        """Track sliding-window watchdog kills per camera and page ntfy immediately on kill loops."""
+        cutoff = now_mono - window_sec
+        should_alert = False
+        recent_count = 0
+        topic = ""
+        with self.lock:
+            dq = self._cam_watchdog_kill_times.setdefault(cam.slug, deque())
+            dq.append(now_mono)
+            while dq and dq[0] < cutoff:
+                dq.popleft()
+            recent_count = len(dq)
+            if recent_count >= churn_threshold:
+                last_alert = float(self._cam_watchdog_alert_last_mono.get(cam.slug, -1e9))
+                if (now_mono - last_alert) >= alert_cooldown_sec:
+                    self._cam_watchdog_alert_last_mono[cam.slug] = now_mono
+                    should_alert = True
+                    topic = self.ntfy_topic
+        if should_alert:
+            self.log.error(
+                "[%s] WATCHDOG CHURN ALERT: %d kills in 15m (%s: %s)",
+                cam.name,
+                recent_count,
+                kind,
+                detail,
+            )
+            if topic:
+                title = f"Armory Cam: {cam.name} Kill Loop"
+                msg = (
+                    f"{cam.name} hit {recent_count} watchdog FFmpeg kills in 15 min "
+                    f"({kind}: {detail}). Inspect recorder.log immediately."
+                )
+                threading.Thread(
+                    target=send_ntfy_alert,
+                    args=(topic, title, msg, "rotating_light,movie_camera"),
+                    kwargs={"click_url": "http://192.168.1.152:8766/"},
+                    name=f"ntfy-watchdog-{cam.slug}",
+                    daemon=True,
+                ).start()
+
+    def camera_watchdog_churn_issues(
+        self,
+        now_mono: float | None = None,
+        *,
+        window_sec: float = 900.0,
+        threshold: int = 3,
+    ) -> list[str]:
+        """Return degraded reason strings for any camera hitting >= threshold watchdog kills in window_sec."""
+        now_m = time.monotonic() if now_mono is None else float(now_mono)
+        cutoff = now_m - window_sec
+        issues: list[str] = []
+        with self.lock:
+            for slug, dq in list(self._cam_watchdog_kill_times.items()):
+                while dq and dq[0] < cutoff:
+                    dq.popleft()
+                if len(dq) >= threshold:
+                    issues.append(f"camera_watchdog_churn:{slug}:{len(dq)}_in_15m")
+        return sorted(issues)
 
     def _is_source_connected_locked(self, src_slug: str, now_mono: float | None = None) -> bool:
         """Return True only when the physical camera is connected AND its latest frame is fresh."""
@@ -24955,14 +25038,18 @@ def create_app(service: ArmoryCamService) -> Flask:
             if service.role == "recorder" and uptime_s >= 60.0:
                 with service.lock:
                     need_cams = service._cameras_needed_locked()
-                    phys_cams = [c for c in service._physical_cameras() if c.enabled] if need_cams else []
-                    for cam in phys_cams:
-                        if not service._is_source_connected_locked(cam.slug):
-                            degraded.append(f"camera_disconnected:{cam.slug}")
-                        if service.motion_record_247 and cam.rtsp_url:
-                            bp = service._backup_procs.get(cam.slug)
-                            if bp is None or bp.poll() is not None:
-                                degraded.append(f"backup247_stopped:{cam.slug}")
+                    all_phys = [c for c in service._physical_cameras() if c.enabled]
+                    if need_cams:
+                        for cam in all_phys:
+                            if not service._is_source_connected_locked(cam.slug):
+                                degraded.append(f"camera_disconnected:{cam.slug}")
+                    elif service.backup247_enabled:
+                        for cam in all_phys:
+                            if cam.rtsp_url:
+                                bp = service._backup_procs.get(cam.slug)
+                                if bp is None or bp.poll() is not None:
+                                    degraded.append(f"backup247_stopped:{cam.slug}")
+                degraded.extend(service.camera_watchdog_churn_issues())
             elif service.role == "voice" and uptime_s >= 45.0:
                 vx = service.voice.status_dict()
                 if vx.get("enabled") and not vx.get("listening"):
