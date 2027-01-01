@@ -13,8 +13,8 @@ import {
   addSet, buildExercise, canLog, collectUnfinishedItems, camsForExercise, defaultCamsForExercise, DEFAULT_CAM_OPTIONS, DEFAULT_FALLBACK_CAM,
   driveUrlFor, editReps, editWeight, effectiveRestAuto, elapsedSessionSec, estimateActiveSessionSec, hasSessionActivity, inferredCamForExercise,
   isSessionPaused, isSessionStarted, isSetDriftedFromRx, labels, midSuperset, newSet, normalizeCamList, pauseSessionClock,
-  preferredCamForExercise, prevSetFor, pruneUnlogged, removeExerciseAt, removeLastSet, resetSessionClock, resetSetToRx, resolveTrackPolicy, resumeSessionClock, routineFromSession,
-  setPrimaryCam, setSessionElapsedSec, startSessionClock, supersetGroups, swapExercise, toggleAssignedCam, toggleDone,
+  preferredCamForExercise, prevSetFor, pruneUnlogged, removeExerciseAt, removeLastSet, replaceRoutineExercise, resetSessionClock, resetSetToRx, resolveTrackPolicy, resumeSessionClock, routineFromSession,
+  setPrimaryCam, setSessionElapsedSec, startSessionClock, supersetGroups, swapExercise, swapRoutineItem, toggleAssignedCam, toggleDone,
 } from '../src/lifts/logic';
 import {
   extractMp4CreationMs, inferPixelVideoLink, parseMvhdCreationMs, sortDeviceVideosNewestFirst,
@@ -1208,6 +1208,62 @@ describe('Wave 2 lifting logic & PR parity', () => {
     swapExercise(se, 'smith-machine-row', null);
     expect(se.cams).toBeUndefined();
     expect(se.camPref).toBeUndefined();
+
+    // Swapping to triceps-isometric-hold with no history restores the 45s default hold
+    swapExercise(se, 'triceps-isometric-hold', null);
+    expect(se.sets.every((s) => s.r === 45 && s.rAuto && s.rSrc === 'rx')).toBe(true);
+  });
+
+  it('drops stale rx on swapRoutineItem and replaceRoutineExercise while keeping set count and supersets', () => {
+    const orig = {
+      exId: 'deadlift',
+      sets: 3,
+      ss: true,
+      rx: { reps: '5–6', rpe: 7.5, loadLb: 365 },
+    };
+    const swapped = swapRoutineItem(orig, 'low-bar-squat');
+    expect(swapped).toEqual({ exId: 'low-bar-squat', sets: 3, ss: true });
+    expect('rx' in swapped).toBe(false);
+    expect(orig.rx?.loadLb).toBe(365); // pure: does not mutate input
+
+    // Building from the swapped routine item uses the new lift's history rather than old fixed load/reps
+    const nextSe = buildExercise(
+      swapped.exId,
+      swapped.sets,
+      sx('low-bar-squat', [set(lb(315), 5), set(lb(315), 5), set(lb(315), 5)]),
+      !!swapped.ss,
+      0,
+      { rx: swapped.rx, unit: 'lb' },
+    );
+    expect(nextSe.rx).toBeUndefined();
+    expect(nextSe.sets.map((s) => [Math.round(toDisplay(s.w!, 'lb')), s.r])).toEqual([[315, 5], [315, 5], [315, 5]]);
+
+    // replaceRoutineExercise updates only matching routines and strips stale rx only on matched exercises
+    const routines: Routine[] = [
+      {
+        id: 'day-a',
+        name: 'Lower 2',
+        createdMs: 1,
+        order: 0,
+        items: [
+          { exId: 'deadlift', sets: 3, ss: true, rx: { reps: '5–6', rpe: 7.5, loadLb: 365 } },
+          { exId: 'cable-crunch', sets: 3, rx: { reps: '12–15', rpe: 8 } },
+        ],
+      },
+      {
+        id: 'day-b',
+        name: 'Upper 1',
+        createdMs: 2,
+        order: 1,
+        items: [{ exId: 'barbell-bench-press', sets: 3, rx: { reps: '6–8', rpe: 7.5 } }],
+      },
+    ];
+    const changed = replaceRoutineExercise(routines, 'deadlift', 'low-bar-squat');
+    expect(changed).toHaveLength(1);
+    expect(changed[0].id).toBe('day-a');
+    expect(changed[0].items[0]).toEqual({ exId: 'low-bar-squat', sets: 3, ss: true });
+    expect('rx' in changed[0].items[0]).toBe(false);
+    expect(changed[0].items[1]).toEqual({ exId: 'cable-crunch', sets: 3, rx: { reps: '12–15', rpe: 8 } });
   });
 
   it('clears orphaned superset flags in removeExerciseAt and pruneUnlogged', () => {

@@ -2,7 +2,7 @@ import { Emitter } from '../emitter';
 import { idbAll, idbDelete, idbGet, idbPut, idbPutMany } from '../store/db';
 import { computePRs, doneSessions, e1rm, exerciseSessions, previousPerformance, type PRHit } from './calc';
 import { LIBRARY, LIBRARY_BY_ID } from './library';
-import { DEFAULT_FALLBACK_CAM, buildExercise, defaultCamsForExercise, isSessionStarted, normalizeCamList } from './logic';
+import { DEFAULT_FALLBACK_CAM, buildExercise, defaultCamsForExercise, isSessionStarted, normalizeCamList, replaceRoutineExercise } from './logic';
 import {
   PHASE1_EXERCISE_CAMS, PHASE1_ROUTINES, PHASE2_EXERCISE_CAMS, PHASE2_ROUTINES, SEED_EX_ROWS, matchRoutineByTitle,
 } from './seed';
@@ -567,14 +567,10 @@ class LiftStore {
     await idbDelete('lift_routines', id);
   }
 
-  /** Swap every routine's use of `from` for `to` ("everywhere"). Returns routines touched. */
+  /** Swap every routine's use of `from` for `to` ("everywhere"), dropping stale per-exercise `rx`. Returns routines touched. */
   async replaceEverywhere(from: string, to: string): Promise<number> {
-    const changed: Routine[] = [];
-    for (const r of this.routines.values()) {
-      if (r.items.some((i) => i.exId === from)) {
-        changed.push({ ...r, items: r.items.map((i) => (i.exId === from ? { ...i, exId: to } : i)) });
-      }
-    }
+    const changed = replaceRoutineExercise(this.routines.values(), from, to);
+    if (!changed.length) return 0;
     changed.forEach((r) => this.routines.set(r.id, r));
     this.touch();
     await idbPutMany('lift_routines', changed);

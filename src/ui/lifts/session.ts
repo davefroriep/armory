@@ -6,7 +6,7 @@ import { advanceCursorAfterLog, jumpToExerciseCursor, resolveTargetSet } from '.
 import {
   addSet, buildExercise, camsForExercise, canLog, collectUnfinishedItems, DEFAULT_CAM_OPTIONS, DEFAULT_FALLBACK_CAM,
   deleteSet, editReps, editWeight, hasLogged, isSessionPaused, isSessionStarted, isSetDriftedFromRx, labels, midSuperset,
-  prevSetFor, removeExerciseAt, removeLastSet, resetSetToRx, secondsSinceLastSet, setPrimaryCam, supersetGroups, swapExercise,
+  prevSetFor, removeExerciseAt, removeLastSet, resetSetToRx, secondsSinceLastSet, setPrimaryCam, supersetGroups, swapExercise, swapRoutineItem,
   toggleAssignedCam, toggleDone,
 } from '../../lifts/logic';
 import { onNativeRelayTick } from '../../native/service';
@@ -1074,9 +1074,14 @@ function build(root: HTMLElement, id?: string): () => void {
     if (hasLogged(se) && !(await confirmSheet('Clear logged sets?', `${cur.name} has logged sets. Swapping resets them.`, 'Swap anyway', true))) return;
     if (!edit && se.sets.some((x) => gymCam.isArmed(x.id))) gymCam.cancelArm();
     swapExercise(se, pick.id, lifts.previous(pick.id, s.startMs, s.id));
+    if (!edit && voice.cursor?.exUid === se.uid && se.sets[0]) {
+      voice.setCursor({ exUid: se.uid, setId: se.sets[0].id });
+    }
     if (scope === 'day' && routine && rIdx >= 0) {
-      routine.items = routine.items.map((it, n) => (n === rIdx ? { ...it, exId: pick.id } : it));
-      await lifts.saveRoutine({ ...routine });
+      await lifts.saveRoutine({
+        ...routine,
+        items: routine.items.map((it, n) => (n === rIdx ? swapRoutineItem(it, pick.id) : it)),
+      });
       toast(`${routine.name} now uses ${pick.name}`);
     } else if (scope === 'all') {
       const n = await lifts.replaceEverywhere(cur.id, pick.id);

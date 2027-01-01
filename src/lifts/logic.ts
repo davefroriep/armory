@@ -1,6 +1,6 @@
 import { defaultTrackPolicyFor } from './library';
 import { resolvePrescription } from './prescriptions';
-import { uid, type ExRow, type Exercise, type ExerciseRx, type LiftSession, type LiftSet, type Routine, type SessionEx, type SetKind, type SetValSource, type TrackPolicy, type VideoMeta } from './types';
+import { uid, type ExRow, type Exercise, type ExerciseRx, type LiftSession, type LiftSet, type Routine, type RoutineItem, type SessionEx, type SetKind, type SetValSource, type TrackPolicy, type VideoMeta } from './types';
 
 /** Effective auto-clip tracking policy for an exercise: row override > exercise policy > library default. */
 export function resolveTrackPolicy(
@@ -342,6 +342,26 @@ export function swapExercise(se: SessionEx, exId: string, prev: SessionEx | null
   delete se.cams;
   delete se.camPref;
   prefill(se, prev);
+  if (exId === 'triceps-isometric-hold' && !prev) {
+    for (const s of se.sets) if (s.r == null) { s.r = 45; s.rAuto = true; s.rSrc = 'rx'; }
+  }
+}
+
+/** Replace a routine item's exercise while keeping set count/superset link and dropping the old exercise's `rx`. */
+export function swapRoutineItem(item: RoutineItem, exId: string): RoutineItem {
+  const { rx: _oldRx, ...rest } = item;
+  return { ...rest, exId };
+}
+
+/** Returns updated copies of every routine that uses `from`, swapped to `to` with stale `rx` cleared. */
+export function replaceRoutineExercise(routines: Iterable<Routine>, from: string, to: string): Routine[] {
+  const changed: Routine[] = [];
+  for (const r of routines) {
+    if (r.items.some((i) => i.exId === from)) {
+      changed.push({ ...r, items: r.items.map((i) => (i.exId === from ? swapRoutineItem(i, to) : i)) });
+    }
+  }
+  return changed;
 }
 
 /** Removes an exercise card cleanly, clearing any orphaned `ss` flag on the preceding card when dropping the end of a superset. */
