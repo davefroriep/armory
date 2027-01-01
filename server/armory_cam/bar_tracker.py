@@ -1101,16 +1101,25 @@ def _zigzag_all_runs_1d(
             elif hi_v - v >= min_prom:
                 if not extrema or (times[hi_i] - times[extrema[-1][0]]) >= min_half_sec:
                     extrema.append((hi_i, hi_v, "max"))
-                lo_v, lo_i = v, i
-                mode = -1
+                    lo_v, lo_i = v, i
+                    mode = -1
+                else:
+                    # Too fast to be a real turnaround; preserve strict alternation without flipping mode
+                    if extrema and extrema[-1][2] == "min" and v < extrema[-1][1]:
+                        extrema[-1] = (i, v, "min")
+                    hi_v, hi_i = v, i
         else:
             if v <= lo_v:
                 lo_v, lo_i = v, i
             elif v - lo_v >= min_prom:
                 if not extrema or (times[lo_i] - times[extrema[-1][0]]) >= min_half_sec:
                     extrema.append((lo_i, lo_v, "min"))
-                hi_v, hi_i = v, i
-                mode = 1
+                    hi_v, hi_i = v, i
+                    mode = 1
+                else:
+                    if extrema and extrema[-1][2] == "max" and v > extrema[-1][1]:
+                        extrema[-1] = (i, v, "max")
+                    lo_v, lo_i = v, i
 
     if mode == 1 and extrema and (hi_v - extrema[-1][1]) >= min_prom * 0.85 and (times[hi_i] - times[extrema[-1][0]]) >= min_half_sec:
         extrema.append((hi_i, hi_v, "max"))

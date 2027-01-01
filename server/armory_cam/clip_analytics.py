@@ -38,11 +38,13 @@ try:
     from . import bar_tracker as bt
     from . import lift_detector as ld
     from . import pose_calibration as pc
+    from . import rep_counter as rc
     from . import station_config as sc
 except ImportError:
     import bar_tracker as bt  # type: ignore
     import lift_detector as ld  # type: ignore
     import pose_calibration as pc  # type: ignore
+    import rep_counter as rc  # type: ignore
     import station_config as sc  # type: ignore
 
 ANALYTICS_SCHEMA_VERSION = 1
@@ -91,6 +93,7 @@ _TOP_START_KEYS = (
     "jm-press",
     "jm press",
     "lunge",
+    "calf",
     "leg-press",
     "leg press",
 )
@@ -448,7 +451,21 @@ def _extract_bar_tracker_reps(
     stations_path: str | Path | None = None,
     out_artifacts: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], str, float]:
-    """Run `bar_tracker.extract_equipment_track` with unilateral 2-side recovery."""
+    """Run zero-color Dual-ROI Rigid-Body equipment rep tracker (`rep_counter.py`), falling back to legacy bar_tracker only if empty."""
+    reps_v2, meth_v2, conf_v2 = rc.extract_dual_roi_equipment_reps(
+        video_path,
+        station,
+        ex_id=ex_id,
+        ex_name=ex_name,
+        logged_reps=logged_reps,
+        is_unilat=is_unilat,
+        clip_dur=clip_dur,
+        stations_path=stations_path,
+        out_artifacts=out_artifacts,
+    )
+    if reps_v2:
+        return reps_v2, meth_v2, conf_v2
+
     grav_y = station in _FIXED_GRAVITY_STATIONS
     fb_rois = bt.get_effective_station_fallback_rois(stations_path)
 
@@ -607,7 +624,27 @@ def _extract_pose_reps(
     zero_roi: bool = False,
     out_artifacts: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], str, float]:
-    """Run YOLO11-Pose kinematics (`pose_situp`, `pose_v2`, or single-rep 1RM pulse)."""
+    """Run Pose-v3 multi-person biomechanical kinematics on hard cams, or Zero-ROI portrait/generic pose."""
+    # Hard-cam multi-person track-locked Pose-v3 (skipping 1RM single pulse and Zero-ROI Buddy Cam)
+    if not zero_roi and not (logged_reps is not None and 0.5 <= logged_reps <= 1.5):
+        try:
+            reps_v3, meth_v3, conf_v3 = rc.extract_pose_v3_reps(
+                video_path,
+                ex_id=ex_id,
+                ex_name=ex_name,
+                camera=camera,
+                logged_reps=logged_reps,
+                is_unilat=is_unilat,
+                clip_dur=clip_dur,
+                cal_profile=cal_profile,
+                zero_roi=False,
+                out_artifacts=out_artifacts,
+            )
+            if reps_v3:
+                return reps_v3, meth_v3, conf_v3
+        except Exception:
+            pass
+
     ex_low = f"{ex_id} {ex_name}".lower()
     is_situp = "leg machine" in (camera or "").lower() or any(w in ex_low for w in _SITUP_KEYS)
     sample_hz = 6.0 if (logged_reps is not None and logged_reps <= 2) else 5.0
@@ -1035,13 +1072,17 @@ def analyze_clip_file(
         )
 
     station = map_station_for_clip(eff_cam, eff_ex_id, eff_ex_name, stations_path=stations_path)
-    is_situp = station == "leg_machine" or any(w in f"{eff_ex_id} {eff_ex_name}".lower() for w in _SITUP_KEYS)
+    prefer_pose = (
+        zero_roi
+        or station == "leg_machine"
+        or rc.should_prefer_pose_v3(eff_cam, eff_ex_id, eff_ex_name)
+    )
     reps_bar: list[dict[str, Any]] = []
     meth_bar = ""
     conf_bar = 0.0
 
-    # Primary: fixed-station bar/cable/fly tracker (24 fps precision)
-    if station and not is_situp and not (logged_reps is not None and logged_reps <= 1.5):
+    # Primary: fixed-station zero-color Dual-ROI rigid-body equipment tracker
+    if station and not prefer_pose and not (logged_reps is not None and logged_reps <= 1.5):
         try:
             reps_bar, meth_bar, conf_bar = _extract_bar_tracker_reps(
                 p,

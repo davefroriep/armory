@@ -387,6 +387,93 @@ class TestClipAnalyticsCore(unittest.TestCase):
             self.assertEqual(payload["analytics"][mp4.name]["detectedReps"], 6)
             self.assertEqual(payload["analytics"][mp4.name]["analyzedAtMs"], 2000)
 
+    def test_rep_counter_v2_alternation_phase_lock_and_edge_physics(self) -> None:
+        import bar_tracker as bt
+        import lift_detector as ld
+        import rep_counter as rc
+
+        # 1) Regression: fast micro-spike (<min_half_sec) must NEVER produce back-to-back min->min in zigzag
+        t_z = np.linspace(0.0, 20.0, 201)
+        y_z = -25.0 * np.cos(2.0 * np.pi * t_z / 3.0)
+        # Inject a 0.1s downward glitch right after peak 1
+        y_z[16] = -30.0
+        for ext in (
+            bt._zigzag_extrema_1d(y_z, t_z, min_prom=10.0, min_half_sec=0.35),
+            ld._zigzag_extrema(y_z, t_z, min_prom=10.0, min_half_sec=0.35),
+        ):
+            self.assertGreaterEqual(len(ext), 7)
+            for k in range(1, len(ext)):
+                self.assertNotEqual(ext[k][2], ext[k - 1][2], f"Broken alternation at {k}: {ext}")
+
+        # 2) Verified physical start polarities (including Standing Calf Raise = top-start 'min')
+        self.assertEqual(rc.expected_start_polarity("standing-calf-raise", "Standing Calf Raise", "smith_bar"), "min")
+        self.assertEqual(rc.expected_start_polarity("low-bar-squat", "Low Bar Squat", "rack_barbell"), "min")
+        self.assertEqual(rc.expected_start_polarity("barbell-bench-press", "Bench", "rack_barbell"), "min")
+        self.assertEqual(rc.expected_start_polarity("deadlift", "Deadlift", "rack_barbell"), "max")
+        self.assertEqual(rc.expected_start_polarity("smith-machine-row", "Smith Row", "smith_bar"), "max")
+        self.assertEqual(rc.expected_start_polarity("cable-triceps-pushdown", "Pushdown", "cable_stack"), "max")
+
+        # 3) Cable Triceps Pushdown asymmetric Rep 1 pull-from-pins (110 px lift, 45 px working reps) must count ALL 10 reps
+        fps = 12.0
+        t_c = np.arange(0, int(35.0 * fps)) / fps
+        y_c = np.full_like(t_c, 200.0)
+        # Pull off resting pin (y=200 -> y=90) then 10 pushdowns (90 <-> 140), then release back to pin (200)
+        for rep_i in range(10):
+            ts0 = 3.0 + rep_i * 2.6
+            for idx, tv in enumerate(t_c):
+                if ts0 <= tv < ts0 + 1.3:
+                    u = (tv - ts0) / 1.3
+                    start_y = 200.0 if rep_i == 0 else 140.0
+                    y_c[idx] = start_y + (90.0 - start_y) * (0.5 - 0.5 * np.cos(np.pi * u))
+                elif ts0 + 1.3 <= tv < ts0 + 2.6:
+                    u = (tv - (ts0 + 1.3)) / 1.3
+                    end_y = 200.0 if rep_i == 9 else 140.0
+                    y_c[idx] = 90.0 + (end_y - 90.0) * (0.5 - 0.5 * np.cos(np.pi * u))
+        trips_c, _ = rc.count_reps_phase_locked(y_c, t_c, start_pol="max", min_stroke=12.0)
+        self.assertEqual(len(trips_c), 10)
+
+        # 4) Chest Fly handle-grab leading ramp (0.50 in vs 0.85 working) is pruned while 15 real reps survive
+        t_f = np.arange(0, int(45.0 * 6.0)) / 6.0
+        y_f = np.full_like(t_f, 0.55)
+        # Leading handle-grab bump (0.55 -> 0.08 -> 0.90)
+        for idx, tv in enumerate(t_f):
+            if 2.0 <= tv < 3.0:
+                y_f[idx] = 0.55 - 0.47 * np.sin(0.5 * np.pi * (tv - 2.0))
+            elif 3.0 <= tv < 4.5:
+                y_f[idx] = 0.08 + 0.82 * np.sin(0.5 * np.pi * (tv - 3.0) / 1.5)
+            elif 4.5 <= tv < 4.5 + 15 * 2.2:
+                u = ((tv - 4.5) % 2.2) / 2.2
+                y_f[idx] = 0.90 - 0.82 * np.sin(np.pi * u)
+            elif tv >= 4.5 + 15 * 2.2:
+                y_f[idx] = 0.90
+        trips_f, _ = rc.count_reps_phase_locked(y_f, t_f, start_pol="max", min_stroke=0.08, edge_setup_ratio=0.72)
+        self.assertEqual(len(trips_f), 15)
+
+        # 5) Stand-up 4x spike + pre-set walk-in orphan blip are both rejected while unilateral 10L+10R is preserved
+        t_u = np.arange(0, int(75.0 * 6.0)) / 6.0
+        y_u = np.zeros_like(t_u)
+        # Isolated 1-rep walk-in blip at t=3..5s
+        for idx, tv in enumerate(t_u):
+            if 3.0 <= tv <= 5.0:
+                y_u[idx] = 0.14 * np.sin(np.pi * (tv - 3.0) / 2.0)
+            # Side A: 10 reps at t=14..34s
+            elif 14.0 <= tv < 34.0:
+                y_u[idx] = 0.15 * np.sin(np.pi * ((tv - 14.0) % 2.0) / 2.0)
+            # 6.0s foot switch gap at 34..40s, then Side B: 10 reps at t=40..60s
+            elif 40.0 <= tv < 60.0:
+                y_u[idx] = 0.15 * np.sin(np.pi * ((tv - 40.0) % 2.0) / 2.0)
+            # Huge 0.50 stand-up spike at t=64..67s
+            elif 64.0 <= tv <= 67.0:
+                y_u[idx] = 0.50 * np.sin(np.pi * (tv - 64.0) / 3.0)
+        trips_u, _ = rc.count_reps_phase_locked(y_u, t_u, start_pol="min", min_stroke=0.04)
+        self.assertEqual(len(trips_u), 20)
+
+        # 6) Pose-preferred hard-cam routing vs Smith marcy_cable_stack routing
+        self.assertTrue(rc.should_prefer_pose_v3("Rack Cam", "seated-cable-row", "Seated Cable Row"))
+        self.assertFalse(rc.should_prefer_pose_v3("Smith Cam", "seated-cable-row", "Seated Cable Row"))
+        self.assertTrue(rc.should_prefer_pose_v3("Fly Machine Cam", "chest-fly-machine", "Chest Fly Machine"))
+        self.assertEqual(ca.map_station_for_clip("Smith Cam", "seated-cable-row", "Seated Cable Row"), "marcy_cable_stack")
+
 
 if __name__ == "__main__":
     unittest.main()

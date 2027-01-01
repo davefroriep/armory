@@ -35,6 +35,7 @@ DEFAULT_STATION_ROIS: dict[str, tuple[float, float, float, float]] = {
 }
 
 DEFAULT_STATION_FALLBACK_ROIS: dict[str, tuple[float, float, float, float]] = {
+    "rack_barbell": (0.50, 0.25, 0.72, 0.82),
     "smith_bar": (0.02, 0.20, 0.28, 0.86),
     "chest_fly_cam": (0.62, 0.52, 0.73, 0.92),
     "cable_stack": (0.46, 0.12, 0.62, 0.48),
@@ -438,6 +439,8 @@ def resolve_station_for_camera(
                 return None
             if any(k in ex_low for k in ("dumbbell", "db ")):
                 return None
+            if any(k in ex_low for k in ("cable", "pulldown", "pull-down", "pushdown", "face-pull")):
+                return str((cam_doc or {}).get("cableStation") or "marcy_cable_stack")
             return str((cam_doc or {}).get("defaultStation") or "smith_bar")
         if role == "rack":
             if any(k in ex_low for k in ("cable", "pulldown", "pull-down", "pushdown", "face-pull", "crunch")):
