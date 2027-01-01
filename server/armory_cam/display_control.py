@@ -950,10 +950,16 @@ def parse_display_voice_command(
     cmd = re.sub(r"\b(?:high|hi)\s+sense\b", "hisense", cmd)
     cmd = re.sub(r"\bair\s+play\b", "airplay", cmd)
 
-    # 1. Open / Close Gym macros
+    # 1. Open / Close Gym macros (never match when gym/armory modifies a specific device like "gym fan", "gym lights", "gym TV")
+    _gym_subdev_guard = (
+        r"(?!\s+(?:fans?|lights?|lamps?|tvs?|television|speakers?|music|audio|stereo|"
+        r"denon|avr|wallboard|cams?|cameras?|fogger|heater|ac|plugs?|outlets?|switch(?:es)?|"
+        r"treadmill|bike|spin|airbike|remote|clicker|mode)\b)"
+    )
     if re.search(
         r"\b(?:open(?:\s+up)?|start|wake(?:\s+up)?|turn\s+on|power\s+on)\s+(?:(?:the|this)\s+)?(?:gym|jim|gem|armory|armoury)\b"
-        r"|\b(?:gym|jim)\s+on$"
+        + _gym_subdev_guard
+        + r"|\b(?:gym|jim)\s+on$"
         r"|^(?:please\s+)?open(?:\s+(?:it\s+)?up)?(?:\s+(?:now|please))?$",
         cmd,
     ):
@@ -966,7 +972,8 @@ def parse_display_voice_command(
         }
     if re.search(
         r"\b(?:close[ds]?|clothes?|cloze|flows|first|shut\s*(?:down|off)|power\s*(?:down|off)|turn\s+off)\s+(?:(?:the|this)\s+)?(?:gym|jim|gem)\b"
-        r"|\b(?:gym|jim)\s+off$"
+        + _gym_subdev_guard
+        + r"|\b(?:gym|jim)\s+off$"
         r"|^(?:please\s+)?(?:shut\s*down|shutdown|power\s+down|close\s+up|close\s+(?:it\s+)?down)(?:\s+(?:now|please))?$",
         cmd,
     ):

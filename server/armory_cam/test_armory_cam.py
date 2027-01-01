@@ -2674,8 +2674,18 @@ class ArmoryCamTests(unittest.TestCase):
 
     def test_display_voice_parser_controller_and_flask_endpoints(self) -> None:
         # 1. Lifting/cardio phrases must NEVER trigger display commands
-        for phrase in ("Armory 225 for 8", "Armory check", "Armory skip rest", "Armory replay", "Armory add 10 pounds"):
-            self.assertIsNone(dc.parse_display_voice_command(phrase), msg=phrase)
+        for phrase in (
+            "Armory 225 for 8",
+            "Armory check",
+            "Armory skip rest",
+            "Armory replay",
+            "Armory add 10 pounds",
+            "Hey Jarvis, turn on the gym fan",
+            "Hey Jarvis, turn off the gym fan",
+            "Hey Jarvis, turn on the gym lights",
+            "Hey Jarvis, turn off the gym lights",
+        ):
+            self.assertIsNone(dc.parse_display_voice_command(phrase, wake_word="hey jarvis" if "jarvis" in phrase.lower() else "armory"), msg=phrase)
 
         self.assertEqual(dc.parse_display_voice_command("Armory, open the gym"), {"target": "open_gym", "targets": ["open_gym"], "action": "run", "speech": "", "silent": True})
         self.assertEqual(dc.parse_display_voice_command("Armory, close the gym"), {"target": "close_gym", "targets": ["close_gym"], "action": "run", "speech": "", "silent": True})
