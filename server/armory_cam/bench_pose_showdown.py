@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter, defaultdict
 import gc
+import hashlib
 import inspect
 import json
 from pathlib import Path
@@ -436,6 +437,10 @@ def _make_pose_tool(pose_type: str, pose_path: str, pose_size: tuple[int, int], 
     raise ValueError(f"Unsupported pose_type={pose_type}")
 
 
+_YOLOX_BOX_CACHE: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+_YOLOX_DET_MS_REF: list[float] = []
+
+
 class OnnxTopDownAdapter:
     """Ultralytics-compatible wrapper for YOLOX/RF-DETR + RTMPose-x/ViTPose-B."""
 
@@ -448,12 +453,18 @@ class OnnxTopDownAdapter:
         self.infer_sec = 0.0
         self.det_sec = 0.0
         self.pose_sec = 0.0
+        self._det_live_frames = 0
+        self._det_live_sec = 0.0
+        self._det_cache_hits = 0
 
     def reset_stats(self) -> None:
         self.infer_frames = 0
         self.infer_sec = 0.0
         self.det_sec = 0.0
         self.pose_sec = 0.0
+        self._det_live_frames = 0
+        self._det_live_sec = 0.0
+        self._det_cache_hits = 0
 
     def close(self) -> None:
         try:
@@ -465,10 +476,19 @@ class OnnxTopDownAdapter:
         del self.pose
         gc.collect()
 
+    @staticmethod
+    def _frame_key(img_bgr: np.ndarray, det_thr: float) -> str:
+        h = hashlib.blake2b(digest_size=16)
+        h.update(f"{img_bgr.shape}:{det_thr:.3f}".encode())
+        h.update(np.ascontiguousarray(img_bgr[::4, ::4]).tobytes())
+        h.update(np.ascontiguousarray(img_bgr[1::16, 1::16]).tobytes())
+        return h.hexdigest()
+
     def predict(self, source: Any, imgsz: int = 480, conf: float = 0.14, **kwargs: Any) -> list[_ResultShim]:
         imgs = list(source) if isinstance(source, (list, tuple)) else [source]
         # Slightly raise floor for RF-DETR transformer scores (very clean, fewer bogus boxes)
         det_thr = 0.30 if self.spec["det_type"] == "rfdetr" else max(0.22, float(conf))
+        use_yolox_cache = self.spec["det_type"] == "yolox"
         results: list[_ResultShim] = []
         t_start = time.perf_counter()
 
@@ -480,7 +500,18 @@ class OnnxTopDownAdapter:
 
         td0 = time.perf_counter()
         for fi, img_bgr in enumerate(imgs):
-            boxes, scores = self.det._detect_fn(img_bgr, conf_thr=det_thr)
+            fkey = self._frame_key(img_bgr, det_thr) if use_yolox_cache else ""
+            # Always run live on first 30 frames of any session so GPU peak VRAM & live det_ms are truly measured
+            if use_yolox_cache and self._det_live_frames >= 30 and fkey in _YOLOX_BOX_CACHE:
+                boxes, scores = _YOLOX_BOX_CACHE[fkey]
+                self._det_cache_hits += 1
+            else:
+                t_one = time.perf_counter()
+                boxes, scores = self.det._detect_fn(img_bgr, conf_thr=det_thr)
+                self._det_live_sec += time.perf_counter() - t_one
+                self._det_live_frames += 1
+                if use_yolox_cache and len(_YOLOX_BOX_CACHE) < 120000:
+                    _YOLOX_BOX_CACHE[fkey] = (boxes, scores)
             # Keep top 5 largest/highest-conf persons per frame to avoid wasting pose compute on reflections/clutter
             if len(boxes) > 5:
                 order = np.argsort(-scores)[:5]
@@ -840,6 +871,20 @@ def _save_pure_flow_cache() -> None:
         pass
 
 
+def _to_json_safe(obj: Any) -> Any:
+    if obj is None or isinstance(obj, (bool, int, float, str)):
+        return obj
+    if isinstance(obj, np.generic):
+        return obj.item()
+    if isinstance(obj, np.ndarray):
+        return obj.tolist()
+    if isinstance(obj, dict):
+        return {str(k): _to_json_safe(v) for k, v in obj.items() if k != "_debug"}
+    if isinstance(obj, (list, tuple)):
+        return [_to_json_safe(v) for v in obj]
+    return str(obj)
+
+
 def _evaluate_gt_model(
     model_name: str,
     entries: list[dict[str, Any]],
@@ -867,6 +912,8 @@ def _evaluate_gt_model(
     if zero_roi:
         nca._station_for_clip = lambda ex_id, camera: None  # type: ignore[assignment]
 
+    flow_stats = {"hits": 0, "stored": 0, "pose_dep": 0}
+
     def _cached_bar_fn(vpath: Any, station: str = "rack_barbell", **kwargs: Any) -> Any:
         key = json.dumps([
             str(vpath),
@@ -877,6 +924,7 @@ def _evaluate_gt_model(
             bool(kwargs.get("use_nvdec", True)),
         ])
         if key in _PURE_FLOW_BAR_CACHE:
+            flow_stats["hits"] += 1
             hit = _PURE_FLOW_BAR_CACHE[key]
             return dict(hit) if isinstance(hit, dict) else hit
         w_cur = ld.get_pose_model(None)
@@ -885,13 +933,11 @@ def _evaluate_gt_model(
         after_fr = getattr(w_cur, "infer_frames", -2)
         if before_fr >= 0 and after_fr == before_fr:
             # Pure deterministic pixel/optical-flow call (never touched the pose model).
-            # Drop `_debug` (contains non-JSON ndarrays; never read by audit_single_clip).
-            try:
-                clean = {k: v for k, v in res.items() if k != "_debug"} if isinstance(res, dict) else res
-                json.dumps(clean)
-                _PURE_FLOW_BAR_CACHE[key] = clean
-            except TypeError:
-                pass
+            clean = _to_json_safe(res)
+            _PURE_FLOW_BAR_CACHE[key] = clean
+            flow_stats["stored"] += 1
+        else:
+            flow_stats["pose_dep"] += 1
         return res
 
     if not zero_roi:
@@ -1008,6 +1054,9 @@ def _evaluate_gt_model(
                 infer_sec = w.infer_sec
                 det_sec = w.det_sec
                 pose_sec = w.pose_sec
+                det_live_fr = getattr(w, "_det_live_frames", 0)
+                det_live_s = getattr(w, "_det_live_sec", 0.0)
+                det_cache_hits = getattr(w, "_det_cache_hits", 0)
                 provider = w.provider
                 try:
                     import torch
@@ -1021,6 +1070,15 @@ def _evaluate_gt_model(
         bt.detect_bar_lift_bounds = orig_bar_fn  # type: ignore[assignment]
         if not zero_roi:
             _save_pure_flow_cache()
+
+    # Compute apples-to-apples real ms/frame even when YOLOX det boxes were cached from sibling run
+    pose_ms = 1000.0 * pose_sec / max(1, infer_frames)
+    if det_cache_hits > 0 and det_live_fr > 0:
+        real_det_ms = 1000.0 * det_live_s / det_live_fr
+        real_infer_ms = real_det_ms + pose_ms
+    else:
+        real_det_ms = 1000.0 * det_sec / max(1, infer_frames)
+        real_infer_ms = 1000.0 * infer_sec / max(1, infer_frames)
 
     metrics = _compute_metrics_from_rows(rows)
     out = {
@@ -1040,18 +1098,20 @@ def _evaluate_gt_model(
         "avgSecPerClip": round(eval_sec / max(1, len(entries)), 3),
         "inferFrames": infer_frames,
         "inferSec": round(infer_sec, 2),
-        "inferMsPerFrame": round(1000.0 * infer_sec / max(1, infer_frames), 2),
-        "detMsPerFrame": round(1000.0 * det_sec / max(1, infer_frames), 2),
-        "poseMsPerFrame": round(1000.0 * pose_sec / max(1, infer_frames), 2),
-        "inferFPS": round(infer_frames / max(1e-6, infer_sec), 1),
+        "inferMsPerFrame": round(real_infer_ms, 2),
+        "detMsPerFrame": round(real_det_ms, 2),
+        "poseMsPerFrame": round(pose_ms, 2),
+        "detCacheHits": det_cache_hits,
+        "inferFPS": round(1000.0 / max(1e-3, real_infer_ms), 1),
         "torchPeakVramMB": torch_peak_mb,
         "nvidiaIdleVramMB": round(vm.idle_mb, 1),
         "nvidiaPeakVramMB": round(vm.peak_mb, 1),
         "nvidiaDeltaVramMB": round(max(0.0, vm.peak_mb - vm.idle_mb), 1),
+        "flowCacheStats": flow_stats,
         "rows": rows,
     }
     cpath.write_text(json.dumps(out, indent=2), encoding="utf-8")
-    print(f"DONE [{split_tag}] {model_name}: det={out['usableClipsDetected']}/{out['usableClipsTotal']} neg={out['negRejected']}/{out['negTotal']} P-Ex={out['repExactPct']}% B-Ex={out['blindExactPct']}% B-MAE={out['blindRepMAE']} IoU={out['meanIoU']} ms/f={out['inferMsPerFrame']} vram={out['nvidiaPeakVramMB']}MB", flush=True)
+    print(f"DONE [{split_tag}] {model_name}: det={out['usableClipsDetected']}/{out['usableClipsTotal']} neg={out['negRejected']}/{out['negTotal']} P-Ex={out['repExactPct']}% B-Ex={out['blindExactPct']}% B-MAE={out['blindRepMAE']} IoU={out['meanIoU']} ms/f={out['inferMsPerFrame']} (det={out['detMsPerFrame']}, pose={out['poseMsPerFrame']}, hits={det_cache_hits}) vram={out['nvidiaPeakVramMB']}MB flow={flow_stats}", flush=True)
     return out
 
 
@@ -1323,7 +1383,11 @@ def _eval_split_b_model(
                 if idx_c % 10 == 0 or idx_c == len(clips):
                     print(f"  [{idx_c}/{len(clips)}] {venue} {ex} gt={gt_reps} cv={cv_reps} det={det_ok}", flush=True)
             total_s = time.perf_counter() - t0_all
-            ms_f = 1000.0 * w.infer_sec / max(1, w.infer_frames)
+            pose_ms = 1000.0 * w.pose_sec / max(1, w.infer_frames)
+            det_live_fr = getattr(w, "_det_live_frames", 0)
+            det_live_s = getattr(w, "_det_live_sec", 0.0)
+            det_hits = getattr(w, "_det_cache_hits", 0)
+            ms_f = ((1000.0 * det_live_s / det_live_fr) + pose_ms) if (det_hits > 0 and det_live_fr > 0) else (1000.0 * w.infer_sec / max(1, w.infer_frames))
 
     def _agg(sub: list[dict[str, Any]]) -> dict[str, Any]:
         re_l = [r["repErr"] for r in sub]
@@ -1382,7 +1446,16 @@ def _eval_split_b_model(
 
 def _build_splitc_chunks(root: Path, session_id: str = "my7j85pd892ue") -> tuple[list[dict[str, Any]], list[dict[str, Any]], float]:
     tp = root / "tapes" / session_id
-    samples = [json.loads(l) for l in (tp / "motion.jsonl").read_text(encoding="utf-8", errors="replace").splitlines() if l.strip()]
+    samples = []
+    for l in (tp / "motion.jsonl").read_text(encoding="utf-8", errors="replace").splitlines():
+        if not l.strip():
+            continue
+        try:
+            obj = json.loads(l)
+            if isinstance(obj, dict) and "startMs" in obj and "endMs" in obj:
+                samples.append(obj)
+        except Exception:
+            continue
     t_min = min(s["startMs"] for s in samples)
     t_max = max(s["endMs"] for s in samples)
     span_hours = (t_max - t_min) / 3.6e6
@@ -1454,15 +1527,28 @@ def _build_splitc_chunks(root: Path, session_id: str = "my7j85pd892ue") -> tuple
 
 
 def _decode_splitc_cache(chunks: list[dict[str, Any]], frames_dir: Path, sample_hz: float = 2.0) -> dict[int, list[tuple[int, Path]]]:
-    """Decode each 90s tape chunk ONCE at 2.0 Hz / 416px wide into JPEG cache so every model sees identical pixels."""
+    """Decode each 90s tape chunk ONCE at 2.0 Hz using exact config.json camera crop/rotate."""
     frames_dir.mkdir(parents=True, exist_ok=True)
     meta_path = frames_dir / "index.json"
     if meta_path.is_file():
         raw = json.loads(meta_path.read_text(encoding="utf-8"))
-        if raw.get("n_chunks") == len(chunks):
+        if raw.get("n_chunks") == len(chunks) and int(raw.get("total_frames") or 0) > 0:
             return {int(k): [(int(t), Path(p)) for t, p in v] for k, v in raw["chunks"].items()}
 
-    print(f"Decoding {len(chunks)} Split-C chunks at {sample_hz} Hz (one-time shared cache)...", flush=True)
+    ff = shutil.which("ffmpeg") or r"C:\Users\davef\Tools\ffmpeg\bin\ffmpeg.exe"
+    if not Path(ff).is_file() and shutil.which(ff) is None:
+        raise FileNotFoundError(f"ffmpeg binary not found: {ff}")
+
+    # Load real camera crop/rotate/tilt from S:\ArmoryCam\config.json (matching lift_linker.py!)
+    cfg_path = DEFAULT_ROOT / "config.json"
+    cam_cfgs: dict[str, dict[str, Any]] = {}
+    if cfg_path.is_file():
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        for c in cfg.get("cameras") or []:
+            if isinstance(c, dict) and c.get("name"):
+                cam_cfgs[str(c["name"])] = c
+
+    print(f"Decoding {len(chunks)} Split-C chunks at {sample_hz} Hz via {ff} (one-time shared cache)...", flush=True)
     t0 = time.perf_counter()
     step_ms = int(round(1000.0 / sample_hz))
     out: dict[int, list[tuple[int, Path]]] = {}
@@ -1471,26 +1557,32 @@ def _decode_splitc_cache(chunks: list[dict[str, Any]], frames_dir: Path, sample_
         cdir = frames_dir / f"c{ch['id']:03d}"
         cdir.mkdir(parents=True, exist_ok=True)
         pts: list[tuple[int, Path]] = []
-        # Fast deterministic sampling: pick 1 mid/first frame per 2s .ts segment inside window (0.5 Hz? No, 2.0 Hz -> 4 frames per 2s seg)
-        # Use ffmpeg concat demuxer to decode the chunk cleanly in 1 fast call!
         lst_file = cdir / "concat.txt"
-        lines = []
-        for s_ms, e_ms, fp in ch["segs"]:
-            lines.append(f"file '{str(fp).replace(chr(92), '/')}'")
+        lines = [f"file '{fp.resolve().as_posix()}'" for _, _, fp in ch["segs"]]
         lst_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
         seg0_ms = ch["segs"][0][0]
         ss_off = max(0.0, (ch["startMs"] - seg0_ms) / 1000.0)
         dur_s = max(1.0, (ch["endMs"] - ch["startMs"]) / 1000.0)
+        cc = cam_cfgs.get(ch["camera"], {})
+        vf_cam = acs.build_ffmpeg_vf(
+            cc.get("crop"),
+            int(cc.get("rotate") or 0),
+            tilt=float(cc.get("tilt") or 0.0),
+            defish=False,
+            pre_fps=sample_hz,
+            max_out_w=416,
+        )
+        vf = f"{vf_cam},scale=416:416:force_original_aspect_ratio=decrease" if vf_cam else f"fps={sample_hz:g},scale=416:416:force_original_aspect_ratio=decrease"
         pat = str(cdir / "f_%04d.jpg")
         cmd = [
-            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-            "-ss", f"{ss_off:.2f}", "-t", f"{dur_s:.2f}",
+            ff, "-y", "-hide_banner", "-loglevel", "error",
             "-f", "concat", "-safe", "0", "-i", str(lst_file),
-            "-vf", f"fps={sample_hz},scale=416:-2",
+            "-ss", f"{ss_off:.3f}", "-t", f"{dur_s:.3f}",
+            "-vf", vf,
             "-q:v", "6", pat,
         ]
         try:
-            subprocess.run(cmd, timeout=45, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(cmd, timeout=60, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except Exception:
             pass
         lst_file.unlink(missing_ok=True)
@@ -1602,7 +1694,11 @@ def _eval_split_c_model(
                 if idx_ch % 30 == 0 or idx_ch == len(chunks):
                     print(f"  [{idx_ch}/{len(chunks)}] raw_preds={len(raw_preds)} ({time.perf_counter()-t0_all:.1f}s)", flush=True)
             total_s = time.perf_counter() - t0_all
-            ms_f = 1000.0 * w.infer_sec / max(1, w.infer_frames)
+            pose_ms = 1000.0 * w.pose_sec / max(1, w.infer_frames)
+            det_live_fr = getattr(w, "_det_live_frames", 0)
+            det_live_s = getattr(w, "_det_live_sec", 0.0)
+            det_hits = getattr(w, "_det_cache_hits", 0)
+            ms_f = ((1000.0 * det_live_s / det_live_fr) + pose_ms) if (det_hits > 0 and det_live_fr > 0) else (1000.0 * w.infer_sec / max(1, w.infer_frames))
             n_fr = w.infer_frames
 
     preds = _dedup_blocks(raw_preds)
@@ -1699,7 +1795,7 @@ def _pick_finalists(main_runs: dict[str, dict[str, Any]]) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--probe", action="store_true")
-    ap.add_argument("--stage", choices=["main", "split_a", "split_b", "split_c", "all", "assemble"], default="all")
+    ap.add_argument("--stage", choices=["main", "split_a", "split_b", "split_c", "splits", "all", "assemble"], default="all")
     ap.add_argument("--models", type=str, default="")
     ap.add_argument("--finalists", type=str, default="")
     ap.add_argument("--det-rgb", type=int, default=1)
@@ -1729,9 +1825,9 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Resolved {len(entries)}/159 GT clips from {DEFAULT_ROOT}", flush=True)
 
     main_runs: dict[str, dict[str, Any]] = {}
-    if args.stage in ("main", "all", "assemble"):
+    if args.stage in ("main", "splits", "all", "assemble"):
         for m in model_list:
-            if args.stage == "assemble":
+            if args.stage in ("assemble", "splits"):
                 safe = m.replace("+", "__")
                 cp = CACHE_DIR / f"main_{safe}.json"
                 if cp.is_file():
@@ -1750,7 +1846,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"\nFinalists for Splits A/B/C: {finalists}", flush=True)
 
     split_a: dict[str, dict[str, Any]] = {}
-    if args.stage in ("split_a", "all", "assemble"):
+    if args.stage in ("split_a", "splits", "all", "assemble"):
         for m in finalists:
             if args.stage == "assemble":
                 cp = CACHE_DIR / f"split_a_{m.replace('+', '__')}.json"
@@ -1764,7 +1860,7 @@ def main(argv: list[str] | None = None) -> int:
 
     split_b: dict[str, dict[str, Any]] = {}
     legacy_50 = select_legacy_50(DEFAULT_ROOT)
-    if args.stage in ("split_b", "all", "assemble"):
+    if args.stage in ("split_b", "splits", "all", "assemble"):
         for m in finalists:
             if args.stage == "assemble":
                 cp = CACHE_DIR / f"split_b_{m.replace('+', '__')}.json"
@@ -1774,7 +1870,7 @@ def main(argv: list[str] | None = None) -> int:
                 split_b[m] = _eval_split_b_model(m, legacy_50, pose_rgb_map=pose_rgb_map, det_rgb=det_rgb, force=args.force)
 
     split_c: dict[str, dict[str, Any]] = {}
-    if args.stage in ("split_c", "all", "assemble"):
+    if args.stage in ("split_c", "splits", "all", "assemble"):
         chunks, gt_sets, span_h = _build_splitc_chunks(DEFAULT_ROOT, "my7j85pd892ue")
         frames_dir = CACHE_DIR / "splitc_frames"
         if args.stage != "assemble":
@@ -1796,22 +1892,31 @@ def main(argv: list[str] | None = None) -> int:
             if args.stage != "assemble" and not args.keep_frames and frames_dir.is_dir():
                 shutil.rmtree(frames_dir, ignore_errors=True)
 
-    # Compute requested + bonus 2-pass hybrids
+    # Compute requested + bonus 2-pass hybrids (all 23 key pairs)
     hyb_pairs = [
         ("yolo11n-pose", "yolo11m-pose"),
+        ("yolo11n-pose", "yolo26s-pose"),
+        ("yolo11n-pose", "yolo26m-pose"),
         ("yolo11n-pose", "yolo11l-pose"),
         ("yolo11n-pose", "yolo11x-pose"),
-        ("yolo11n-pose", "yolo26m-pose"),
         ("yolo11n-pose", "yolo26l-pose"),
+        ("yolo11n-pose", "yolox_x+rtmpose-x"),
+        ("yolo11n-pose", "rfdetr_m+rtmpose-x"),
+        ("yolo11n-pose", "yolox_x+vitpose-b"),
         ("yolo11m-pose", "yolox_x+rtmpose-x"),
         ("yolo26m-pose", "yolox_x+rtmpose-x"),
+        ("yolo26s-pose", "yolox_x+rtmpose-x"),
         ("yolo11l-pose", "yolox_x+rtmpose-x"),
         ("yolo26l-pose", "yolox_x+rtmpose-x"),
-        ("yolo11n-pose", "yolox_x+rtmpose-x"),
+        ("yolo11x-pose", "yolox_x+rtmpose-x"),
+        ("yolo11x-pose", "rfdetr_m+rtmpose-x"),
+        ("yolo11x-pose", "yolox_x+vitpose-b"),
         ("yolox_x+rtmpose-x", "rtmo-l"),
         ("rfdetr_m+rtmpose-x", "rtmo-l"),
         ("yolox_x+vitpose-b", "rtmo-l"),
         ("yolox_x+rtmpose-x", "yolox_x+vitpose-b"),
+        ("rfdetr_m+rtmpose-x", "yolox_x+vitpose-b"),
+        ("rfdetr_m+rtmpose-x", "yolox_x+rtmpose-x"),
     ]
     hybrids = compute_hybrids(main_runs, hyb_pairs)
 
