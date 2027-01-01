@@ -20,50 +20,62 @@ from typing import Any, Iterator
 import cv2
 import numpy as np
 
-# Normalized (x0, y0, x1, y1) ROIs calibrated to Armory Cam 5 station geometry
-STATION_ROIS: dict[str, tuple[float, float, float, float]] = {
-    "rack_barbell": (0.14, 0.25, 0.36, 0.82),
-    "smith_bar": (0.68, 0.16, 0.94, 0.86),
-    "cable_stack": (0.87, 0.30, 0.99, 0.80),
-    "marcy_cable_stack": (0.70, 0.22, 0.81, 0.65),
-    "marcy_cable_stack_leg": (0.01, 0.16, 0.14, 0.85),
-    "chest_fly_cam": (0.14, 0.14, 0.34, 0.48),
-    "leg_machine": (0.55, 0.52, 0.85, 0.90),
-    "db_rack": (0.69, 0.61, 0.90, 0.69),
-    "db_floor": (0.48, 0.54, 0.70, 0.69),
-}
+try:
+    from . import pose_backends as _pb
+    from . import station_config as _sc
+except ImportError:
+    import pose_backends as _pb  # type: ignore[no-redef]
+    import station_config as _sc  # type: ignore[no-redef]
+
+# Normalized (x0, y0, x1, y1) ROIs loaded from S:\ArmoryCam\stations.json (with safe defaults)
+STATION_ROIS: dict[str, tuple[float, float, float, float]] = _sc.get_station_rois()
 
 # Secondary fallback ROIs when primary side/arm/pulley is occluded or foreshortened
-STATION_FALLBACK_ROIS: dict[str, tuple[float, float, float, float]] = {
-    "smith_bar": (0.02, 0.20, 0.28, 0.86),
-    "chest_fly_cam": (0.62, 0.52, 0.73, 0.92),
-    "cable_stack": (0.46, 0.12, 0.62, 0.48),
-}
+STATION_FALLBACK_ROIS: dict[str, tuple[float, float, float, float]] = _sc.get_station_fallback_rois()
+
+
+def reload_station_rois(stations_path: str | Path | None = None) -> None:
+    """Refresh `STATION_ROIS` and `STATION_FALLBACK_ROIS` in place from `stations.json`."""
+    STATION_ROIS.clear()
+    STATION_ROIS.update(_sc.get_station_rois(stations_path))
+    STATION_FALLBACK_ROIS.clear()
+    STATION_FALLBACK_ROIS.update(_sc.get_station_fallback_rois(stations_path))
 
 POSE_MODEL_DIR = Path(r"S:\ArmoryCam\models\pose")
 DEFAULT_POSE_VETO_MODEL = POSE_MODEL_DIR / "yolo11n-pose.pt"
 _REPO_POSE_MODEL = Path(__file__).resolve().parents[2] / "yolo11n-pose.pt"
 _POSE_VETO_CACHE: dict[str, Any] = {"loaded": False, "model": None, "device": "cpu", "path": ""}
-_POSE_OVERRIDE_PATH: Path | None = None
+_POSE_OVERRIDE_PATH: Path | str | None = None
 
 
 def set_pose_veto_model_override(model_path: str | Path | None) -> None:
-    """Set (or clear) the pose model override used by `bar_tracker` and reset cache."""
+    """Set (or clear) the pose model/backend override used by `bar_tracker` and reset cache."""
     global _POSE_OVERRIDE_PATH
     if model_path is None:
         _POSE_OVERRIDE_PATH = None
     else:
-        cand = Path(str(model_path).strip())
-        _POSE_OVERRIDE_PATH = (POSE_MODEL_DIR / cand.name) if (not cand.is_absolute() and cand.parent == Path(".")) else cand
+        raw = str(model_path).strip()
+        if _pb.is_onnx_backend_spec(raw):
+            _POSE_OVERRIDE_PATH = _pb.normalize_backend_name(raw)
+        else:
+            cand = Path(raw)
+            _POSE_OVERRIDE_PATH = (POSE_MODEL_DIR / cand.name) if (not cand.is_absolute() and cand.parent == Path(".")) else cand
     _POSE_VETO_CACHE["loaded"] = False
     _POSE_VETO_CACHE["model"] = None
     _POSE_VETO_CACHE["path"] = ""
 
 
-def _resolve_pose_model_path() -> Path | None:
-    env_raw = (_POSE_OVERRIDE_PATH or os.environ.get("ARMORY_POSE_MODEL") or "").strip() if isinstance(_POSE_OVERRIDE_PATH, str) else (_POSE_OVERRIDE_PATH or os.environ.get("ARMORY_POSE_MODEL", "").strip())
+def _resolve_pose_model_path() -> Path | str | None:
+    env_raw = (
+        _POSE_OVERRIDE_PATH
+        if _POSE_OVERRIDE_PATH is not None
+        else (os.environ.get("ARMORY_POSE_BACKEND") or os.environ.get("ARMORY_POSE_MODEL") or "").strip()
+    )
     if env_raw:
-        cand = Path(str(env_raw))
+        raw_s = str(env_raw).strip()
+        if _pb.is_onnx_backend_spec(raw_s):
+            return _pb.normalize_backend_name(raw_s)
+        cand = Path(raw_s)
         if not cand.is_absolute() and cand.parent == Path("."):
             cand = POSE_MODEL_DIR / cand.name
         if cand.is_file():
@@ -76,7 +88,7 @@ def _resolve_pose_model_path() -> Path | None:
 
 
 def _get_pose_veto_model() -> tuple[Any | None, str]:
-    """Lazy-load shared CUDA YOLO-Pose instance for pull-up veto and dumbbell wrist rep tracking."""
+    """Lazy-load shared CUDA pose instance (YOLO or ONNX backend) for pull-up veto and DB wrist tracking."""
     mpath = _resolve_pose_model_path()
     mpath_str = str(mpath) if mpath is not None else ""
     if _POSE_VETO_CACHE["loaded"] and _POSE_VETO_CACHE.get("path", "") == mpath_str:
@@ -86,9 +98,18 @@ def _get_pose_veto_model() -> tuple[Any | None, str]:
     try:
         if mpath is None:
             return None, "cpu"
-        # Share the single cached YOLO model instance & device resolver with lift_detector to save ~700 MB VRAM.
+        if isinstance(mpath, str) and _pb.is_onnx_backend_spec(mpath):
+            backend = _pb.get_pose_backend(mpath)
+            dev = "cuda:0" if "cuda" in backend.provider.lower() else "cpu"
+            _POSE_VETO_CACHE["model"] = backend
+            _POSE_VETO_CACHE["device"] = dev
+            return backend, dev
+        # Share the single cached YOLO/ONNX instance & device resolver with lift_detector to save ~700 MB VRAM.
         try:
-            import lift_detector as _ld  # type: ignore
+            try:
+                from . import lift_detector as _ld  # type: ignore
+            except ImportError:
+                import lift_detector as _ld  # type: ignore
 
             _POSE_VETO_CACHE["model"] = _ld.get_pose_model(mpath)
             _POSE_VETO_CACHE["device"] = _ld._resolve_pose_device()
@@ -96,30 +117,9 @@ def _get_pose_veto_model() -> tuple[Any | None, str]:
         except Exception:
             pass
 
-        import torch
-        _orig_imread = cv2.imread
-        try:
-            from ultralytics import YOLO
-        finally:
-            cv2.imread = _orig_imread
-
-        dev = "cuda:0" if torch.cuda.is_available() else "cpu"
-        if dev != "cpu":
-            try:
-                free_b, _ = torch.cuda.mem_get_info(0)
-                if free_b < 550 * 1024 * 1024:
-                    dev = "cpu"
-            except Exception:
-                pass
-        if not mpath.is_file():
-            mpath.parent.mkdir(parents=True, exist_ok=True)
-            tmp = YOLO(mpath.name)
-            ckpt = Path(getattr(tmp, "ckpt_path", mpath.name))
-            if ckpt.is_file() and ckpt.resolve() != mpath.resolve():
-                shutil.copy2(ckpt, mpath)
-            _POSE_VETO_CACHE["model"] = tmp
-        else:
-            _POSE_VETO_CACHE["model"] = YOLO(str(mpath))
+        backend = _pb.get_pose_backend(mpath)
+        dev = "cuda:0" if "cuda" in backend.provider.lower() else "cpu"
+        _POSE_VETO_CACHE["model"] = backend
         _POSE_VETO_CACHE["device"] = dev
     except Exception:
         _POSE_VETO_CACHE["model"] = None
@@ -217,13 +217,14 @@ def _inspect_smith_pose_and_tail(
         if not decoded_frames:
             return False, ext_list, None, None
 
-        try:
-            results = model.predict(decoded_frames, device=dev, half=False, verbose=False)
-        except Exception:
-            if dev != "cpu":
-                results = model.predict(decoded_frames, device="cpu", verbose=False)
-            else:
-                raise
+        # Chunk decoded frames (batch=8, batch=4 for 11x/11l/26l) to prevent GTX 1650 WDDM shared-RAM spill
+        results = _pb.predict_pose_chunked(
+            model,
+            decoded_frames,
+            device=dev,
+            half=False,
+            verbose=False,
+        )
         if not results:
             return False, ext_list, None, None
 
@@ -784,12 +785,16 @@ def _verify_low_rep_bar_pose_sync(
             return True
 
         try:
-            preds = model.predict(frames, device=dev, imgsz=320, half=False, verbose=False)
+            preds = _pb.predict_pose_chunked(
+                model,
+                frames,
+                device=dev,
+                imgsz=320,
+                half=False,
+                verbose=False,
+            )
         except Exception:
-            if dev != "cpu":
-                preds = model.predict(frames, device="cpu", imgsz=320, verbose=False)
-            else:
-                return True
+            return True
 
         cxs: list[float] = []
         hip_pts: list[tuple[float, float]] = []
@@ -1665,6 +1670,10 @@ def extract_equipment_track(
         "refIndices": ref_indices,
         "refSource": ref_source,
         "markerUsed": marker_used,
+        "roiW": int(roi_w),
+        "roiH": int(roi_h),
+        "markerX": mx,
+        "markerY": my,
         "decoder": decoder,
         "extractSec": round(time.perf_counter() - t_start, 3),
     }
@@ -2719,20 +2728,22 @@ def detect_pose_rep_sets(
     my_series = np.full(n, np.nan, dtype=np.float64)
     scale_series = np.full(n, float(fh), dtype=np.float64)
 
-    batch_size = 16
+    batch_size = _pb.resolve_pose_batch_size(model, default_batch=8)
     # GTX 1650 (Turing) FP16 produces NaN / 0 detections in Ultralytics YOLO11n-Pose; FP32 CUDA runs in ~2-3s/clip with 89-100% keypoint lock
     use_half = False
     prev_cx: float | None = None
     prev_bh: float | None = None
     for b0 in range(0, n, batch_size):
         chunk = frames[b0 : b0 + batch_size]
-        try:
-            preds = model.predict(chunk, device=dev, imgsz=imgsz, half=use_half, verbose=False)
-        except Exception:
-            if dev != "cpu":
-                preds = model.predict(chunk, device="cpu", imgsz=imgsz, verbose=False)
-            else:
-                raise
+        preds = _pb.predict_pose_chunked(
+            model,
+            chunk,
+            device=dev,
+            imgsz=imgsz,
+            half=use_half,
+            verbose=False,
+            batch_size=batch_size,
+        )
         for j, res in enumerate(preds):
             fi = b0 + j
             if res.keypoints is None or len(res.keypoints.xy) == 0:

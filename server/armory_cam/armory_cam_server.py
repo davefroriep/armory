@@ -10876,29 +10876,16 @@ class ArmoryCamService:
         equip: str | None = None,
         ex_name: str | None = None,
     ) -> str | None:
-        cam = (camera_name or "").strip().lower()
-        eq = (equip or "").strip().lower()
-        ex = (ex_name or "").strip().lower()
-        if eq == "db" or "dumbbell" in ex:
-            if "smith cam" in cam:
-                return "db_floor"
-            return None
-        if eq == "cable" or any(w in ex for w in ("pulldown", "pushdown", "cable", "face pull", "lat pull")):
-            if "smith cam" in cam:
-                return "marcy_cable_stack"
-            if "leg machine" in cam:
-                return "marcy_cable_stack_leg"
-            if "rack cam" in cam or not cam:
-                return "cable_stack"
-        if "fly machine" in cam:
-            return "chest_fly_cam"
-        if "leg machine" in cam:
-            return "leg_machine"
-        if "smith cam" in cam:
-            return "smith_bar"
-        if "rack cam" in cam:
-            return "rack_barbell"
-        return None
+        try:
+            from . import station_config as _sc
+        except ImportError:
+            import station_config as _sc  # type: ignore[no-redef]
+        return _sc.resolve_station_for_camera(
+            camera=str(camera_name or ""),
+            ex_name=str(ex_name or ""),
+            equip=str(equip or ""),
+            mode="smart",
+        )
 
     @staticmethod
     def _smart_set_label(source: str, station: str | None, rep_count: float | None, marker_used: bool) -> str:
@@ -25603,6 +25590,167 @@ def create_app(service: ArmoryCamService) -> Flask:
             return _serve_mp4_from_root(service.shares_root, rel_safe)
         mime = _SHARE_MIME.get(ext, "application/octet-stream")
         return Response(target.read_bytes(), status=200, mimetype=mime)
+
+    # ------------------------------------------------------------------
+    # RackEngine (RC / RA / RR) — isolated sessions store (`rackclip_sessions`)
+    # ------------------------------------------------------------------
+    def _get_rack_engine() -> tuple[Any, Any]:
+        try:
+            from . import rack_engine as _re_mod
+            from . import storage_adapter as _sa_mod
+        except ImportError:
+            import rack_engine as _re_mod  # type: ignore[no-redef]
+            import storage_adapter as _sa_mod  # type: ignore[no-redef]
+        store = _sa_mod.LocalDiskStore(
+            service.root / "rackclip_sessions",
+            url_prefix="/api/clips/rackengine/files",
+        )
+        stations_p = service.root / "stations.json"
+        engine = _re_mod.RackEngine(
+            storage=store,
+            stations_path=(stations_p if stations_p.is_file() else None),
+        )
+        return engine, store
+
+    @app.get("/api/clips/rackengine/health")
+    @app.get("/api/rackclip/health")
+    def rackengine_health() -> Response:
+        try:
+            from . import pose_backends as _pb
+            from . import rack_engine as _re_mod
+            from . import station_config as _sc
+        except ImportError:
+            import pose_backends as _pb  # type: ignore[no-redef]
+            import rack_engine as _re_mod  # type: ignore[no-redef]
+            import station_config as _sc  # type: ignore[no-redef]
+        engine, store = _get_rack_engine()
+        stations_p = service.root / "stations.json"
+        st_cfg = _sc.load_station_config(stations_p if stations_p.is_file() else None)
+        return jsonify({
+            "ok": True,
+            "engine": "RackEngine",
+            "liveBackend": _pb.normalize_backend_name(None),
+            "nightlyPass2Default": _pb.DEFAULT_NIGHTLY_PASS2_MODEL_NAME,
+            "backends": _pb.list_available_backends(),
+            "storage": {
+                "adapter": "LocalDiskStore",
+                "root": str(store.root_dir),
+                "urlPrefix": store.url_prefix,
+            },
+            "stations": {
+                "schema": st_cfg.get("schema"),
+                "defaultCamera": st_cfg.get("defaultCamera"),
+                "roiCount": len(st_cfg.get("stationRois") or {}),
+                "fallbackRoiCount": len(st_cfg.get("stationFallbackRois") or {}),
+                "configFileLoaded": stations_p.is_file(),
+            },
+            "schemas": _re_mod.get_schema_descriptors()["modules"],
+        })
+
+    @app.get("/api/clips/rackengine/stations")
+    @app.get("/api/rackclip/stations")
+    def rackengine_stations() -> Response:
+        try:
+            from . import station_config as _sc
+        except ImportError:
+            import station_config as _sc  # type: ignore[no-redef]
+        stations_p = service.root / "stations.json"
+        cfg = _sc.load_station_config(stations_p if stations_p.is_file() else None)
+        return jsonify({"ok": True, "config": cfg})
+
+    @app.get("/api/clips/rackengine/schemas")
+    @app.get("/api/rackclip/schemas")
+    def rackengine_schemas() -> Response:
+        try:
+            from . import rack_engine as _re_mod
+        except ImportError:
+            import rack_engine as _re_mod  # type: ignore[no-redef]
+        return jsonify({"ok": True, **_re_mod.get_schema_descriptors()})
+
+    @app.post("/api/clips/rackengine/analyze")
+    @app.post("/api/rackclip/analyze")
+    def rackengine_analyze() -> Response:
+        body = request.get_json(silent=True) or {}
+        engine, store = _get_rack_engine()
+        storage_key = str(body.get("storageKey") or "").strip()
+        lan_url = str(body.get("lanUrl") or "").strip()
+        file_name = str(body.get("fileName") or "").strip()
+
+        video_path: Path | None = None
+        if storage_key:
+            try:
+                cand = store.resolve_local_path(storage_key)
+                if cand.is_file():
+                    video_path = cand
+            except ValueError as exc:
+                return jsonify({"ok": False, "error": str(exc)}), 400
+        elif lan_url or file_name:
+            resolved, err_msg, err_code = service._resolve_clip_file(lan_url=lan_url, file_name=file_name)
+            if resolved is None:
+                return jsonify({"ok": False, "error": err_msg or "Clip not found"}), err_code
+            video_path = resolved
+        else:
+            return jsonify({"ok": False, "error": "Provide storageKey, lanUrl, or fileName"}), 400
+
+        if video_path is None or not video_path.is_file():
+            return jsonify({"ok": False, "error": "Video file not found"}), 404
+
+        try:
+            res = engine.analyze_clip(
+                video_path,
+                clip_id=body.get("clipId"),
+                session_id=str(body.get("sessionId") or "standalone"),
+                source_kind=str(body.get("sourceKind") or ("phone_stream" if storage_key else "dvr")),
+                camera=str(body.get("camera") or ""),
+                ex_id=str(body.get("exId") or ""),
+                ex_name=str(body.get("exName") or ""),
+                ex_type=str(body.get("exType") or ""),
+                equipment=str(body.get("equipment") or "other"),
+                set_id=body.get("setId"),
+                logged_reps=body.get("loggedReps"),
+                logged_weight_lb=body.get("loggedWeightLb"),
+                zero_roi=bool(body.get("zeroRoi", False)),
+                pose_backend=body.get("poseBackend"),
+                include_bar_path=bool(body.get("includeBarPath", True)),
+                include_load_seam=bool(body.get("includeLoadSeam", False)),
+                persist=bool(body.get("persist", False)),
+                copy_video_to_store=bool(body.get("copyVideoToStore", False)),
+            )
+            return jsonify({"ok": True, **res})
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        except FileNotFoundError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 404
+        except Exception as exc:
+            service.log.exception("RackEngine analyze failed")
+            return jsonify({"ok": False, "error": str(exc)}), 500
+
+    @app.get("/api/clips/rackengine/files/<path:relpath>")
+    @app.get("/api/rackclip/files/<path:relpath>")
+    def rackengine_serve_file(relpath: str) -> Response:
+        _engine, store = _get_rack_engine()
+        try:
+            target = store.resolve_local_path(relpath)
+        except ValueError:
+            return Response(status=403)
+        if not target.is_file():
+            return Response(status=404)
+        ext = target.suffix.lower()
+        if ext == ".mp4":
+            rel_safe = target.relative_to(store.root_dir).as_posix()
+            return _serve_mp4_from_root(store.root_dir, rel_safe)
+        mime = _SHARE_MIME.get(ext, "application/octet-stream")
+        return Response(target.read_bytes(), status=200, mimetype=mime)
+
+    @app.delete("/api/clips/rackengine/sessions/<session_id>/<clip_id>")
+    @app.delete("/api/rackclip/sessions/<session_id>/<clip_id>")
+    def rackengine_delete_clip(session_id: str, clip_id: str) -> Response:
+        engine, _store = _get_rack_engine()
+        try:
+            deleted = engine.delete_clip_artifacts(session_id, clip_id)
+            return jsonify({"ok": True, "deleted": deleted})
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
 
     return app
 

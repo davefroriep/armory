@@ -26,6 +26,7 @@ if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
 import lift_detector as ld  # noqa: E402
+import station_config as sc  # noqa: E402
 
 DEFAULT_CHANNEL_PROM: dict[str, float] = {k: v for k, v in ld._REP_CHANNELS}
 _BAD_VERDICTS = {
@@ -708,11 +709,11 @@ def extract_all_golden_samples(
             if not cam:
                 low_ex = f"{ex_id} {ex_name}".lower()
                 if any(k in low_ex for k in ("sit up", "sit-up", "situp", "crunch")):
-                    cam = "Leg Machine Cam"
+                    cam = sc.get_camera_name("leg")
                 elif any(k in low_ex for k in ("smith", "bulgarian", "calf")):
-                    cam = "Smith Cam"
+                    cam = sc.get_camera_name("smith")
                 else:
-                    cam = "Rack Cam"
+                    cam = sc.get_camera_name("rack")
             if fn:
                 seen_files.add(fn)
             sources.append({

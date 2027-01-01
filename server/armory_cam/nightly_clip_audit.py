@@ -47,14 +47,18 @@ try:
     from . import clip_analytics as ca  # noqa: E402
     from . import lift_detector as ld  # noqa: E402
     from . import lift_linker as ll  # noqa: E402
+    from . import pose_backends as pb  # noqa: E402
     from . import pose_calibration as pc  # noqa: E402
+    from . import station_config as sc  # noqa: E402
 except ImportError:
     import backfill_manager as bm  # noqa: E402
     import bar_tracker as bt  # noqa: E402
     import clip_analytics as ca  # noqa: E402
     import lift_detector as ld  # noqa: E402
     import lift_linker as ll  # noqa: E402
+    import pose_backends as pb  # noqa: E402
     import pose_calibration as pc  # noqa: E402
+    import station_config as sc  # noqa: E402
 
 DEFAULT_ROOT = Path(r"S:\ArmoryCam")
 DEFAULT_BACKUP_DIR = Path(r"J:\My Drive\Backups\ArmoryFit Backup")
@@ -101,22 +105,8 @@ def _is_unilateral_ex(ex_id: str, ex_name: str) -> bool:
 
 
 def _default_camera_for_ex(ex_id: str, ex_name: str) -> str:
-    """Resolve canonical camera matching `src/lifts/logic.ts:defaultCamsForExercise`."""
-    ex_low = f"{ex_id} {ex_name}".lower()
-    if any(k in ex_low for k in ("rear-delt", "rear delt", "reverse-pec", "reverse pec")):
-        return "Rack Cam"
-    if "chest-fly" in ex_low or "fly machine" in ex_low or (
-        ("pec-deck" in ex_low or "pec deck" in ex_low or re.search(r"\bfly\b", ex_low))
-        and "cable" not in ex_low
-        and "dumbbell" not in ex_low
-        and "machine" in ex_low
-    ):
-        return "Fly Machine Cam"
-    if any(k in ex_low for k in ("c-mwvgpumaysu", "leg-machine", "leg machine", "leg-extension", "leg extension", "leg-curl", "leg curl")):
-        return "Leg Machine Cam"
-    if "pull-up" in ex_low or "pull up" in ex_low or "pullup" in ex_low or "chin-up" in ex_low or "chin up" in ex_low or "chinup" in ex_low or "standing-calf-raise" in ex_low or "standing calf" in ex_low or "smith" in ex_low:
-        return "Smith Cam"
-    return "Rack Cam"
+    """Resolve canonical camera matching `src/lifts/logic.ts:defaultCamsForExercise` via `stations.json`."""
+    return sc.resolve_default_camera_for_exercise(ex_id=ex_id, ex_name=ex_name)
 
 
 def _load_backup_doc(backup_dir: Path, target_date: str) -> dict[str, Any] | None:
@@ -217,28 +207,7 @@ def _resolve_clip_path(clips_root: Path, vmeta: dict[str, Any], target_date: str
 
 
 def _station_for_clip(ex_id: str, camera: str) -> str | None:
-    cam = (camera or "").strip().lower()
-    ex = (ex_id or "").strip().lower()
-    if "fly machine" in cam:
-        return "chest_fly_cam"
-    if "leg machine" in cam:
-        return "leg_machine"
-    if any(k in ex for k in ("pulldown", "pushdown", "cable", "face-pull", "crunch")):
-        if "smith cam" in cam:
-            return "marcy_cable_stack"
-        if "leg machine" in cam:
-            return "marcy_cable_stack_leg"
-        if "rack cam" in cam or not cam:
-            return "cable_stack"
-    if "smith" in ex or "calf-raise" in ex or "bulgarian" in ex:
-        if "smith cam" in cam:
-            return "smith_bar"
-    if any(k in ex for k in ("deadlift", "squat", "bench-press", "row", "overhead-press")):
-        if "smith cam" in cam:
-            return "smith_bar"
-        if "rack cam" in cam:
-            return "rack_barbell"
-    return None
+    return sc.resolve_station_for_camera(camera=camera, ex_id=ex_id, mode="audit")
 
 
 def _render_proof_strip(
@@ -778,9 +747,9 @@ def merge_hybrid_audit_result(
     start_guard_sec: float = 4.0,
     start_min_delta_sec: float = 0.5,
     end_disagree_warn_sec: float = 4.0,
-    hybrid_label: str = "yolo11n+yolo11m",
+    hybrid_label: str = "yolo11n+yolo11x",
 ) -> dict[str, Any]:
-    """Merge Pass-1 (yolo11n) and Pass-2 (yolo11m) audit results with start-chop guard."""
+    """Merge Pass-1 (yolo11n) and Pass-2 (yolo11x / ONNX) audit results with start-chop guard."""
     n_miss = n_res.get("status") == "BOGUS_NON_LIFT" and str(n_res.get("detector") or "") == "none"
     m_miss = m_res.get("status") == "BOGUS_NON_LIFT" and str(m_res.get("detector") or "") == "none"
 
@@ -855,10 +824,11 @@ def merge_hybrid_audit_result(
         m_start = float(m_s_raw)
         m_end = float(m_e_raw)
         start_delta = m_start - n_start
+        p2_tag = hybrid_label.split("+", 1)[-1] if "+" in str(hybrid_label) else str(hybrid_label or "pass2")
         if start_delta > start_guard_sec:
             final_start = n_start
             guard_blocked = True
-            note = f"11m sanity guard blocked +{start_delta:.1f}s late start shift ({n_start:.1f}s -> {m_start:.1f}s)"
+            note = f"{p2_tag} sanity guard blocked +{start_delta:.1f}s late start shift ({n_start:.1f}s -> {m_start:.1f}s)"
             warnings.append(note)
             extra_notes.append(note)
         elif abs(start_delta) >= start_min_delta_sec and m_start < n_end - 1.0:
@@ -868,7 +838,7 @@ def merge_hybrid_audit_result(
             final_start = n_start
         final_end = n_end
         if (n_end - m_end) > end_disagree_warn_sec:
-            note = f"11m end sanity note: 11m ended {n_end - m_end:.1f}s earlier ({m_end:.1f}s vs {n_end:.1f}s)"
+            note = f"{p2_tag} end sanity note: {p2_tag} ended {n_end - m_end:.1f}s earlier ({m_end:.1f}s vs {n_end:.1f}s)"
             warnings.append(note)
             extra_notes.append(note)
 
@@ -1007,7 +977,7 @@ def _stage_or_apply_backfill_for_set(
         return None
     cams, policy = _default_cams_and_policy_for_ex(ex_id, ex_name, backup_exercises)
     cam_cfg = None
-    for cname in cams + ["Rack Cam", "Smith Cam"]:
+    for cname in cams + sc.get_fallback_cameras():
         cam_cfg = svc._find_camera_exact(cname) or svc._find_camera(cname)
         if cam_cfg is not None:
             break
@@ -1232,8 +1202,8 @@ def _generate_tape_review_clip(
     win_e = int(set_at_ms) + 5_000
     segs = svc.find_segments(cam_cfg.name, session_id, win_s, win_e, source_filter="all")
     if not any(s.end_ms > win_s and s.start_ms < win_e for s in segs):
-        # Try Rack Cam / Smith Cam fallback if default camera wasn't recording
-        for fb in ("Rack Cam", "Smith Cam"):
+        # Try configured fallback cameras if default camera wasn't recording
+        for fb in sc.get_fallback_cameras():
             if fb == cam_cfg.name:
                 continue
             fb_cfg = svc._find_camera_exact(fb)
@@ -1317,10 +1287,11 @@ def _run_hybrid_pass2(
     missing_candidates: list[dict[str, Any]],
     counts: dict[str, int],
 ) -> dict[str, Any]:
-    """Run sequential Pass-2 model (`yolo11m-pose.pt`) after Pass-1 VRAM is released."""
+    """Run sequential Pass-2 model (`yolo11x-pose.pt` default or ONNX backend) after Pass-1 VRAM is released."""
+    m_name = m_path.name if isinstance(m_path, Path) else str(m_path)
     summary: dict[str, Any] = {
         "enabled": True,
-        "model": m_path.name,
+        "model": m_name,
         "clipsChecked": 0,
         "startAdjusted": 0,
         "repsAdjusted": 0,
@@ -1331,7 +1302,8 @@ def _run_hybrid_pass2(
     try:
         ld.set_default_pose_model(m_path)
         bt.set_pose_veto_model_override(m_path)
-        hybrid_label = f"yolo11n+{m_path.stem.replace('-pose', '')}"
+        stem_lbl = m_path.stem.replace("-pose", "") if isinstance(m_path, Path) else str(m_path).replace("-pose", "")
+        hybrid_label = f"yolo11n+{stem_lbl}"
 
         for item in saved_candidates:
             idx = int(item["rowIdx"])
@@ -1635,7 +1607,7 @@ def run_clip_audit(
                     and (sess_id, set_id) not in resolved_bf_keys
                 ):
                     cams_for_ex, _ = _default_cams_and_policy_for_ex(ex_id, ex_name, backup_exercises)
-                    prim_cam_key = (cams_for_ex[0] if cams_for_ex else "Rack Cam").strip().lower()
+                    prim_cam_key = (cams_for_ex[0] if cams_for_ex else sc.get_default_camera()).strip().lower()
                     bf_res = _stage_or_apply_backfill_for_set(
                         offline_svc,
                         root=root,
@@ -1833,10 +1805,19 @@ def run_clip_audit(
 
     hybrid_summary: dict[str, Any] = {"enabled": False}
     if hybrid_model and (hybrid_saved_candidates or hybrid_missing_candidates):
-        m_path = ld.resolve_pose_model_path(hybrid_model)
-        if m_path.is_file():
+        if pb.is_onnx_backend_spec(hybrid_model):
+            spec_info = pb.resolve_backend_spec(hybrid_model)
+            onnx_ready = Path(spec_info["det_path"]).is_file() and Path(spec_info["pose_path"]).is_file()
+            m_ref: Any = pb.normalize_backend_name(hybrid_model)
+            m_ready = onnx_ready
+            m_label = str(m_ref)
+        else:
+            m_ref = ld.resolve_pose_model_path(hybrid_model)
+            m_ready = m_ref.is_file()
+            m_label = m_ref.name
+        if m_ready:
             hybrid_summary = _run_hybrid_pass2(
-                m_path=m_path,
+                m_path=m_ref,
                 target_date=target_date,
                 root=root,
                 proofs_dir=proofs_dir,
@@ -1847,8 +1828,8 @@ def run_clip_audit(
             )
             total_dead_saved = _recompute_scorecard_counts(audited_sets, counts)
         else:
-            print(f"[ClipAudit] Hybrid model weights not found, keeping Pass-1 only: {m_path}", file=sys.stderr)
-            hybrid_summary = {"enabled": False, "model": m_path.name, "skippedReason": "weights_missing"}
+            print(f"[ClipAudit] Hybrid model weights not found, keeping Pass-1 only: {m_ref}", file=sys.stderr)
+            hybrid_summary = {"enabled": False, "model": m_label, "skippedReason": "weights_missing"}
 
     overlap_promotions = apply_overlap_checks(audited_sets)
     if overlap_promotions:
@@ -2142,7 +2123,7 @@ def main() -> int:
     ap.add_argument("--stage-backfills", action="store_true", help="Stage (or trust-gated auto-attach) missing set clips from DVR tape")
     ap.add_argument("--auto-queue", action="store_true", help="Queue morning ntfy summary if workout ran")
     ap.add_argument("--deliver-pending", action="store_true", help="Deliver queued morning ntfy summary")
-    ap.add_argument("--hybrid-model", default="yolo11m-pose.pt", help="Optional sequential Pass-2 pose model for hybrid overnight polish")
+    ap.add_argument("--hybrid-model", default="yolo11x-pose.pt", help="Optional sequential Pass-2 pose model/backend for hybrid overnight polish (D211 #1: yolo11x-pose.pt)")
     ap.add_argument("--no-hybrid", action="store_true", help="Disable Pass-2 hybrid refinement (Pass-1 only)")
     ap.add_argument("--root", default=str(DEFAULT_ROOT))
     ap.add_argument("--backup-dir", default=str(DEFAULT_BACKUP_DIR))

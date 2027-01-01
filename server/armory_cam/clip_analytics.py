@@ -25,7 +25,7 @@ import threading
 import time
 from typing import Any, Sequence
 
-_POSE_EXEC_LOCK = threading.Lock()
+_POSE_EXEC_LOCK = threading.RLock()
 
 import cv2
 import numpy as np
@@ -38,10 +38,12 @@ try:
     from . import bar_tracker as bt
     from . import lift_detector as ld
     from . import pose_calibration as pc
+    from . import station_config as sc
 except ImportError:
     import bar_tracker as bt  # type: ignore
     import lift_detector as ld  # type: ignore
     import pose_calibration as pc  # type: ignore
+    import station_config as sc  # type: ignore
 
 ANALYTICS_SCHEMA_VERSION = 1
 ANALYTICS_SUFFIX = ".analytics.json"
@@ -129,27 +131,12 @@ def is_top_start_exercise(ex_id: str = "", ex_name: str = "") -> bool:
 
 def map_station_for_clip(camera: str = "", ex_id: str = "", ex_name: str = "") -> str | None:
     """Map fixed Armory camera + exercise to `bar_tracker` station ROI (None for phone/free cams)."""
-    cam = (camera or "").strip().lower()
-    ex = f"{ex_id} {ex_name}".lower()
-    if not cam or "phone" in cam or "pixel" in cam:
-        return None
-    if "fly" in cam or "chest-fly" in ex or "chest fly" in ex:
-        return "chest_fly_cam"
-    if "leg" in cam:
-        return "leg_machine"
-    if "smith" in cam:
-        if any(k in ex for k in ("pull-up", "pull up", "pullup", "chin-up", "chin up", "chinup")):
-            return None
-        if any(k in ex for k in ("dumbbell", "db ")):
-            return None
-        return "smith_bar"
-    if "rack" in cam:
-        if any(k in ex for k in ("cable", "pulldown", "pull-down", "pushdown", "face-pull", "crunch")):
-            return "cable_stack"
-        if any(k in ex for k in ("dumbbell", "db ", "rear-delt", "rear delt", "lateral-raise", "lateral raise", "curl", "pull-up", "pull up")):
-            return None
-        return "rack_barbell"
-    return None
+    return sc.resolve_station_for_camera(
+        camera=camera,
+        ex_id=ex_id,
+        ex_name=ex_name,
+        mode="analytics",
+    )
 
 
 def _probe_video_fps_dur(video_path: Path) -> tuple[float, float]:
@@ -764,6 +751,7 @@ def summarize_reps_payload(
     logged_reps: float | None,
     is_hold: bool = False,
     is_unilat: bool = False,
+    bar_path: Sequence[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Assemble the canonical `ClipAnalytics` v1 JSON dictionary."""
     st = clip_path.stat()
@@ -825,10 +813,12 @@ def summarize_reps_payload(
             base["slowdownPct"] = _compute_slowdown_pct(ups)
         if is_unilat:
             base["unilateral"] = _summarize_unilateral(clean_reps, logged_reps)
+    if bar_path:
+        base["barPath"] = [dict(pt) for pt in bar_path]
     return base
 
 
-def compact_for_phone(doc: dict[str, Any]) -> dict[str, Any]:
+def compact_for_phone(doc: dict[str, Any], *, include_bar_path: bool = False) -> dict[str, Any]:
     """Strip disk-only cache keys (`clipMtimeNs`, `clipSize`) for compact Phone IndexedDB sync."""
     if not isinstance(doc, dict):
         return {}
@@ -866,6 +856,8 @@ def compact_for_phone(doc: dict[str, Any]) -> dict[str, Any]:
     }
     if doc.get("unilateral"):
         out["unilateral"] = doc["unilateral"]
+    if include_bar_path and isinstance(doc.get("barPath"), list) and doc["barPath"]:
+        out["barPath"] = doc["barPath"]
     return out
 
 

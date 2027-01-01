@@ -16140,11 +16140,15 @@ class TestAutoClipPrecisionAndAudit(unittest.TestCase):
                     def numpy(self) -> np.ndarray:
                         return self._arr
 
+                seen = [0]
+
                 def _predict(frames, **_kw):
                     # Walk-in/unrack in early frames (first ~6 head frames up to ~2.4s), then centered
                     out_res = []
-                    for i in range(len(frames)):
-                        is_head_setup = i < 4
+                    for _fr in frames:
+                        g_idx = seen[0]
+                        seen[0] += 1
+                        is_head_setup = g_idx < 4
                         cx_px = (0.78 if is_head_setup else 0.56) * fw_s
                         w_px = (0.20 if is_head_setup else 0.34) * fh_s
                         kpts = np.zeros((1, 17, 2), dtype=np.float32)
@@ -16183,10 +16187,14 @@ class TestAutoClipPrecisionAndAudit(unittest.TestCase):
                     def numpy(self) -> np.ndarray:
                         return self._arr
 
+                seen_h = [0]
+
                 def _predict(frames, **_kw):
                     out_res = []
-                    for i in range(len(frames)):
-                        is_head_setup = i < 4
+                    for _fr in frames:
+                        g_idx = seen_h[0]
+                        seen_h[0] += 1
+                        is_head_setup = g_idx < 4
                         cx_px = (0.76 if is_head_setup else 0.56) * fw_s
                         w_px = (0.34 if is_head_setup else 0.56) * fh_s  # med_w2s = (0.56-0.32)/0.30 = 0.80 > 0.45
                         kpts = np.zeros((1, 17, 2), dtype=np.float32)

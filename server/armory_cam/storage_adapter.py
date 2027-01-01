@@ -1,0 +1,147 @@
+"""Minimal 3-method `StorageAdapter` + `LocalDiskStore` for isolated RackClip sessions.
+
+Intentionally keeps the storage contract to 3 methods (`save_file`, `get_url`, `delete_file`)
+so Step 3 (Buddy Phone-Cam Streaming Web Beta) runs isolated inside
+`S:\\ArmoryCam\\rackclip_sessions` (never touching Dave's personal `S:\\ArmoryCam\\clips\\`)
+and can swap to Cloudflare R2 / S3 later in ~20 lines without changing `RackEngine`.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import shutil
+import tempfile
+from typing import Any, BinaryIO, Protocol, runtime_checkable
+from urllib.parse import quote
+
+DEFAULT_RACKCLIP_SESSIONS_ROOT = Path(
+    os.environ.get("RACKCLIP_SESSIONS_ROOT", r"S:\ArmoryCam\rackclip_sessions")
+)
+DEFAULT_RACKCLIP_URL_PREFIX = "/api/clips/rackengine/files"
+
+_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:")
+
+
+@runtime_checkable
+class StorageAdapter(Protocol):
+    """Minimal 3-method object storage contract (LocalDiskStore now, Cloudflare R2 later)."""
+
+    def save_file(
+        self,
+        key: str,
+        data: bytes | bytearray | memoryview | Path | str | BinaryIO,
+        *,
+        content_type: str | None = None,
+    ) -> str:
+        """Persist `data` under normalized relative object `key` and return the normalized key."""
+        ...
+
+    def get_url(self, key: str, *, expires_sec: int | None = None) -> str:
+        """Return a retrievable HTTP/HTTPS URL (or relative route) for `key`."""
+        ...
+
+    def delete_file(self, key: str) -> bool:
+        """Delete object at `key`. Return True if deleted, False if already absent."""
+        ...
+
+
+def normalize_storage_key(key: str) -> str:
+    """Validate and normalize a relative POSIX object key, rejecting path traversal."""
+    raw = str(key or "").strip()
+    if not raw or "\x00" in raw:
+        raise ValueError("Storage key must be a non-empty relative path without null bytes")
+    if raw.startswith(("/", "\\")) or _DRIVE_PREFIX_RE.match(raw):
+        raise ValueError(f"Absolute storage keys are not allowed: {raw!r}")
+    norm = raw.replace("\\", "/")
+    parts = [p for p in norm.split("/") if p]
+    if not parts:
+        raise ValueError("Storage key must contain at least one path segment")
+    for seg in parts:
+        if seg in (".", "..") or ":" in seg:
+            raise ValueError(f"Unsafe path segment in storage key: {raw!r}")
+    return PurePosixPath(*parts).as_posix()
+
+
+class LocalDiskStore:
+    """Local filesystem implementation of `StorageAdapter` rooted at `S:\\ArmoryCam\\rackclip_sessions`."""
+
+    def __init__(
+        self,
+        root_dir: str | Path = DEFAULT_RACKCLIP_SESSIONS_ROOT,
+        *,
+        url_prefix: str = DEFAULT_RACKCLIP_URL_PREFIX,
+        create_root: bool = True,
+    ) -> None:
+        self.root_dir = Path(root_dir).resolve()
+        self.url_prefix = str(url_prefix or DEFAULT_RACKCLIP_URL_PREFIX).rstrip("/")
+        if create_root:
+            self.root_dir.mkdir(parents=True, exist_ok=True)
+
+    def resolve_local_path(self, key: str) -> Path:
+        """Resolve validated relative `key` to an absolute local path strictly under `root_dir`."""
+        norm = normalize_storage_key(key)
+        dest = (self.root_dir / Path(*norm.split("/"))).resolve()
+        if not dest.is_relative_to(self.root_dir):
+            raise ValueError(f"Storage key escapes root directory: {key!r}")
+        return dest
+
+    def save_file(
+        self,
+        key: str,
+        data: bytes | bytearray | memoryview | Path | str | BinaryIO,
+        *,
+        content_type: str | None = None,
+    ) -> str:
+        norm = normalize_storage_key(key)
+        dest = self.resolve_local_path(norm)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{dest.name}.", suffix=".tmp", dir=str(dest.parent))
+        tmp_path = Path(tmp_name)
+        try:
+            if isinstance(data, (bytes, bytearray, memoryview)):
+                with os.fdopen(fd, "wb") as fh:
+                    fh.write(data)
+            elif isinstance(data, (Path, str)):
+                os.close(fd)
+                src = Path(data)
+                if not src.is_file():
+                    raise FileNotFoundError(f"Source file does not exist: {src}")
+                shutil.copyfile(src, tmp_path)
+            elif hasattr(data, "read"):
+                with os.fdopen(fd, "wb") as fh:
+                    shutil.copyfileobj(data, fh, length=1024 * 1024)
+            else:
+                os.close(fd)
+                raise TypeError(f"Unsupported data type for save_file: {type(data).__name__}")
+            os.replace(tmp_path, dest)
+        except Exception:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+        return norm
+
+    def get_url(self, key: str, *, expires_sec: int | None = None) -> str:
+        norm = normalize_storage_key(key)
+        encoded = "/".join(quote(seg, safe="") for seg in norm.split("/"))
+        return f"{self.url_prefix}/{encoded}"
+
+    def delete_file(self, key: str) -> bool:
+        dest = self.resolve_local_path(key)
+        if not dest.exists():
+            return False
+        if dest.is_dir():
+            raise IsADirectoryError(f"Refusing to delete directory via delete_file: {key!r}")
+        dest.unlink()
+        return True
+
+
+def save_json_object(store: StorageAdapter, key: str, doc: dict[str, Any]) -> str:
+    """Serialize `doc` as UTF-8 JSON and persist via `StorageAdapter.save_file`."""
+    raw = (json.dumps(doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    return store.save_file(key, raw, content_type="application/json")

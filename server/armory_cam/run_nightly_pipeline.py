@@ -7,7 +7,7 @@ Eliminates overnight 4 GB GTX 1650 VRAM and spinning S:\ HDD collisions by runni
 (`S:\ArmoryCam\.gpu_batch.lock`, also respected by `OptiPlex_PhoneSync_Backfill`):
 
   Stage 1: `nightly_motion_compactor.py --date all-past`
-  Stage 2: `nightly_clip_audit.py --auto-queue --stage-backfills --hybrid-model yolo11m-pose.pt`
+  Stage 2: `nightly_clip_audit.py --auto-queue --stage-backfills --hybrid-model yolo11x-pose.pt`
   Stage 3: `nightly_voice_audit.py --date yesterday --propose-only`
   Stage 4: `C:\Users\davef\Tools\dr_backup\run_optiplex_dr_backup.py` (always runs even if
            an earlier audit stage fails, after releasing `.gpu_batch.lock`)
@@ -228,7 +228,7 @@ def main(argv: list[str] | None = None) -> int:
                 "--auto-queue",
                 "--stage-backfills",
                 "--hybrid-model",
-                "yolo11m-pose.pt",
+                "yolo11x-pose.pt",
             ],
             LOG_DIR / "nightly_clip_audit.log",
             2 * 3600,

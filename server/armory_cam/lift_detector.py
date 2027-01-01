@@ -20,9 +20,14 @@ from typing import Any, Callable, Sequence
 import cv2
 import numpy as np
 
+try:
+    from . import pose_backends as _pb
+except ImportError:
+    import pose_backends as _pb  # type: ignore[no-redef]
+
 POSE_MODEL_DIR = Path(r"S:\ArmoryCam\models\pose")
 DEFAULT_POSE_MODEL_PATH = POSE_MODEL_DIR / "yolo11n-pose.pt"
-_RUNTIME_POSE_MODEL_OVERRIDE: Path | None = None
+_RUNTIME_POSE_MODEL_OVERRIDE: Path | str | None = None
 
 # COCO keypoint indices
 KP_NOSE = 0
@@ -71,9 +76,16 @@ _MODEL_CACHE: dict[str, Any] = {}
 
 def resolve_pose_model_path(model_path: str | Path | None = None) -> Path:
     """Resolve explicit path, runtime override, `ARMORY_POSE_MODEL` env var, or default."""
-    raw = model_path if model_path is not None else (_RUNTIME_POSE_MODEL_OVERRIDE or os.environ.get("ARMORY_POSE_MODEL"))
+    raw = (
+        model_path
+        if model_path is not None
+        else (_RUNTIME_POSE_MODEL_OVERRIDE or os.environ.get("ARMORY_POSE_BACKEND") or os.environ.get("ARMORY_POSE_MODEL"))
+    )
     if raw:
-        cand = Path(str(raw).strip())
+        raw_s = str(raw).strip()
+        if _pb.is_onnx_backend_spec(raw_s):
+            return Path(_pb.normalize_backend_name(raw_s))
+        cand = Path(raw_s)
         if not cand.is_absolute() and cand.parent == Path("."):
             return POSE_MODEL_DIR / cand.name
         return cand
@@ -81,17 +93,24 @@ def resolve_pose_model_path(model_path: str | Path | None = None) -> Path:
 
 
 def set_default_pose_model(model_path: str | Path | None) -> Path:
-    """Set (or clear when None) a process-wide pose model override."""
+    """Set (or clear when None) a process-wide pose model/backend override."""
     global _RUNTIME_POSE_MODEL_OVERRIDE
     with _MODEL_LOCK:
-        _RUNTIME_POSE_MODEL_OVERRIDE = resolve_pose_model_path(model_path) if model_path is not None else None
-        return _RUNTIME_POSE_MODEL_OVERRIDE or DEFAULT_POSE_MODEL_PATH
+        if model_path is None:
+            _RUNTIME_POSE_MODEL_OVERRIDE = None
+        else:
+            raw_s = str(model_path).strip()
+            _RUNTIME_POSE_MODEL_OVERRIDE = (
+                _pb.normalize_backend_name(raw_s) if _pb.is_onnx_backend_spec(raw_s) else resolve_pose_model_path(raw_s)
+            )
+        return resolve_pose_model_path(None)
 
 
 def clear_pose_model_cache() -> None:
-    """Release cached Ultralytics pose models and reclaim CUDA VRAM."""
+    """Release cached Ultralytics/ONNX pose models and reclaim CUDA VRAM."""
     with _MODEL_LOCK:
         _MODEL_CACHE.clear()
+    _pb.clear_pose_backend_cache()
     try:
         import gc
         import torch  # type: ignore
@@ -122,7 +141,15 @@ def _resolve_pose_device() -> str:
 
 
 def get_pose_model(model_path: str | Path | None = None) -> Any:
-    """Lazy-load and cache the active YOLO-Pose model from `S:\\ArmoryCam\\models\\pose`."""
+    """Lazy-load and cache the active pose backend (`yolo11n-pose.pt` default or ONNX stack)."""
+    raw_spec = (
+        model_path
+        if model_path is not None
+        else (_RUNTIME_POSE_MODEL_OVERRIDE or os.environ.get("ARMORY_POSE_BACKEND") or os.environ.get("ARMORY_POSE_MODEL"))
+    )
+    if raw_spec is not None and _pb.is_onnx_backend_spec(raw_spec):
+        return _pb.get_pose_backend(raw_spec)
+
     # Ultralytics patches cv2.imread globally on import, causing IMREAD_GRAYSCALE to return (H, W, 1).
     _orig_imread = cv2.imread
     try:
@@ -409,18 +436,18 @@ def extract_pose_frames(
     model = get_pose_model(model_path)
     dev = _resolve_pose_device()
     imgs = [f for _, f in frames_t]
-    all_res: list[Any] = []
-    for i in range(0, len(imgs), max(1, batch_size)):
-        chunk = imgs[i : i + batch_size]
-        try:
-            # GTX 1650 (Turing) produces NaN/0 detections with half=True; always force FP32.
-            res = model.predict(chunk, imgsz=imgsz, conf=0.14, device=dev, half=False, verbose=False)
-        except Exception:
-            if dev != "cpu":
-                res = model.predict(chunk, imgsz=imgsz, conf=0.14, device="cpu", verbose=False)
-            else:
-                raise
-        all_res.extend(res)
+    # GTX 1650 (Turing) FP16 produces NaN/0 detections; always force FP32 + VRAM-safe batch cap (8 std / 4 heavy).
+    eff_bs = _pb.resolve_pose_batch_size(model, default_batch=max(1, min(int(batch_size), 8)))
+    all_res = _pb.predict_pose_chunked(
+        model,
+        imgs,
+        device=dev,
+        imgsz=imgsz,
+        conf=0.14,
+        half=False,
+        verbose=False,
+        batch_size=eff_bs,
+    )
 
     out: list[PoseFrame] = []
     prev_cx: float | None = None

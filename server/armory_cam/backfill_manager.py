@@ -23,6 +23,11 @@ import uuid
 import cv2
 from flask import Response, jsonify, request
 
+try:
+    from . import station_config as sc
+except ImportError:
+    import station_config as sc  # type: ignore[no-redef]
+
 
 DEFAULT_AUTO_THRESHOLD = 10
 DEFAULT_LAN_BASE = "http://192.168.1.152:8766"
@@ -483,7 +488,7 @@ def build_attach_entries(
         fn = str(c.get("fileName") or "").strip()
         if not fn:
             continue
-        cam_name = str(c.get("camera") or "Rack Cam").strip()
+        cam_name = str(c.get("camera") or sc.get_default_camera()).strip()
         cam_slug = re.sub(r"[^a-z0-9]+", "_", cam_name.lower()).strip("_") or "cam"
         rel_lan = str(c.get("lanUrl") or "").strip()
         if not rel_lan:
@@ -581,7 +586,7 @@ def approve_backfill_set(
         if final_end_ms <= final_start_ms + 1000:
             final_end_ms = final_start_ms + 2000
 
-        cams = [str(c).strip() for c in (bf.get("cameras") or [row.get("camera") or "Rack Cam"]) if str(c).strip()]
+        cams = [str(c).strip() for c in (bf.get("cameras") or [row.get("camera") or sc.get_default_camera()]) if str(c).strip()]
         sess_id = str(row.get("sessionId") or "")
         ex_name = str(row.get("exName") or "Lift")
         ex_id = str(row.get("exId") or "")

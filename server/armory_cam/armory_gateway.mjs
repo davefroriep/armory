@@ -101,7 +101,8 @@ export function resolveBackendService(rawUrl) {
     pathname === "/api/session/reconcile" ||
     pathname === "/api/gemini/usage" ||
     hasPrefix(pathname, "/api/calibration") ||
-    hasPrefix(pathname, "/api/shares")
+    hasPrefix(pathname, "/api/shares") ||
+    hasPrefix(pathname, "/api/rackclip")
   ) {
     return { service: "clips", port: PORTS.clips };
   }
@@ -155,7 +156,8 @@ export function resolveUpstreamTimeoutMs(rawUrl) {
     hasPrefix(p, "/api/shows") ||
     hasPrefix(p, "/api/calibration") ||
     hasPrefix(p, "/api/legacy") ||
-    hasPrefix(p, "/api/photo-vault")
+    hasPrefix(p, "/api/photo-vault") ||
+    hasPrefix(p, "/api/rackclip")
   ) {
     return HEAVY_ROUTE_TIMEOUT_MS;
   }

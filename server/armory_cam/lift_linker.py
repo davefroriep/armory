@@ -37,11 +37,13 @@ try:
     from . import bar_tracker as bt  # noqa: E402
     from . import legacy_pipeline as lp  # noqa: E402
     from . import lift_detector as ld  # noqa: E402
+    from . import station_config as sc  # noqa: E402
 except ImportError:
     import backfill_manager as bm  # noqa: E402
     import bar_tracker as bt  # noqa: E402
     import legacy_pipeline as lp  # noqa: E402
     import lift_detector as ld  # noqa: E402
+    import station_config as sc  # noqa: E402
 
 
 STRIP_MODEL = "gemini-flash-latest"
@@ -199,14 +201,17 @@ Owner identity rules (`is_owner`):
 - If no owner reference image is provided, default `is_owner=true`.
 
 Home-gym exact weight rules (when plates/barbell/stack are clearly visible):
-- Standard barbell unloaded tare = 45 lb.
-- Smith machine carriage unloaded tare = 50 lb (total = 50 + 2 * plates_per_side).
+- Standard barbell unloaded tare = {bb_tare:g} lb.
+- Smith machine carriage unloaded tare = {smith_tare:g} lb (total = {smith_tare:g} + 2 * plates_per_side).
 - Weight stacks = 10 lb per plate (count plates above the pin * 10 lb).
 - Standard iron plates per side: 45, 25, 10, 5 lb (NO 35 lb plates!). Fractional plates: bright green = 2.5 lb, white = 1.25 lb.
 - Plates are almost always loaded big-to-small inside-out, though rarely out-of-order during buddy workouts (e.g., stacking a 45 lb plate outside a 25 lb plate) — judge each visible plate by its diameter rather than assuming strictly decreasing order.
 - Return `estimated_weight_lb = null` when plates/dumbbells/stack pin cannot be read reliably. Do NOT guess.
 
-Keep `reason` concise (<= 100 chars). Return strictly JSON matching the schema."""
+Keep `reason` concise (<= 100 chars). Return strictly JSON matching the schema.""".format(
+    bb_tare=sc.get_bar_tare_lb("bb", default=45.0),
+    smith_tare=sc.get_bar_tare_lb("smith", default=50.0),
+)
 
 _TIEBREAK_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -875,7 +880,7 @@ def detect_unclaimed_lifts_on_tape(
     from armory_cam_server import cluster_motion_bursts
 
     cam_cfg = service._find_camera(camera_name)
-    canon = cam_cfg.name if cam_cfg else (camera_name or "Rack Cam").strip()
+    canon = cam_cfg.name if cam_cfg else (camera_name or sc.get_default_camera()).strip()
     if cam_cfg is None or not session_id:
         return []
 
@@ -1160,7 +1165,7 @@ def _load_owner_ref_jpegs(
         ]
         pick_pool = same_cam or other_cam
         for sp in reversed(pick_pool):
-            sp_cam = str(sp.get("camera") or camera or "Rack Cam")
+            sp_cam = str(sp.get("camera") or camera or sc.get_default_camera())
             ss, se = int(sp["startMs"]), int(sp["endMs"])
             t_mid = int(ss + (se - ss) * 0.45)
             try:
@@ -1250,7 +1255,7 @@ def identify_candidates_5frame_strip(
     client_override: Any = None,
 ) -> dict[str, Any]:
     """Label unclaimed verified lifts with a 5-frame JPEG strip + Dave owner refs via `gemini-flash-latest` (cached)."""
-    canon = (service._find_camera(camera_name).name if service._find_camera(camera_name) else camera_name) or "Rack Cam"
+    canon = (service._find_camera(camera_name).name if service._find_camera(camera_name) else camera_name) or sc.get_default_camera()
     labels = _load_strip_labels(service, session_id)
     results: list[dict[str, Any]] = []
     to_call: list[dict[str, Any]] = []
@@ -1533,7 +1538,7 @@ def _tiebreak_candidates_4fps_video(
     """Stage 3: escalate ONLY tied `is_owner` candidates to 4 fps 480p Gemini video rep check."""
     if len(candidates) < 2:
         return None
-    canon = (service._find_camera(camera).name if service._find_camera(camera) else camera) or "Rack Cam"
+    canon = (service._find_camera(camera).name if service._find_camera(camera) else camera) or sc.get_default_camera()
     m_at = missing.get("atMs")
     ordered = sorted(
         list(candidates),
@@ -1683,7 +1688,7 @@ def _cut_and_enqueue_set(
 ) -> bool:
     s_ms, e_ms = _pad_real_clip_bounds(
         service,
-        cams[0] if cams else "Rack Cam",
+        cams[0] if cams else sc.get_default_camera(),
         session_id,
         int(cand["startMs"]),
         int(cand["endMs"]),
@@ -1773,7 +1778,7 @@ def reconcile_session_missing_sets(
         ex_name = str(ex.get("exName") or ex_id).strip()
         ex_type = str(ex.get("exType") or "weight").strip()
         equip = str(ex.get("equip") or "").strip()
-        cams = [str(c).strip() for c in (ex.get("cams") or []) if str(c).strip()] or ["Rack Cam"]
+        cams = [str(c).strip() for c in (ex.get("cams") or []) if str(c).strip()] or [sc.get_default_camera()]
         working_strs: list[str] = []
         for st in ex.get("sets") or []:
             if not isinstance(st, dict):

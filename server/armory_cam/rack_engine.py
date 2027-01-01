@@ -1,0 +1,834 @@
+"""RackEngine (`RC` / `RA` / `RR`) versioned sidecar contracts & universal engine facade.
+
+Locks the three clean, versioned sidecar contracts shared by Armory Fit and RackClip:
+  - **RC (`clip.json`, `rackengine.clip.v1`)**: Clip segmentation, source/camera metadata,
+    media geometry, trim/unrack/rerack windows, lift context, and detection summary.
+  - **RA (`analytics.json`, `rackengine.analytics.v1`)**: Backward-compatible superset of
+    Armory Fit's `ClipAnalytics` v1 (`detectedReps`, per-rep `startSec`/`turnSec`/`endSec`/
+    `upSec`/`downSec`/`pauseSec`/`durSec`, `slowdownPct`, `unilateral`) plus optional
+    normalized `barPath[]` (`{t, x, y, conf, source}`).
+  - **RR (`load.json`, `rackengine.load.v1`)**: Optional read-only weight / plate / stack
+    load-reading seam (uses `station_config` bar tare weights; does NOT modify active
+    Weight Plate Detection WIP modules).
+
+All isolated RackClip session outputs persist through the 3-method `StorageAdapter`
+(`LocalDiskStore("S:/ArmoryCam/rackclip_sessions")` by default), keeping Step 3 Buddy
+Phone-Cam Web Beta completely separate from Dave's personal `S:\\ArmoryCam\\clips\\`.
+"""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+import math
+from pathlib import Path
+import re
+import time
+from typing import Any, Iterator, Sequence
+import uuid
+
+import cv2
+import numpy as np
+
+try:
+    from . import bar_tracker as bt
+    from . import clip_analytics as ca
+    from . import lift_detector as ld
+    from . import pose_backends as pb
+    from . import station_config as sc
+    from .storage_adapter import (
+        DEFAULT_RACKCLIP_SESSIONS_ROOT,
+        LocalDiskStore,
+        StorageAdapter,
+        save_json_object,
+    )
+except ImportError:
+    import bar_tracker as bt  # type: ignore[no-redef]
+    import clip_analytics as ca  # type: ignore[no-redef]
+    import lift_detector as ld  # type: ignore[no-redef]
+    import pose_backends as pb  # type: ignore[no-redef]
+    import station_config as sc  # type: ignore[no-redef]
+    from storage_adapter import (  # type: ignore[no-redef]
+        DEFAULT_RACKCLIP_SESSIONS_ROOT,
+        LocalDiskStore,
+        StorageAdapter,
+        save_json_object,
+    )
+
+CLIP_SCHEMA_ID = "rackengine.clip.v1"
+ANALYTICS_SCHEMA_ID = "rackengine.analytics.v1"
+LOAD_SCHEMA_ID = "rackengine.load.v1"
+SCHEMA_VERSION = 1
+
+VALID_SOURCE_KINDS = ("dvr", "phone_stream", "upload", "legacy")
+VALID_ANALYTICS_MODES = ("reps", "hold", "none")
+VALID_BAR_PATH_SOURCES = ("marker", "flow", "wrist", "hip", "bar_det")
+VALID_LOAD_STATUSES = ("ok", "shadow", "occluded", "unsupported", "pending")
+VALID_EQUIPMENT = ("bb", "smith", "cable", "machine", "db", "bw", "other")
+
+MAX_BAR_PATH_POINTS = 600
+
+
+def _sanitize_id(raw: str | None, prefix: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9_-]+", "_", str(raw or "").strip()).strip("_")
+    return cleaned or f"{prefix}_{uuid.uuid4().hex[:10]}"
+
+
+def _probe_video_geometry(video_path: Path) -> dict[str, Any]:
+    out = {"fps": 24.0, "width": 0, "height": 0, "durationSec": 0.0, "bytes": 0}
+    if not video_path.is_file():
+        return out
+    try:
+        out["bytes"] = int(video_path.stat().st_size)
+    except OSError:
+        pass
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        return out
+    try:
+        fps = float(cap.get(cv2.CAP_PROP_FPS) or 24.0)
+        if fps <= 1.0 or fps > 120.0:
+            fps = 24.0
+        w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+        h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+        nf = float(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0.0)
+        dur = (nf / fps) if (nf > 0 and fps > 0) else 0.0
+        out["fps"] = round(fps, 3)
+        out["width"] = w
+        out["height"] = h
+        out["durationSec"] = round(dur, 2)
+    finally:
+        cap.release()
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Normalized `barPath[]` helper (optional field on `RA` `analytics.json`)
+# ---------------------------------------------------------------------------
+
+def build_bar_path_samples(
+    times: Sequence[float] | np.ndarray,
+    xs_norm: Sequence[float] | np.ndarray,
+    ys_norm: Sequence[float] | np.ndarray,
+    *,
+    confs: Sequence[float] | np.ndarray | None = None,
+    source: str = "marker",
+    max_hz: float = 12.0,
+    max_points: int = MAX_BAR_PATH_POINTS,
+) -> list[dict[str, Any]]:
+    """Build compact, normalized `[0..1]` `barPath[]` samples capped at `<= max_points`."""
+    t_arr = np.asarray(times, dtype=np.float64)
+    x_arr = np.asarray(xs_norm, dtype=np.float64)
+    y_arr = np.asarray(ys_norm, dtype=np.float64)
+    n = min(len(t_arr), len(x_arr), len(y_arr))
+    if n == 0:
+        return []
+    c_arr = np.asarray(confs, dtype=np.float64) if confs is not None else None
+    src = source if source in VALID_BAR_PATH_SOURCES else "flow"
+
+    min_dt = (1.0 / max(1.0, float(max_hz))) if max_hz > 0 else 0.0
+    selected: list[int] = []
+    last_t = -1e9
+    for i in range(n):
+        tv = float(t_arr[i])
+        xv = float(x_arr[i])
+        yv = float(y_arr[i])
+        if not (math.isfinite(tv) and math.isfinite(xv) and math.isfinite(yv)):
+            continue
+        if tv - last_t >= min_dt - 1e-6 or i == n - 1:
+            selected.append(i)
+            last_t = tv
+
+    if len(selected) > max_points:
+        idxs = np.linspace(0, len(selected) - 1, max_points).round().astype(int)
+        selected = [selected[int(k)] for k in idxs]
+
+    out: list[dict[str, Any]] = []
+    for i in selected:
+        conf_v = float(c_arr[i]) if (c_arr is not None and i < len(c_arr) and math.isfinite(float(c_arr[i]))) else 1.0
+        out.append({
+            "t": round(max(0.0, float(t_arr[i])), 3),
+            "x": round(max(0.0, min(1.0, float(x_arr[i]))), 4),
+            "y": round(max(0.0, min(1.0, float(y_arr[i]))), 4),
+            "conf": round(max(0.0, min(1.0, conf_v)), 3),
+            "source": src,
+        })
+    return out
+
+
+def extract_bar_path_from_track(trk: dict[str, Any] | None) -> list[dict[str, Any]] | None:
+    """Convert a `bar_tracker.extract_equipment_track` dict into normalized `barPath[]` points."""
+    if not isinstance(trk, dict):
+        return None
+    times = trk.get("times")
+    roi = trk.get("roiNorm")
+    if times is None or roi is None or len(roi) != 4:
+        return None
+    x0, y0, x1, y1 = (float(roi[0]), float(roi[1]), float(roi[2]), float(roi[3]))
+    rw = max(1e-6, x1 - x0)
+    rh = max(1e-6, y1 - y0)
+
+    mx = trk.get("markerX")
+    my = trk.get("markerY")
+    roi_w = float(trk.get("roiW") or 0.0)
+    roi_h = float(trk.get("roiH") or 0.0)
+    if trk.get("markerUsed") and mx is not None and my is not None and roi_w > 0 and roi_h > 0:
+        xs = x0 + (np.asarray(mx, dtype=np.float64) / roi_w) * rw
+        ys = y0 + (np.asarray(my, dtype=np.float64) / roi_h) * rh
+        pts = build_bar_path_samples(times, xs, ys, source="marker")
+        return pts or None
+
+    y_sig = trk.get("yDetrend")
+    if y_sig is not None and roi_h > 0:
+        arr = np.asarray(y_sig, dtype=np.float64)
+        ys = (y0 + 0.5 * rh) + (arr / roi_h) * rh
+        xs = np.full(len(arr), x0 + 0.5 * rw, dtype=np.float64)
+        pts = build_bar_path_samples(times, xs, ys, confs=np.full(len(arr), 0.75), source="flow")
+        return pts or None
+    return None
+
+
+def extract_bar_path_from_pose(
+    pose_frames: Sequence[Any],
+    *,
+    channel: str = "wrist",
+) -> list[dict[str, Any]] | None:
+    """Build normalized `barPath[]` from `lift_detector.PoseFrame` sequence (Zero-ROI / phone cams)."""
+    ts: list[float] = []
+    xs: list[float] = []
+    ys: list[float] = []
+    confs: list[float] = []
+    use_wrist = channel == "wrist"
+    for pf in pose_frames:
+        if not getattr(pf, "present", False):
+            continue
+        if use_wrist:
+            wc = float(getattr(pf, "wrist_conf", 0.0) or 0.0)
+            if wc < 0.20:
+                continue
+            cx = float(getattr(pf, "torso_cx", 0.0) or getattr(pf, "cx", 0.5)) + float(getattr(pf, "wrist_to_sh_x", 0.0) or 0.0)
+            wy = float(getattr(pf, "wrist_y", 0.0) or 0.0)
+            if wy <= 0.0:
+                continue
+            ts.append(float(pf.t))
+            xs.append(cx)
+            ys.append(wy)
+            confs.append(wc)
+        else:
+            hy = float(getattr(pf, "hip_y", 0.0) or 0.0)
+            if hy <= 0.0:
+                continue
+            ts.append(float(pf.t))
+            xs.append(float(getattr(pf, "cx", 0.5) or 0.5))
+            ys.append(hy)
+            confs.append(0.85)
+    if len(ts) < 3:
+        return None
+    pts = build_bar_path_samples(ts, xs, ys, confs=confs, source=("wrist" if use_wrist else "hip"))
+    return pts or None
+
+
+# ---------------------------------------------------------------------------
+# Sidecar Builders (`RC`: clip.json, `RA`: analytics.json, `RR`: load.json)
+# ---------------------------------------------------------------------------
+
+def build_clip_sidecar(
+    *,
+    clip_id: str,
+    session_id: str,
+    file_name: str,
+    storage_key: str = "",
+    url: str = "",
+    source_kind: str = "dvr",
+    camera: str = "",
+    station: str | None = None,
+    zero_roi: bool = False,
+    pose_backend: str = "yolo11n-pose",
+    mime: str = "video/mp4",
+    bytes_size: int = 0,
+    fps: float = 24.0,
+    width: int = 0,
+    height: int = 0,
+    duration_sec: float = 0.0,
+    has_audio: bool = True,
+    start_ms: int | None = None,
+    end_ms: int | None = None,
+    trim_start_sec: float = 0.0,
+    trim_end_sec: float | None = None,
+    unrack_sec: float | None = None,
+    rerack_sec: float | None = None,
+    ex_id: str = "",
+    ex_name: str = "",
+    set_id: str | None = None,
+    logged_reps: int | float | None = None,
+    logged_weight_lb: float | None = None,
+    equipment: str = "other",
+    detector: str = "none",
+    confidence: float = 0.0,
+    rep_count: float = 0.0,
+    low_rep_verified: bool = False,
+    failed_attempt: bool = False,
+    is_hold: bool = False,
+    is_unilateral: bool = False,
+    analytics_key: str | None = None,
+    load_key: str | None = None,
+    created_at_ms: int | None = None,
+) -> dict[str, Any]:
+    """Assemble canonical `RC` (`clip.json`, `rackengine.clip.v1`) document."""
+    now_ms = int(created_at_ms if created_at_ms is not None else time.time() * 1000)
+    eff_dur = round(max(0.0, float(duration_sec)), 2)
+    eff_trim_s = round(max(0.0, float(trim_start_sec)), 2)
+    eff_trim_e = round(max(eff_trim_s, float(trim_end_sec if trim_end_sec is not None else eff_dur)), 2)
+    eff_kind = source_kind if source_kind in VALID_SOURCE_KINDS else "upload"
+    eff_eq = equipment if equipment in VALID_EQUIPMENT else "other"
+
+    return {
+        "schema": CLIP_SCHEMA_ID,
+        "v": SCHEMA_VERSION,
+        "module": "RC",
+        "clipId": str(clip_id),
+        "sessionId": str(session_id),
+        "createdAtMs": now_ms,
+        "source": {
+            "kind": eff_kind,
+            "camera": str(camera or ""),
+            "station": station,
+            "zeroRoi": bool(zero_roi),
+            "poseBackend": str(pose_backend or "yolo11n-pose"),
+        },
+        "media": {
+            "fileName": str(file_name),
+            "storageKey": str(storage_key or ""),
+            "url": str(url or ""),
+            "mime": str(mime or "video/mp4"),
+            "bytes": max(0, int(bytes_size)),
+            "fps": round(max(0.0, float(fps)), 3),
+            "width": max(0, int(width)),
+            "height": max(0, int(height)),
+            "durationSec": eff_dur,
+            "hasAudio": bool(has_audio),
+        },
+        "window": {
+            "startMs": int(start_ms) if start_ms is not None else None,
+            "endMs": int(end_ms) if end_ms is not None else None,
+            "trimStartSec": eff_trim_s,
+            "trimEndSec": eff_trim_e,
+            "unrackSec": round(float(unrack_sec), 2) if unrack_sec is not None else None,
+            "rerackSec": round(float(rerack_sec), 2) if rerack_sec is not None else None,
+        },
+        "lift": {
+            "exId": str(ex_id or ""),
+            "exName": str(ex_name or ""),
+            "setId": str(set_id) if set_id else None,
+            "loggedReps": int(round(float(logged_reps))) if (logged_reps is not None and float(logged_reps) > 0) else None,
+            "loggedWeightLb": round(float(logged_weight_lb), 2) if (logged_weight_lb is not None and float(logged_weight_lb) >= 0) else None,
+            "equipment": eff_eq,
+        },
+        "detection": {
+            "detector": str(detector or "none"),
+            "confidence": round(max(0.0, min(1.0, float(confidence))), 3),
+            "repCount": round(max(0.0, float(rep_count)), 2),
+            "lowRepVerified": bool(low_rep_verified),
+            "failedAttempt": bool(failed_attempt),
+            "isHold": bool(is_hold),
+            "isUnilateral": bool(is_unilateral),
+        },
+        "sidecars": {
+            "analyticsKey": analytics_key,
+            "loadKey": load_key,
+        },
+    }
+
+
+def build_analytics_sidecar(
+    base_analytics: dict[str, Any],
+    *,
+    clip_id: str | None = None,
+    pose_backend: str | None = None,
+    bar_path: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Wrap/upgrade a `clip_analytics` v1 payload into locked `RA` (`analytics.json`, `rackengine.analytics.v1`)."""
+    doc = dict(base_analytics)
+    doc["schema"] = ANALYTICS_SCHEMA_ID
+    doc["v"] = int(doc.get("v") or SCHEMA_VERSION)
+    doc["module"] = "RA"
+    if clip_id is not None:
+        doc["clipId"] = str(clip_id)
+    if pose_backend is not None:
+        doc["poseBackend"] = str(pose_backend)
+    if bar_path:
+        doc["barPath"] = list(bar_path)
+    return doc
+
+
+def build_load_sidecar(
+    *,
+    clip_id: str,
+    status: str = "pending",
+    station: str | None = None,
+    equipment: str = "other",
+    unit: str = "lb",
+    bar_tare_lb: float | None = None,
+    plates_per_side_lb: Sequence[float] | None = None,
+    total_lb: float | None = None,
+    raw_lb: float | None = None,
+    confidence: float = 0.0,
+    method: str = "none",
+    read_only: bool = True,
+    logged_weight_lb: float | None = None,
+    notes: Sequence[str] = (),
+    stations_path: str | Path | None = None,
+    analyzed_at_ms: int | None = None,
+) -> dict[str, Any]:
+    """Assemble canonical `RR` (`load.json`, `rackengine.load.v1`) optional weight-reader seam."""
+    eff_status = status if status in VALID_LOAD_STATUSES else "pending"
+    eff_eq = equipment if equipment in VALID_EQUIPMENT else "other"
+    if bar_tare_lb is None:
+        tare_key = station or eff_eq
+        eff_tare = sc.get_bar_tare_lb(tare_key, default=0.0, path=stations_path)
+    else:
+        eff_tare = max(0.0, float(bar_tare_lb))
+
+    plates = [round(float(p), 2) for p in (plates_per_side_lb or []) if float(p) > 0]
+    eff_total = round(float(total_lb), 2) if total_lb is not None else None
+    if eff_total is None and plates and eff_eq in ("bb", "smith"):
+        eff_total = round(eff_tare + 2.0 * sum(plates), 2)
+
+    delta_lb: float | None = None
+    mismatch = False
+    if eff_total is not None and logged_weight_lb is not None and float(logged_weight_lb) > 0:
+        delta_lb = round(eff_total - float(logged_weight_lb), 2)
+        mismatch = abs(delta_lb) >= 1.0 and float(confidence) >= 0.92 and eff_status == "ok"
+
+    return {
+        "schema": LOAD_SCHEMA_ID,
+        "v": SCHEMA_VERSION,
+        "module": "RR",
+        "clipId": str(clip_id),
+        "analyzedAtMs": int(analyzed_at_ms if analyzed_at_ms is not None else time.time() * 1000),
+        "status": eff_status,
+        "readOnly": bool(read_only),
+        "station": station,
+        "equipment": eff_eq,
+        "unit": str(unit or "lb"),
+        "barTareLb": round(eff_tare, 2),
+        "platesPerSideLb": plates,
+        "totalLb": eff_total,
+        "rawLb": round(float(raw_lb), 2) if raw_lb is not None else None,
+        "confidence": round(max(0.0, min(1.0, float(confidence))), 3),
+        "method": str(method or "none"),
+        "loggedWeightLb": round(float(logged_weight_lb), 2) if logged_weight_lb is not None else None,
+        "mismatchDeltaLb": delta_lb,
+        "mismatchFlag": bool(mismatch),
+        "notes": [str(n) for n in notes if str(n).strip()],
+    }
+
+
+def from_plate_reader_result(
+    clip_id: str,
+    reader_result: dict[str, Any] | None,
+    *,
+    logged_weight_lb: float | None = None,
+    stations_path: str | Path | None = None,
+) -> dict[str, Any] | None:
+    """Adapt an existing `plate_reader` dict into a `rackengine.load.v1` sidecar without modifying `plate_reader.py`."""
+    if not isinstance(reader_result, dict):
+        return None
+    station = reader_result.get("station")
+    st_low = str(station or "").lower()
+    eq = "cable" if "cable" in st_low else ("machine" if "marcy" in st_low else ("smith" if "smith" in st_low else ("bb" if "barbell" in st_low else "other")))
+    ok = bool(reader_result.get("ok"))
+    shadow = bool(reader_result.get("shadow")) or (reader_result.get("notify") is False and ok)
+    status = "shadow" if shadow else ("ok" if ok else ("occluded" if "occlud" in str(reader_result.get("reason", "")).lower() else "unsupported"))
+    notes = [str(reader_result["reason"])] if reader_result.get("reason") else []
+    return build_load_sidecar(
+        clip_id=clip_id,
+        status=status,
+        station=str(station) if station else None,
+        equipment=eq,
+        total_lb=reader_result.get("weightLb") if reader_result.get("weightLb") is not None else reader_result.get("weight_lb"),
+        raw_lb=reader_result.get("rawLb") if reader_result.get("rawLb") is not None else reader_result.get("raw_lb"),
+        confidence=float(reader_result.get("confidence") or 0.0),
+        method=str(reader_result.get("method") or (f"{st_low}_ruler" if st_low else "plate_reader")),
+        read_only=True,
+        logged_weight_lb=logged_weight_lb,
+        notes=notes,
+        stations_path=stations_path,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Strict Sidecar Validators (`(ok, errors)`)
+# ---------------------------------------------------------------------------
+
+def validate_clip_sidecar(doc: Any) -> tuple[bool, list[str]]:
+    errs: list[str] = []
+    if not isinstance(doc, dict):
+        return False, ["clip.json must be a JSON object"]
+    if doc.get("schema") != CLIP_SCHEMA_ID:
+        errs.append(f"schema must be {CLIP_SCHEMA_ID!r}")
+    if doc.get("v") != SCHEMA_VERSION:
+        errs.append(f"v must be {SCHEMA_VERSION}")
+    if doc.get("module") != "RC":
+        errs.append("module must be 'RC'")
+    if not str(doc.get("clipId") or "").strip():
+        errs.append("clipId is required")
+    if not str(doc.get("sessionId") or "").strip():
+        errs.append("sessionId is required")
+    src = doc.get("source")
+    if not isinstance(src, dict) or src.get("kind") not in VALID_SOURCE_KINDS:
+        errs.append(f"source.kind must be one of {VALID_SOURCE_KINDS}")
+    media = doc.get("media")
+    if not isinstance(media, dict) or not str(media.get("fileName") or "").strip():
+        errs.append("media.fileName is required")
+    win = doc.get("window")
+    if not isinstance(win, dict):
+        errs.append("window object is required")
+    else:
+        ts = win.get("trimStartSec")
+        te = win.get("trimEndSec")
+        if not isinstance(ts, (int, float)) or not isinstance(te, (int, float)) or float(te) < float(ts):
+            errs.append("window.trimEndSec must be >= window.trimStartSec")
+    det = doc.get("detection")
+    if not isinstance(det, dict):
+        errs.append("detection object is required")
+    return len(errs) == 0, errs
+
+
+def validate_analytics_sidecar(doc: Any) -> tuple[bool, list[str]]:
+    errs: list[str] = []
+    if not isinstance(doc, dict):
+        return False, ["analytics.json must be a JSON object"]
+    if doc.get("schema") not in (None, ANALYTICS_SCHEMA_ID):
+        errs.append(f"schema must be {ANALYTICS_SCHEMA_ID!r} (or omitted for legacy v1)")
+    if not isinstance(doc.get("v"), int) or int(doc["v"]) < 1:
+        errs.append("v must be an integer >= 1")
+    if doc.get("mode") not in VALID_ANALYTICS_MODES:
+        errs.append(f"mode must be one of {VALID_ANALYTICS_MODES}")
+    if not isinstance(doc.get("detectedReps"), int) or int(doc["detectedReps"]) < 0:
+        errs.append("detectedReps must be an integer >= 0")
+    reps = doc.get("reps")
+    if not isinstance(reps, list):
+        errs.append("reps must be a list")
+    else:
+        for idx, r in enumerate(reps):
+            if not isinstance(r, dict):
+                errs.append(f"reps[{idx}] must be an object")
+                continue
+            for k in ("n", "startSec", "turnSec", "endSec", "durSec", "upSec", "downSec", "pauseSec"):
+                if not isinstance(r.get(k), (int, float)):
+                    errs.append(f"reps[{idx}].{k} must be numeric")
+    bp = doc.get("barPath")
+    if bp is not None:
+        if not isinstance(bp, list):
+            errs.append("barPath must be a list when provided")
+        else:
+            for idx, pt in enumerate(bp[:50]):
+                if not isinstance(pt, dict):
+                    errs.append(f"barPath[{idx}] must be an object")
+                    continue
+                for k in ("t", "x", "y", "conf"):
+                    if not isinstance(pt.get(k), (int, float)):
+                        errs.append(f"barPath[{idx}].{k} must be numeric")
+                if isinstance(pt.get("x"), (int, float)) and not (0.0 <= float(pt["x"]) <= 1.0):
+                    errs.append(f"barPath[{idx}].x must be in [0, 1]")
+                if isinstance(pt.get("y"), (int, float)) and not (0.0 <= float(pt["y"]) <= 1.0):
+                    errs.append(f"barPath[{idx}].y must be in [0, 1]")
+                if pt.get("source") not in VALID_BAR_PATH_SOURCES:
+                    errs.append(f"barPath[{idx}].source invalid: {pt.get('source')!r}")
+    return len(errs) == 0, errs
+
+
+def validate_load_sidecar(doc: Any) -> tuple[bool, list[str]]:
+    errs: list[str] = []
+    if not isinstance(doc, dict):
+        return False, ["load.json must be a JSON object"]
+    if doc.get("schema") != LOAD_SCHEMA_ID:
+        errs.append(f"schema must be {LOAD_SCHEMA_ID!r}")
+    if doc.get("v") != SCHEMA_VERSION:
+        errs.append(f"v must be {SCHEMA_VERSION}")
+    if doc.get("module") != "RR":
+        errs.append("module must be 'RR'")
+    if not str(doc.get("clipId") or "").strip():
+        errs.append("clipId is required")
+    if doc.get("status") not in VALID_LOAD_STATUSES:
+        errs.append(f"status must be one of {VALID_LOAD_STATUSES}")
+    if doc.get("equipment") not in VALID_EQUIPMENT:
+        errs.append(f"equipment must be one of {VALID_EQUIPMENT}")
+    if not isinstance(doc.get("barTareLb"), (int, float)) or float(doc["barTareLb"]) < 0:
+        errs.append("barTareLb must be numeric >= 0")
+    if not isinstance(doc.get("platesPerSideLb"), list):
+        errs.append("platesPerSideLb must be a list")
+    return len(errs) == 0, errs
+
+
+def get_schema_descriptors() -> dict[str, Any]:
+    """Return machine-readable contract metadata for `/api/clips/rackengine/schemas`."""
+    return {
+        "engine": "RackEngine",
+        "version": SCHEMA_VERSION,
+        "modules": {
+            "RC": {"name": "RackClip", "file": "clip.json", "schema": CLIP_SCHEMA_ID},
+            "RA": {"name": "RackAnalytics", "file": "analytics.json", "schema": ANALYTICS_SCHEMA_ID},
+            "RR": {"name": "RackReader", "file": "load.json", "schema": LOAD_SCHEMA_ID, "optional": True},
+        },
+        "enums": {
+            "sourceKind": list(VALID_SOURCE_KINDS),
+            "analyticsMode": list(VALID_ANALYTICS_MODES),
+            "barPathSource": list(VALID_BAR_PATH_SOURCES),
+            "loadStatus": list(VALID_LOAD_STATUSES),
+            "equipment": list(VALID_EQUIPMENT),
+        },
+        "storageAdapter": {
+            "methods": ["save_file", "get_url", "delete_file"],
+            "defaultRoot": str(DEFAULT_RACKCLIP_SESSIONS_ROOT),
+            "keyLayout": "sessions/<sessionId>/<clipId>/{clip.mp4,clip.json,analytics.json,load.json}",
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
+# RackEngine Facade (isolated pose backend + station config + StorageAdapter)
+# ---------------------------------------------------------------------------
+
+class RackEngine:
+    """Universal auto-clip & kinematics facade decoupled from Dave's personal `clips/` store."""
+
+    def __init__(
+        self,
+        *,
+        storage: StorageAdapter | None = None,
+        pose_backend: str | Path | None = None,
+        stations_path: str | Path | None = None,
+    ) -> None:
+        self.storage: StorageAdapter = storage if storage is not None else LocalDiskStore()
+        self.pose_backend_spec = pb.normalize_backend_name(pose_backend)
+        self.stations_path = Path(stations_path) if stations_path is not None else None
+
+    @contextmanager
+    def _activate_pose_backend(self, backend_spec: str | Path | None = None) -> Iterator[pb.PoseBackend]:
+        """Temporarily bind `lift_detector` & `bar_tracker` to `backend_spec` without leaking global state."""
+        spec_name = pb.normalize_backend_name(backend_spec or self.pose_backend_spec)
+        with ca._POSE_EXEC_LOCK:
+            backend = pb.get_pose_backend(spec_name)
+            orig_ld_get = ld.get_pose_model
+            orig_bt_get = bt._get_pose_veto_model
+            dev = "cuda:0" if "cuda" in backend.provider.lower() else "cpu"
+            ld.get_pose_model = lambda model_path=None: backend  # type: ignore[assignment]
+            bt._get_pose_veto_model = lambda: (backend, dev)  # type: ignore[assignment]
+            try:
+                yield backend
+            finally:
+                ld.get_pose_model = orig_ld_get  # type: ignore[assignment]
+                bt._get_pose_veto_model = orig_bt_get  # type: ignore[assignment]
+
+    def analyze_clip(
+        self,
+        video_path: str | Path,
+        *,
+        clip_id: str | None = None,
+        session_id: str = "standalone",
+        source_kind: str = "upload",
+        camera: str = "",
+        ex_id: str = "",
+        ex_name: str = "",
+        ex_type: str = "",
+        equipment: str = "other",
+        set_id: str | None = None,
+        logged_reps: float | int | None = None,
+        logged_weight_lb: float | None = None,
+        zero_roi: bool = False,
+        pose_backend: str | Path | None = None,
+        include_bar_path: bool = True,
+        include_load_seam: bool = False,
+        persist: bool = False,
+        copy_video_to_store: bool = False,
+    ) -> dict[str, Any]:
+        """Analyze one clip through `RackEngine` (`RC` + `RA` + optional `RR`) with zero mutation to `clips/`."""
+        p = Path(video_path)
+        if not p.is_file():
+            raise FileNotFoundError(f"Clip video not found: {p}")
+
+        eff_clip_id = _sanitize_id(clip_id or p.stem, "rc")
+        eff_sess_id = _sanitize_id(session_id, "sess")
+        eff_backend = pb.normalize_backend_name(pose_backend or self.pose_backend_spec)
+        geom = _probe_video_geometry(p)
+        eff_cam = "" if zero_roi else str(camera or "")
+        station = None if zero_roi else sc.resolve_station_for_camera(
+            eff_cam,
+            ex_id=ex_id,
+            ex_name=ex_name,
+            equip=equipment,
+            mode="analytics",
+            path=self.stations_path,
+        )
+
+        bar_path: list[dict[str, Any]] | None = None
+        cal_profile: dict[str, Any] | None = None
+        if not zero_roi:
+            profs = ca._load_profiles_map()
+            cal_profile = ca._lookup_cal_profile(profs, ex_id, ex_name, eff_cam)
+
+        with self._activate_pose_backend(eff_backend):
+            raw_analytics = ca.analyze_clip_file(
+                p,
+                ex_id=ex_id,
+                ex_name=ex_name,
+                camera=eff_cam,
+                ex_type=ex_type,
+                logged_reps=float(logged_reps) if logged_reps is not None else None,
+                cal_profile=cal_profile,
+            )
+            if raw_analytics is None:
+                raw_analytics = ca.summarize_reps_payload(
+                    [],
+                    clip_path=p,
+                    clip_dur_sec=geom["durationSec"],
+                    ex_id=ex_id,
+                    ex_name=ex_name,
+                    camera=eff_cam,
+                    method="none",
+                    confidence=0.0,
+                    logged_reps=float(logged_reps) if logged_reps is not None else None,
+                )
+
+            if include_bar_path:
+                meth = str(raw_analytics.get("method") or "")
+                if station and meth.startswith("bar_tracker:"):
+                    try:
+                        trk = bt.extract_equipment_track(
+                            p,
+                            station,
+                            min_reps=1.0 if int(raw_analytics.get("detectedReps") or 0) <= 2 else 2.0,
+                            use_nvdec=True,
+                        )
+                        bar_path = extract_bar_path_from_track(trk)
+                    except Exception:
+                        bar_path = None
+                if bar_path is None and geom["durationSec"] > 0.4:
+                    try:
+                        pf, _times = ca._read_pose_frames(p, sample_hz=6.0, cal_profile=cal_profile)
+                        bar_path = extract_bar_path_from_pose(pf, channel="wrist") or extract_bar_path_from_pose(pf, channel="hip")
+                    except Exception:
+                        bar_path = None
+
+        analytics_doc = build_analytics_sidecar(
+            raw_analytics,
+            clip_id=eff_clip_id,
+            pose_backend=eff_backend,
+            bar_path=bar_path,
+        )
+
+        load_doc: dict[str, Any] | None = None
+        if include_load_seam:
+            load_doc = build_load_sidecar(
+                clip_id=eff_clip_id,
+                status="pending",
+                station=station,
+                equipment=equipment,
+                logged_weight_lb=logged_weight_lb,
+                stations_path=self.stations_path,
+            )
+
+        clip_doc = build_clip_sidecar(
+            clip_id=eff_clip_id,
+            session_id=eff_sess_id,
+            file_name=p.name,
+            source_kind=source_kind,
+            camera=eff_cam,
+            station=station,
+            zero_roi=zero_roi,
+            pose_backend=eff_backend,
+            bytes_size=geom["bytes"],
+            fps=geom["fps"],
+            width=geom["width"],
+            height=geom["height"],
+            duration_sec=geom["durationSec"],
+            unrack_sec=analytics_doc.get("firstRepStartSec"),
+            rerack_sec=analytics_doc.get("lastRepEndSec"),
+            ex_id=str(analytics_doc.get("exId") or ex_id),
+            ex_name=ex_name,
+            set_id=set_id,
+            logged_reps=logged_reps,
+            logged_weight_lb=logged_weight_lb,
+            equipment=equipment,
+            detector=str(analytics_doc.get("method") or "none"),
+            confidence=float(analytics_doc.get("confidence") or 0.0),
+            rep_count=float(analytics_doc.get("detectedReps") or 0.0),
+            low_rep_verified=(1 <= int(analytics_doc.get("detectedReps") or 0) <= 2),
+            is_hold=(analytics_doc.get("mode") == "hold"),
+            is_unilateral=bool(analytics_doc.get("unilateral")),
+        )
+
+        urls: dict[str, str] = {}
+        if persist:
+            urls = self.save_sidecars(
+                eff_sess_id,
+                eff_clip_id,
+                clip_doc=clip_doc,
+                analytics_doc=analytics_doc,
+                load_doc=load_doc,
+                video_path=(p if copy_video_to_store else None),
+            )
+
+        return {
+            "clip": clip_doc,
+            "analytics": analytics_doc,
+            "load": load_doc,
+            "urls": urls,
+        }
+
+    def save_sidecars(
+        self,
+        session_id: str,
+        clip_id: str,
+        *,
+        clip_doc: dict[str, Any],
+        analytics_doc: dict[str, Any] | None = None,
+        load_doc: dict[str, Any] | None = None,
+        video_path: str | Path | None = None,
+    ) -> dict[str, str]:
+        """Persist `clip.mp4` (optional) + `clip.json` / `analytics.json` / `load.json` via `StorageAdapter`."""
+        sid = _sanitize_id(session_id, "sess")
+        cid = _sanitize_id(clip_id, "rc")
+        prefix = f"sessions/{sid}/{cid}"
+        urls: dict[str, str] = {}
+
+        if video_path is not None:
+            vkey = self.storage.save_file(f"{prefix}/clip.mp4", Path(video_path), content_type="video/mp4")
+            vurl = self.storage.get_url(vkey)
+            clip_doc.setdefault("media", {})["storageKey"] = vkey
+            clip_doc["media"]["url"] = vurl
+            urls["video"] = vurl
+
+        if analytics_doc is not None:
+            ok_a, errs_a = validate_analytics_sidecar(analytics_doc)
+            if not ok_a:
+                raise ValueError(f"Invalid analytics.json: {'; '.join(errs_a)}")
+            akey = save_json_object(self.storage, f"{prefix}/analytics.json", analytics_doc)
+            clip_doc.setdefault("sidecars", {})["analyticsKey"] = akey
+            urls["analytics"] = self.storage.get_url(akey)
+
+        if load_doc is not None:
+            ok_l, errs_l = validate_load_sidecar(load_doc)
+            if not ok_l:
+                raise ValueError(f"Invalid load.json: {'; '.join(errs_l)}")
+            lkey = save_json_object(self.storage, f"{prefix}/load.json", load_doc)
+            clip_doc.setdefault("sidecars", {})["loadKey"] = lkey
+            urls["load"] = self.storage.get_url(lkey)
+
+        ok_c, errs_c = validate_clip_sidecar(clip_doc)
+        if not ok_c:
+            raise ValueError(f"Invalid clip.json: {'; '.join(errs_c)}")
+        ckey = save_json_object(self.storage, f"{prefix}/clip.json", clip_doc)
+        urls["clip"] = self.storage.get_url(ckey)
+        return urls
+
+    def delete_clip_artifacts(self, session_id: str, clip_id: str) -> dict[str, bool]:
+        """Delete all persisted artifacts for `(session_id, clip_id)` through `StorageAdapter`."""
+        sid = _sanitize_id(session_id, "sess")
+        cid = _sanitize_id(clip_id, "rc")
+        prefix = f"sessions/{sid}/{cid}"
+        return {
+            name: self.storage.delete_file(f"{prefix}/{name}")
+            for name in ("clip.mp4", "clip.json", "analytics.json", "load.json")
+        }
