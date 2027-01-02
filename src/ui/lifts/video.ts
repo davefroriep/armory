@@ -1,5 +1,6 @@
 import { active } from '../../lifts/active';
 import { findPrComparisonClip } from '../../lifts/calc';
+import { resolveCompareRepWindow } from '../../lifts/compare';
 import {
   gymCam, type GymCamPreviewResult, type GymCamSavedClip, type GymCamTapeFrame, type GymCamTimeline,
 } from '../../lifts/gymCam';
@@ -2872,7 +2873,7 @@ export function castCompareToWallboard(
 export async function openCompareVideoSheet(
   leftInit: VideoMeta,
   rightInit: VideoMeta,
-  ctx?: { exName?: string; leftSubtitle?: string; rightBadge?: string; initialRepIdx?: number },
+  ctx?: { exName?: string; leftSubtitle?: string; rightBadge?: string; initialRepIdx?: number; initialRepKey?: string },
 ): Promise<void> {
   const ex = lifts.exOrStub(leftInit.exId);
   const exName = ctx?.exName || ex.name;
@@ -2912,8 +2913,12 @@ export async function openCompareVideoSheet(
   let hasAnchor = false;
   let anchorA = Math.max(0, leftInit.trimStartSec ?? 0);
   let anchorB = Math.max(0, rightInit.trimStartSec ?? 0);
+  let repEndA: number | null = null;
+  let repEndB: number | null = null;
   let activeRepKey: string | null = null;
-  let pendingInitRep: number | null = ctx?.initialRepIdx != null && Number.isFinite(ctx.initialRepIdx) ? Math.max(0, Math.round(ctx.initialRepIdx)) : null;
+  let pendingInitRepKey: string | null = ctx?.initialRepKey
+    ? ctx.initialRepKey
+    : (ctx?.initialRepIdx != null && Number.isFinite(ctx.initialRepIdx) ? String(Math.max(0, Math.round(ctx.initialRepIdx))) : null);
   let autoSyncedFirstRep = false;
   let metaLoadedA = false;
   let metaLoadedB = false;
@@ -3118,6 +3123,8 @@ export async function openCompareVideoSheet(
     const te = rightMeta.trimEndSec;
     return te != null && te > t0B() + 0.05 ? Math.min(d > 0 ? d : te, te) : d;
   };
+  const stopEndA = (): number => (repEndA != null ? Math.min(t1A() || repEndA, repEndA) : t1A());
+  const stopEndB = (): number => (repEndB != null ? Math.min(t1B() || repEndB, repEndB) : t1B());
   const isAtEnd = (v: HTMLVideoElement, endSec: number): boolean =>
     endSec > 0.1 && (v.ended || (v.currentTime || 0) >= endSec - 0.08);
 
@@ -3130,7 +3137,9 @@ export async function openCompareVideoSheet(
       repRowEl.innerHTML = '';
       return;
     }
-    const pills: string[] = [];
+    const pills: string[] = [
+      `<button class="cmp-rp${activeRepKey === 'full' ? ' on' : ''}" type="button" data-crep="full">Full</button>`,
+    ];
     for (let i = 0; i < maxN; i++) {
       const k = String(i);
       const isLast = i === maxN - 1 && maxN >= 2 && rA.length === rB.length;
@@ -3146,29 +3155,36 @@ export async function openCompareVideoSheet(
   const jumpToRepSync = (key: string, pushTv = true): void => {
     const rA = repsOf(leftInit);
     const rB = repsOf(rightMeta);
-    if (!rA.length && !rB.length) return;
+    if (key !== 'full' && !rA.length && !rB.length) return;
     pauseAll();
-    const isLast = key === 'last';
-    const idx = isLast ? -1 : Math.max(0, Number(key) || 0);
-    const repA = isLast ? rA[rA.length - 1] : rA[Math.min(idx, Math.max(0, rA.length - 1))];
-    const repB = isLast ? rB[rB.length - 1] : rB[Math.min(idx, Math.max(0, rB.length - 1))];
     const dA = durOf(vidA, leftInit.durationSec);
     const dB = durOf(vidB, rightMeta.durationSec);
-    const targetA = repA ? clamp(Math.max(0, repA.startSec - 0.12), 0, Math.max(0, dA > 0 ? dA - 0.04 : repA.startSec)) : t0A();
-    const targetB = repB ? clamp(Math.max(0, repB.startSec - 0.12), 0, Math.max(0, dB > 0 ? dB - 0.04 : repB.startSec)) : t0B();
-    if (dA > 0) vidA.currentTime = roundMs(targetA);
-    if (dB > 0) vidB.currentTime = roundMs(targetB);
-    anchorA = roundMs(targetA);
-    anchorB = roundMs(targetB);
+    const win = resolveCompareRepWindow({
+      repsA: rA,
+      repsB: rB,
+      key,
+      trimStartA: t0A(),
+      trimEndA: t1A() || dA,
+      trimStartB: t0B(),
+      trimEndB: t1B() || dB,
+    });
+    if (dA > 0) vidA.currentTime = roundMs(win.a.startSec);
+    if (dB > 0) vidB.currentTime = roundMs(win.b.startSec);
+    anchorA = roundMs(win.a.startSec);
+    anchorB = roundMs(win.b.startSec);
+    repEndA = win.a.endSec;
+    repEndB = win.b.endSec;
     hasAnchor = true;
     focus = 'both';
-    activeRepKey = key;
+    activeRepKey = win.key;
     renderRepJumpBar();
     syncUi();
-    if (repA && repB) {
-      const diff = repA.upSec - repB.upSec;
-      const lbl = isLast ? `R${repA.n} vs R${repB.n}` : `R${idx + 1}`;
-      statusEl.textContent = `${lbl} · ${repA.upSec.toFixed(2)}s vs ${repB.upSec.toFixed(2)}s (${diff > 0 ? '+' : ''}${diff.toFixed(2)}s)`;
+    if (win.key === 'full') {
+      statusEl.textContent = 'Full set · tap video to play';
+    } else if (win.a.rep && win.b.rep) {
+      const diff = win.a.rep.upSec - win.b.rep.upSec;
+      const lbl = win.key === 'last' ? `R${win.a.rep.n} vs R${win.b.rep.n}` : `R${(Number(win.key) || 0) + 1}`;
+      statusEl.textContent = `${lbl} (1 rep) · ${win.a.rep.upSec.toFixed(2)}s vs ${win.b.rep.upSec.toFixed(2)}s (${diff > 0 ? '+' : ''}${diff.toFixed(2)}s)`;
     }
     if (pushTv && tvLive) pushTvState(true);
   };
@@ -3246,9 +3262,9 @@ export async function openCompareVideoSheet(
       rightTitle: rInfo.title,
       rightSubtitle: rInfo.sub,
       trimStartA: t0A(),
-      trimEndA: t1A(),
+      trimEndA: stopEndA(),
       trimStartB: t0B(),
-      trimEndB: t1B(),
+      trimEndB: stopEndB(),
       anchorA: paused ? curA : (hasAnchor ? anchorA : curA),
       anchorB: paused ? curB : (hasAnchor ? anchorB : curB),
       paused,
@@ -3278,17 +3294,37 @@ export async function openCompareVideoSheet(
     const tick = (): void => {
       rafId = 0;
       if (closed) return;
-      if (focus === 'both' && !vidA.paused && !vidB.paused) {
-        const eA = t1A();
-        const eB = t1B();
-        if ((eA > 0.1 && vidA.currentTime >= eA - 0.04) || (eB > 0.1 && vidB.currentTime >= eB - 0.04)) {
-          // Stop cleanly at end — never loop.
+      if (focus === 'both' && (!vidA.paused || !vidB.paused)) {
+        const eA = stopEndA();
+        const eB = stopEndB();
+        const hasRepCap = repEndA != null || repEndB != null;
+        if (hasRepCap) {
+          // Strict 1-rep mode: each pane freezes cleanly on its own rep finish without bleeding into Rep N+1.
+          if (!vidA.paused && eA > 0.1 && vidA.currentTime >= eA - 0.04) {
+            vidA.pause();
+            vidA.currentTime = roundMs(eA);
+            vidA.playbackRate = speed;
+            vidB.playbackRate = speed;
+          }
+          if (!vidB.paused && eB > 0.1 && vidB.currentTime >= eB - 0.04) {
+            vidB.pause();
+            vidB.currentTime = roundMs(eB);
+            vidB.playbackRate = speed;
+            vidA.playbackRate = speed;
+          }
+          if (vidA.paused && vidB.paused) {
+            pauseAll();
+            if (tvLive) pushTvState(true);
+            return;
+          }
+        } else if ((eA > 0.1 && vidA.currentTime >= eA - 0.04) || (eB > 0.1 && vidB.currentTime >= eB - 0.04)) {
+          // Full-set mode: stop cleanly at end — never loop.
           pauseAll();
           if (tvLive) pushTvState(true);
           return;
         }
         const dB = durOf(vidB, rightMeta.durationSec);
-        if (dB > 0 && !vidA.seeking && !vidB.seeking) {
+        if (!vidA.paused && !vidB.paused && dB > 0 && !vidA.seeking && !vidB.seeking) {
           const drift = (vidB.currentTime - anchorB) - (vidA.currentTime - anchorA);
           const nowMs = performance.now();
           if (Math.abs(drift) > 0.35 && nowMs - lastDriftNudgeMs > 600) {
@@ -3304,14 +3340,14 @@ export async function openCompareVideoSheet(
         }
       } else {
         if (focus === 'left' && !vidA.paused) {
-          const eA = t1A();
+          const eA = stopEndA();
           if (eA > 0.1 && vidA.currentTime >= eA - 0.04) {
             pauseAll();
             return;
           }
         }
         if (focus === 'right' && !vidB.paused) {
-          const eB = t1B();
+          const eB = stopEndB();
           if (eB > 0.1 && vidB.currentTime >= eB - 0.04) {
             pauseAll();
             return;
@@ -3358,10 +3394,11 @@ export async function openCompareVideoSheet(
       dualPlayGen++;
       wantDualPlay = false;
       vidB.pause();
-      const eA = t1A();
+      const eA = stopEndA();
       if (isAtEnd(vidA, eA)) {
         const dA = durOf(vidA, leftInit.durationSec);
-        if (dA > 0) vidA.currentTime = clamp(t0A(), 0, Math.max(0, dA - 0.04));
+        const startA = repEndA != null && hasAnchor ? anchorA : t0A();
+        if (dA > 0) vidA.currentTime = clamp(startA, 0, Math.max(0, dA - 0.04));
       }
       void vidA.play().catch(() => {});
       startRaf();
@@ -3370,10 +3407,11 @@ export async function openCompareVideoSheet(
       dualPlayGen++;
       wantDualPlay = false;
       vidA.pause();
-      const eB = t1B();
+      const eB = stopEndB();
       if (isAtEnd(vidB, eB)) {
         const dB = durOf(vidB, rightMeta.durationSec);
-        if (dB > 0) vidB.currentTime = clamp(t0B(), 0, Math.max(0, dB - 0.04));
+        const startB = repEndB != null && hasAnchor ? anchorB : t0B();
+        if (dB > 0) vidB.currentTime = clamp(startB, 0, Math.max(0, dB - 0.04));
       }
       void vidB.play().catch(() => {});
       startRaf();
@@ -3381,8 +3419,8 @@ export async function openCompareVideoSheet(
     } else {
       const dA = durOf(vidA, leftInit.durationSec);
       const dB = durOf(vidB, rightMeta.durationSec);
-      const eA = t1A();
-      const eB = t1B();
+      const eA = stopEndA();
+      const eB = stopEndB();
       if (isAtEnd(vidA, eA) || isAtEnd(vidB, eB)) {
         const startA = hasAnchor ? anchorA : t0A();
         const startB = hasAnchor ? anchorB : t0B();
@@ -3409,9 +3447,9 @@ export async function openCompareVideoSheet(
 
   const maybeInitialRepAlign = (): void => {
     if (!metaLoadedA || !metaLoadedB) return;
-    if (pendingInitRep != null) {
-      const k = String(pendingInitRep);
-      pendingInitRep = null;
+    if (pendingInitRepKey != null) {
+      const k = pendingInitRepKey;
+      pendingInitRepKey = null;
       autoSyncedFirstRep = true;
       jumpToRepSync(k, false);
       return;
@@ -3507,6 +3545,9 @@ export async function openCompareVideoSheet(
     vidB.pause();
     stopRaf();
     focus = 'left';
+    activeRepKey = null;
+    repEndA = null;
+    repEndB = null;
     const dA = durOf(vidA, leftInit.durationSec);
     const tgt = clamp(Number(rangeA.value) || 0, 0, Math.max(0, dA - 0.02));
     if (dA > 0) vidA.currentTime = tgt;
@@ -3532,6 +3573,9 @@ export async function openCompareVideoSheet(
     vidB.pause();
     stopRaf();
     focus = 'right';
+    activeRepKey = null;
+    repEndA = null;
+    repEndB = null;
     const dB = durOf(vidB, rightMeta.durationSec);
     const tgt = clamp(Number(rangeB.value) || 0, 0, Math.max(0, dB - 0.02));
     if (dB > 0) vidB.currentTime = tgt;
@@ -3593,6 +3637,8 @@ export async function openCompareVideoSheet(
     hasAnchor = false;
     autoSyncedFirstRep = false;
     activeRepKey = null;
+    repEndA = null;
+    repEndB = null;
     metaLoadedB = false;
     focus = 'right';
     anchorB = t0B();

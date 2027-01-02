@@ -7,6 +7,7 @@ import {
   compareWorkouts,
   findBaselineExerciseSession,
   findBaselineWorkoutSession,
+  resolveCompareRepWindow,
 } from '../src/lifts/compare';
 import { LIBRARY_BY_ID } from '../src/lifts/library';
 import { KG_PER_LB, toDisplay } from '../src/lifts/settings';
@@ -154,6 +155,67 @@ describe('Strength Comparison Engine', () => {
     ];
     expect(findBaselineExerciseSession(hist, sCur.id, 'prev', exOrStub('deadlift'))?.s.id).toBe('sess-dec15');
     expect(findBaselineExerciseSession(hist, sCur.id, 'best', exOrStub('deadlift'))?.s.id).toBe('sess-dec15');
+  });
+
+  it('locks Compare playback strictly to 1 rep without bleeding into Rep N+1 on unequal bench sets', () => {
+    const mkReps = (n: number) => Array.from({ length: n }, (_, i) => ({
+      n: i + 1,
+      startSec: 2.0 + i * 2.2,
+      turnSec: 3.1 + i * 2.2,
+      endSec: 4.1 + i * 2.2,
+      durSec: 2.1,
+      upSec: 1.0,
+      downSec: 1.1,
+      pauseSec: 0.1,
+    }));
+    const reps6 = mkReps(6); // R6: 13.0..15.1
+    const reps7 = mkReps(7); // R6: 13.0..15.1, R7: 15.2..17.3
+
+    // Selecting R6 ('5') stops Clip B strictly before R7 starts (15.16 < 15.2), never playing 2 reps!
+    const wR6 = resolveCompareRepWindow({
+      repsA: reps6,
+      repsB: reps7,
+      key: '5',
+      trimStartA: 0,
+      trimEndA: 19,
+      trimStartB: 0,
+      trimEndB: 21,
+    });
+    expect(wR6.a.startSec).toBeCloseTo(12.88, 2);
+    expect(wR6.a.endSec).toBeCloseTo(15.25, 2);
+    expect(wR6.b.startSec).toBeCloseTo(12.88, 2);
+    expect(wR6.b.endSec).toBeLessThan(reps7[6].startSec); // Strictly stops before R7 begins!
+    expect(wR6.b.endSec).toBeCloseTo(15.16, 2);
+
+    // Selecting 'last' aligns R6 on 6-rep set against R7 on 7-rep set (1 single final rep each)
+    const wLast = resolveCompareRepWindow({
+      repsA: reps6,
+      repsB: reps7,
+      key: 'last',
+      trimStartA: 0,
+      trimEndA: 19,
+      trimStartB: 0,
+      trimEndB: 21,
+    });
+    expect(wLast.a.rep?.n).toBe(6);
+    expect(wLast.b.rep?.n).toBe(7);
+    expect(wLast.b.startSec).toBeCloseTo(15.08, 2);
+    expect(wLast.b.endSec).toBeCloseTo(17.45, 2);
+
+    // Selecting 'full' clears strict rep-end caps so the full clip plays cleanly
+    const wFull = resolveCompareRepWindow({
+      repsA: reps6,
+      repsB: reps7,
+      key: 'full',
+      trimStartA: 1.0,
+      trimEndA: 19,
+      trimStartB: 0.5,
+      trimEndB: 21,
+    });
+    expect(wFull.a.startSec).toBe(1.0);
+    expect(wFull.a.endSec).toBeNull();
+    expect(wFull.b.startSec).toBe(0.5);
+    expect(wFull.b.endSec).toBeNull();
   });
 });
 

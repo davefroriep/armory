@@ -156,6 +156,9 @@ export function compareScreen(root: HTMLElement, args: string[], query: URLSearc
           </div>`
         : '';
 
+      const isUnequalLast = activeRepIdx === maxReps - 1 && repsA.length > 0 && repsB.length > 0 && repsA.length !== repsB.length;
+      const vidRepAttr = isUnequalLast ? 'last' : String(activeRepIdx ?? 0);
+      const vidRepLabel = isUnequalLast ? 'Last' : `R${(activeRepIdx ?? 0) + 1}`;
       const bTag = !row.b && row.fallbackLabelB ? ` vs B ${row.fallbackLabelB}` : '';
       return `<div class="cmp-rep-box">
         <div class="cmp-rep-head">
@@ -172,7 +175,7 @@ export function compareScreen(root: HTMLElement, args: string[], query: URLSearc
         <div class="cmp-rep-strip">${barsHtml}</div>
         <div class="cmp-rep-foot">
           <div class="cmp-rep-detail"><b>Rep ${(activeRepIdx ?? 0) + 1}</b> · ${detailBits.join(' · ')}</div>
-          ${canVideo ? `<button class="btn sm primary" type="button" data-vidpair="${row.setNum}" data-vidrep="${activeRepIdx}">⇄ Watch R${(activeRepIdx ?? 0) + 1}</button>` : ''}
+          ${canVideo ? `<button class="btn sm primary" type="button" data-vidpair="${row.setNum}" data-vidrep="${vidRepAttr}">⇄ Watch ${vidRepLabel}</button>` : ''}
         </div>
         ${uniHtml}
       </div>`;
@@ -604,11 +607,14 @@ export function compareScreen(root: HTMLElement, args: string[], query: URLSearc
           toast('Need clips on both sets to compare videos');
           return;
         }
-        const repParam = vidBtn.dataset.vidrep != null ? Number(vidBtn.dataset.vidrep) : undefined;
+        const rawRep = vidBtn.dataset.vidrep;
+        const repKeyOpt = rawRep === 'last' || rawRep === 'full' ? { initialRepKey: rawRep } : {};
+        const repParam = rawRep != null && rawRep !== 'last' && rawRep !== 'full' ? Number(rawRep) : undefined;
         await openCompareVideoSheet(left, right, {
           exName: lastLiftCmp.ex.name,
           leftSubtitle: `SET ${setNum} · ${fmtShortDate(lastLiftCmp.a.startMs)}`,
           rightBadge: row?.b ? `SET ${setNum}` : (row?.fallbackLabelB ?? 'PRIOR'),
+          ...repKeyOpt,
           ...(repParam != null && Number.isFinite(repParam) ? { initialRepIdx: repParam } : {}),
         });
         return;

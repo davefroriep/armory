@@ -32,7 +32,7 @@ export interface ClipStatusInput {
 export function describeBuddyError(err: unknown): string {
   if (isRackClipError(err)) {
     switch (err.kind) {
-      case 'network': return "Can't reach the RackClip server — check your connection.";
+      case 'network': return "Can't reach the PhoneClip server — check your connection.";
       case 'timeout': return 'The server took too long to answer.';
       case 'aborted': return 'Cancelled.';
       case 'schema':

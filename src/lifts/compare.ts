@@ -10,6 +10,7 @@ import {
 } from './calc';
 import type {
   ClipAnalytics,
+  ClipRepAnalytics,
   Exercise,
   LiftSession,
   LiftSet,
@@ -574,4 +575,79 @@ export function fmtRestMinSec(sec: number | null): string {
   const m = Math.floor(s / 60);
   const r = s % 60;
   return m > 0 ? `${m}m ${String(r).padStart(2, '0')}s` : `${r}s`;
+}
+
+export interface CompareClipRepBound {
+  startSec: number;
+  /** Strict 1-rep stop timestamp, or `null` in `'full'` set playback mode. */
+  endSec: number | null;
+  rep: ClipRepAnalytics | null;
+}
+
+export interface CompareRepWindowResult {
+  key: string;
+  a: CompareClipRepBound;
+  b: CompareClipRepBound;
+}
+
+const clampBound = (v: number, lo: number, hi: number): number => Math.min(Math.max(v, lo), hi);
+const round2Sec = (v: number): number => Math.round(v * 100) / 100;
+
+function singleClipRepBound(
+  reps: readonly ClipRepAnalytics[],
+  key: string,
+  trimStart: number,
+  trimEnd: number,
+  leadSec: number,
+  tailSec: number,
+): CompareClipRepBound {
+  const safeStart = Math.max(0, Number.isFinite(trimStart) ? trimStart : 0);
+  const safeEnd = Number.isFinite(trimEnd) && trimEnd > safeStart ? trimEnd : safeStart;
+  if (key === 'full' || !reps.length) {
+    return { startSec: round2Sec(safeStart), endSec: null, rep: null };
+  }
+  const idx = key === 'last'
+    ? reps.length - 1
+    : Math.max(0, Math.min(reps.length - 1, Math.floor(Number(key) || 0)));
+  const rep = reps[idx];
+  const nextRep = idx + 1 < reps.length ? reps[idx + 1] : null;
+  const maxStart = safeEnd > safeStart + 0.04 ? safeEnd - 0.04 : rep.startSec;
+  const startSec = clampBound(Math.max(safeStart, rep.startSec - leadSec), safeStart, Math.max(safeStart, maxStart));
+  const rawEnd = rep.endSec > rep.startSec ? rep.endSec + tailSec : rep.startSec + Math.max(0.5, rep.durSec || 1.5);
+  // Never bleed into the next rep on fast back-to-back sets.
+  const capNext = nextRep && nextRep.startSec > startSec + 0.30 ? nextRep.startSec - 0.04 : rawEnd;
+  const unclampedEnd = Math.min(rawEnd, capNext);
+  const endSec = safeEnd > startSec + 0.30
+    ? clampBound(unclampedEnd, startSec + 0.30, safeEnd)
+    : Math.max(startSec + 0.30, unclampedEnd);
+  return {
+    startSec: round2Sec(startSec),
+    endSec: round2Sec(endSec),
+    rep,
+  };
+}
+
+/**
+ * Resolve strict 1-rep start/stop windows for both Compare clips (`key = '0' | '1' | ... | 'last' | 'full'`).
+ * Guarantees each clip stops cleanly at the end of its single selected rep without leaking into Rep N+1.
+ */
+export function resolveCompareRepWindow(args: {
+  repsA: readonly ClipRepAnalytics[];
+  repsB: readonly ClipRepAnalytics[];
+  key: string;
+  trimStartA: number;
+  trimEndA: number;
+  trimStartB: number;
+  trimEndB: number;
+  leadSec?: number;
+  tailSec?: number;
+}): CompareRepWindowResult {
+  const lead = args.leadSec ?? 0.12;
+  const tail = args.tailSec ?? 0.15;
+  const key = args.key === 'full' ? 'full' : (args.key === 'last' ? 'last' : String(Math.max(0, Math.floor(Number(args.key) || 0))));
+  return {
+    key,
+    a: singleClipRepBound(args.repsA, key, args.trimStartA, args.trimEndA, lead, tail),
+    b: singleClipRepBound(args.repsB, key, args.trimStartB, args.trimEndB, lead, tail),
+  };
 }

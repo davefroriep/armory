@@ -1,5 +1,16 @@
 [
   {
+    "tag": "v0.289",
+    "date": "2027-01-01",
+    "title": "Strict 1-Rep Video Compare, Zero-Color Rep Counter v2 & Unified PhoneClip",
+    "changes": [
+      "Video Compare now plays strictly 1 rep whenever a rep pill (R1..RN or Last ↔ Last) is active: each clip freezes cleanly on its own rep finish without ever bleeding into the next rep on longer sets, and tap-to-play replays that exact single rep cleanly (tap Full anytime to play the whole set).",
+      "Opening Video Compare from the last rep bar on sets with different rep counts (e.g. 6 reps vs 7 reps) now aligns Last ↔ Last automatically instead of playing two reps on the longer set, and TV Compare mirrors the same 1-rep stop bounds.",
+      "Upgraded the OptiPlex rep counter to zero-color Dual-ROI Rigid-Body Equipment Flow + Biomechanical Pose-v3.1 (90.2% blind exact / 97.5% within ±1 across 204 active gym clips: Seated Cable Row 10/10, Rear Delt Fly 9/10, DB Curl 6/7, plus 100% on Squat, Deadlift, OHP, RDL, Lat Pulldown, Lateral Raise, and Smith Incline Press).",
+      "Unified PhoneClip (renamed from RackClip Buddy Cam) onto the exact same Pose-v3.1 rep-counting engine with automatic <50 ms exercise-specific recount after auto-naming."
+    ]
+  },
+  {
     "tag": "v0.288",
     "date": "2027-01-01",
     "title": "Over/Under Edge-to-Edge Video Compare & Accurate Rep-Count Self-Healing",

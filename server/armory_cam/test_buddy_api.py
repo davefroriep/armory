@@ -1064,6 +1064,70 @@ class TestStep3CPortraitBarPathGeminiAndAutoTrim(unittest.TestCase):
             finally:
                 buddy.stop()
 
+    def test_phoneclip_pose_v3_1_post_gemini_recount_without_second_gpu_pass(self) -> None:
+        """When Gemini identifies an untagged PhoneClip lift, BuddyService recounts via Pose-v3.1 on cached tracks (<50 ms)."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            vid = _generate_test_video(root / "row.mp4", vcodec="libx264", acodec="aac", duration_sec=22.0)
+            store = sa.LocalDiskStore(root / "rackclip_sessions", url_prefix=ba.BUDDY_URL_PREFIX)
+
+            fps_p = 6.0
+            n_p = int(22.0 * fps_p)
+            t_p = np.arange(n_p, dtype=np.float64) / fps_p
+            frames: dict[int, dict[str, Any]] = {}
+            for fi, tv in enumerate(t_p):
+                kp = np.zeros((17, 2), dtype=np.float32)
+                cf = np.zeros(17, dtype=np.float32)
+                sh_x = 0.55
+                if 2.0 <= tv < 18.0:
+                    u = ((tv - 2.0) % 2.0) / 2.0
+                    pull = 0.5 - 0.5 * np.cos(2.0 * np.pi * u)
+                    wr_x = sh_x - (0.18 - 0.14 * pull)
+                else:
+                    wr_x = sh_x - 0.18
+                kp[5] = [sh_x, 0.55]; cf[5] = 0.95
+                kp[7] = [wr_x + 0.05, 0.62]; cf[7] = 0.95
+                kp[9] = [wr_x, 0.65]; cf[9] = 0.95
+                kp[11] = [0.60, 0.72]; cf[11] = 0.95
+                frames[fi] = {"cx": 0.55, "cy": 0.65, "bw": 0.22, "bh": 0.40, "kp": kp, "cf": cf}
+            fake_tracks = ([{"frames": frames, "last_fi": n_p - 1, "last_cx": 0.55, "last_cy": 0.65, "last_bh": 0.40}], t_p, 1280, 720)
+
+            def _fake_id_row(_strip, **_kw):
+                return {"ok": True, "isLift": True, "exName": "Seated Cable Row", "exId": "seated-cable-row", "equipment": "cable", "isHold": False, "confidence": 0.95}
+
+            buddy = ba.BuddyService(store=store, identify_fn=_fake_id_row, enable_auto_identify=True)
+            try:
+                def _stub_analyze(video_path, *, clip_id=None, session_id="standalone", ex_id="", ex_type="", out_artifacts=None, **kw):
+                    if out_artifacts is not None:
+                        out_artifacts["pose_v3_tracks"] = fake_tracks
+                    return _make_stub_analyze_result(
+                        store, session_id=session_id, clip_id=str(clip_id), video_path=Path(video_path), ex_id=ex_id, ex_type=ex_type,
+                    )
+
+                with mock.patch.object(buddy.engine, "analyze_clip", side_effect=_stub_analyze):
+                    s = buddy.create_session()
+                    sid, tok = s["sessionId"], s["token"]
+                    cid = buddy.create_clip(sid, tok, body={"autoTrim": False})["clipId"]
+                    store.save_file(f"sessions/{sid}/{cid}/clip.mp4", vid, content_type="video/mp4")
+                    buddy._enqueue_job(sid, cid, {"exName": "", "exType": "", "autoTrim": False})
+                    deadline = time.monotonic() + 5.0
+                    while time.monotonic() < deadline:
+                        j = buddy.get_job(sid, tok, cid)
+                        if j["state"] in ("done", "error"):
+                            break
+                        time.sleep(0.03)
+                    self.assertEqual(j["state"], "done")
+                    an = j["result"]["analytics"]
+                    cl = j["result"]["clip"]
+                    self.assertEqual(cl["lift"]["exName"], "Seated Cable Row")
+                    self.assertEqual(an["detectedReps"], 8)
+                    self.assertEqual(an["method"], "pose_v3:l_pull_wrist_x")
+                    self.assertEqual(cl["detection"]["repCount"], 8.0)
+                    self.assertTrue(an.get("barPath"))
+                    self.assertEqual(an["barPath"][0]["source"], "wrist")
+            finally:
+                buddy.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

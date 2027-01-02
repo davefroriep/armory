@@ -131,8 +131,8 @@ class BuddyApp {
     class: 'rb-fpill rb-brand-pill',
     type: 'button',
     'data-testid': 'session-chip',
-    'aria-label': 'RackClip session & settings',
-  }, h('b', null, 'RackClip'), h('em', null, 'beta'));
+    'aria-label': 'PhoneClip session & settings',
+  }, h('b', null, 'PhoneClip'), h('em', null, 'beta'));
   private readonly recBadge = h('div', { class: 'rb-fpill rb-rec-pill', hidden: true, 'data-testid': 'rec-badge' }, h('i'), h('span', null, '0:00'));
   private readonly liveUpload = h('div', { class: 'rb-fpill rb-live-upload', hidden: true, 'data-testid': 'live-upload' });
   private readonly clipsDot = h('i', { class: 'rb-proc-dot', hidden: true });
@@ -1181,7 +1181,7 @@ class BuddyApp {
     shareBtn.addEventListener('click', async () => {
       const url = BUDDY_PUBLIC_APP_URL;
       try {
-        if (navigator.share) await navigator.share({ title: 'RackClip Buddy Cam', url });
+        if (navigator.share) await navigator.share({ title: 'PhoneClip', url });
         else {
           await navigator.clipboard.writeText(url);
           this.toast('Link copied.', 'info');
@@ -1215,7 +1215,7 @@ class BuddyApp {
         h('summary', null, 'Advanced'),
         h('label', { class: 'rb-field' }, h('span', null, 'Server address'), originIn, originMsg, saveOrigin),
       ),
-      h('p', { class: 'rb-muted rb-foot' }, 'RackClip Buddy Cam beta · footage is analyzed on a private server and never shared.'),
+      h('p', { class: 'rb-muted rb-foot' }, 'PhoneClip beta · footage is analyzed on a private server and never shared.'),
     );
     const sheet = openSheet(card, { label: 'Settings' });
     closeBtn.addEventListener('click', () => sheet.close());

@@ -693,9 +693,14 @@ def _extract_multi_person_tracks(
     if len(frames) < 8 or fw < 32 or fh < 32:
         return [], np.array([], dtype=np.float64), fw, fh
 
-    spec = _resolve_pose_v3_backend_spec(zero_roi=zero_roi)
-    dev = pb._resolve_torch_device(None)
-    model = pb.get_pose_backend(spec, device=dev)
+    tl_model = ld.get_thread_pose_model() if zero_roi else None
+    if tl_model is not None:
+        model = tl_model
+        dev = "cuda:0" if "cuda" in str(getattr(model, "provider", "")).lower() else pb._resolve_torch_device(None)
+    else:
+        spec = _resolve_pose_v3_backend_spec(zero_roi=zero_roi)
+        dev = pb._resolve_torch_device(None)
+        model = pb.get_pose_backend(spec, device=dev)
     preds = pb.predict_pose_chunked(model, frames, device=dev, imgsz=imgsz, half=False, verbose=False)
 
     times_arr = np.asarray(times, dtype=np.float64)
@@ -796,6 +801,17 @@ def _track_to_pose_frames(track: dict[str, Any], times: np.ndarray, fw: int, fh:
         sx, sy, _sc = _mid(5, 6)
         hx, hy, hc = _mid(11, 12)
         wx, wy, wc = _mid(9, 10)
+
+        def _ok_j(j: int) -> bool:
+            return float(cf[j]) >= 0.25 and float(kp[j, 0]) > 0.001 and float(kp[j, 1]) > 0.001
+
+        k_angs = [_angle_deg(kp[a], kp[b], kp[c]) for a, b, c in ((11, 13, 15), (12, 14, 16)) if _ok_j(a) and _ok_j(b) and _ok_j(c)]
+        e_angs = [_angle_deg(kp[a], kp[b], kp[c]) for a, b, c in ((5, 7, 9), (6, 8, 10)) if _ok_j(a) and _ok_j(b) and _ok_j(c)]
+        knee_a = float(np.mean(k_angs)) if k_angs else 170.0
+        elbow_a = float(np.mean(e_angs)) if e_angs else 150.0
+        torso_a = math.degrees(math.atan2(abs(sx - hx), max(1e-4, hy - sy))) if (sy > 0.0 and hy > 0.0) else 0.0
+        w2s_y = float(wy - sy) if (wc >= 0.20 and sy > 0.0 and wy > 0.0) else 0.5
+
         out.append(
             ld.PoseFrame(
                 t=t,
@@ -806,11 +822,14 @@ def _track_to_pose_frames(track: dict[str, Any], times: np.ndarray, fw: int, fh:
                 bh=float(det["bh"]),
                 hip_x=hx,
                 hip_y=hy,
-                hip_conf=hc,
                 sh_y=sy,
                 wrist_x=wx,
                 wrist_y=wy,
                 wrist_conf=wc,
+                knee_ang=knee_a,
+                elbow_ang=elbow_a,
+                torso_ang=torso_a,
+                wrist_to_sh_y=w2s_y,
                 frame_w=fw,
                 frame_h=fh,
             )
@@ -1194,8 +1213,11 @@ def filter_stationary_posture_reps(
     return kept
 
 
-def extract_pose_v3_reps(
-    video_path: Path,
+def count_pose_v3_from_tracks(
+    tracks: Sequence[dict[str, Any]],
+    times: np.ndarray,
+    fw: int,
+    fh: int,
     *,
     ex_id: str,
     ex_name: str,
@@ -1203,24 +1225,30 @@ def extract_pose_v3_reps(
     logged_reps: float | None,
     is_unilat: bool,
     clip_dur: float,
-    cal_profile: dict[str, Any] | None = None,
     zero_roi: bool = False,
     out_artifacts: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], str, float]:
-    """Multi-person track-locked biomechanical Pose-v3 rep kinematics extractor."""
+    """Run Pose-v3.1 biomechanical rep counting on pre-extracted multi-person tracks (<5 ms CPU)."""
     import clip_analytics as ca
 
-    tracks, times, fw, fh = _extract_multi_person_tracks(
-        Path(video_path),
-        sample_fps=6.0,
-        imgsz=480,
-        zero_roi=zero_roi,
-    )
     n = len(times)
     if not tracks or n < 8:
         return [], "", 0.0
     eff_fps = float(n - 1) / max(0.5, float(times[-1] - times[0]))
-    mode, specs = biomechanical_channel_spec(ex_id, ex_name)
+    untagged_zero = zero_roi and not (ex_id or "").strip() and not (ex_name or "").strip()
+    if untagged_zero:
+        mode = "untagged_auto"
+        specs: list[tuple[Any, ...]] = [
+            ("hip_y", "min", 0.065, False),
+            ("sh_y", "min", 0.065, False),
+            ("sh_y", "max", 0.065, False),
+            ("wrist_to_sh_y", "max", 0.070, False),
+            ("wrist_y", "max", 0.070, False),
+            ("wrist_y", "min", 0.070, False),
+            ("torso_ang", "min", 15.0, True),
+        ]
+    else:
+        mode, specs = biomechanical_channel_spec(ex_id, ex_name)
     cam_low = (camera or "").strip().lower()
     ex_low = f"{ex_id} {ex_name}".strip().lower()
     is_fly = "chest-fly" in ex_low or "chest fly" in ex_low or "pec-deck" in ex_low or "pec deck" in ex_low
@@ -1463,7 +1491,7 @@ def extract_pose_v3_reps(
                         reg = 0.35
                         cnt_w = 0.30
                     snr = float(info.get("med_amp") or 0.0) / max(1e-6, min_st)
-                    prio = 1.0 - 0.20 * p_idx
+                    prio = 1.0 if mode == "untagged_auto" else (1.0 - 0.20 * p_idx)
                     score = prio * cnt_w * vfrac * (0.5 + 0.5 * reg) * min(3.5, snr) * math.log1p(len(sub_frames))
                     all_hits.append({
                         "score": score,
@@ -1473,7 +1501,7 @@ def extract_pose_v3_reps(
                         "cv_amp": float(info.get("cv_amp") or 0.25),
                         "p_idx": p_idx,
                     })
-                    if p_idx == 0 and len(kin_reps) >= 3 and reg >= 0.65 and snr >= 1.3 and not targets:
+                    if mode != "untagged_auto" and p_idx == 0 and len(kin_reps) >= 3 and reg >= 0.65 and snr >= 1.3 and not targets:
                         break
 
         if not all_hits:
@@ -1514,3 +1542,41 @@ def extract_pose_v3_reps(
         best_err = min(abs(len(chosen["reps"]) - t) for t in targets)
         conf = round(max(0.45, min(0.98, 0.95 - 0.10 * best_err)), 3)
     return chosen["reps"], chosen["method"], conf
+
+
+def extract_pose_v3_reps(
+    video_path: Path,
+    *,
+    ex_id: str,
+    ex_name: str,
+    camera: str,
+    logged_reps: float | None,
+    is_unilat: bool,
+    clip_dur: float,
+    cal_profile: dict[str, Any] | None = None,
+    zero_roi: bool = False,
+    out_artifacts: dict[str, Any] | None = None,
+) -> tuple[list[dict[str, Any]], str, float]:
+    """Multi-person track-locked biomechanical Pose-v3.1 rep kinematics extractor (hard cams + Zero-ROI PhoneClip)."""
+    tracks, times, fw, fh = _extract_multi_person_tracks(
+        Path(video_path),
+        sample_fps=6.0,
+        imgsz=480,
+        zero_roi=zero_roi,
+    )
+    if out_artifacts is not None and tracks:
+        out_artifacts["pose_v3_tracks"] = (tracks, times, fw, fh)
+    return count_pose_v3_from_tracks(
+        tracks,
+        times,
+        fw,
+        fh,
+        ex_id=ex_id,
+        ex_name=ex_name,
+        camera=camera,
+        logged_reps=logged_reps,
+        is_unilat=is_unilat,
+        clip_dur=clip_dur,
+        zero_roi=zero_roi,
+        out_artifacts=out_artifacts,
+    )

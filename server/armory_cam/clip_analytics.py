@@ -624,9 +624,8 @@ def _extract_pose_reps(
     zero_roi: bool = False,
     out_artifacts: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], str, float]:
-    """Run Pose-v3 multi-person biomechanical kinematics on hard cams, or Zero-ROI portrait/generic pose."""
-    # Hard-cam multi-person track-locked Pose-v3 (skipping 1RM single pulse and Zero-ROI Buddy Cam)
-    if not zero_roi and not (logged_reps is not None and 0.5 <= logged_reps <= 1.5):
+    """Run unified Pose-v3.1 multi-person biomechanical kinematics (hard cams + Zero-ROI PhoneClip), falling back to pose_v2."""
+    if not (logged_reps is not None and 0.5 <= logged_reps <= 1.5):
         try:
             reps_v3, meth_v3, conf_v3 = rc.extract_pose_v3_reps(
                 video_path,
@@ -637,13 +636,15 @@ def _extract_pose_reps(
                 is_unilat=is_unilat,
                 clip_dur=clip_dur,
                 cal_profile=cal_profile,
-                zero_roi=False,
+                zero_roi=zero_roi,
                 out_artifacts=out_artifacts,
             )
             if reps_v3:
                 return reps_v3, meth_v3, conf_v3
-        except Exception:
-            pass
+        except Exception as exc:
+            __import__("logging").getLogger("armory_cam.clip_analytics").warning(
+                "Pose-v3 extraction failed for %s: %s", Path(video_path).name, exc
+            )
 
     ex_low = f"{ex_id} {ex_name}".lower()
     is_situp = "leg machine" in (camera or "").lower() or any(w in ex_low for w in _SITUP_KEYS)
@@ -1008,8 +1009,10 @@ def save_clip_analytics(
                 dest_dir.mkdir(parents=True, exist_ok=True)
                 dest = dest_dir / sidecar.name
                 shutil.copy2(sidecar, dest)
-        except Exception:
-            pass
+        except Exception as exc:
+            __import__("logging").getLogger("armory_cam.clip_analytics").warning(
+                "Pose-v3 extraction failed for %s: %s", Path(video_path).name, exc
+            )
     return sidecar
 
 

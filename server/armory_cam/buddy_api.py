@@ -1957,23 +1957,86 @@ class BuddyService:
                     analytics_doc["workDurSec"] = round(orig_dur, 2)
                     analytics_doc.pop("barPath", None)
                     sidecars_dirty = True
-                elif id_name and pose_artifacts.get("pose_frames") and analytics_doc.get("mode") != "hold":
-                    pf = pose_artifacts["pose_frames"]
-                    pref_ch = re_mod.select_pose_bar_path_channel(
-                        pf,
-                        ex_id=str((clip_doc.get("lift") or {}).get("exId") or ""),
-                        ex_name=id_name,
-                        equipment=str((clip_doc.get("lift") or {}).get("equipment") or "other"),
-                        detected_method=det_meth_now,
-                    )
-                    cur_bp = analytics_doc.get("barPath")
-                    cur_src = str(cur_bp[0].get("source") or "") if (isinstance(cur_bp, list) and cur_bp) else ""
-                    if cur_src != pref_ch:
-                        alt_ch = "wrist" if pref_ch == "hip" else "hip"
-                        new_bp = re_mod.extract_bar_path_from_pose(pf, channel=pref_ch) or re_mod.extract_bar_path_from_pose(pf, channel=alt_ch)
-                        if new_bp:
-                            analytics_doc["barPath"] = new_bp
-                            sidecars_dirty = True
+                elif id_name and analytics_doc.get("mode") != "hold":
+                    # Fast (<5 ms CPU) Pose-v3.1 recount using the Gemini-identified exercise's biomechanical channels
+                    # & stationary-posture anchor — zero extra GPU pass!
+                    v3_tracks = pose_artifacts.get("pose_v3_tracks")
+                    eff_ex_id = str((clip_doc.get("lift") or {}).get("exId") or "")
+                    if v3_tracks is not None:
+                        try:
+                            from . import rep_counter as rc_mod  # type: ignore
+                        except ImportError:
+                            import rep_counter as rc_mod  # type: ignore
+                        try:
+                            tracks_t, times_t, fw_t, fh_t = v3_tracks
+                            recount_art: dict[str, Any] = {}
+                            rec_reps, rec_meth, rec_conf = rc_mod.count_pose_v3_from_tracks(
+                                tracks_t,
+                                times_t,
+                                fw_t,
+                                fh_t,
+                                ex_id=eff_ex_id,
+                                ex_name=id_name,
+                                camera="",
+                                logged_reps=meta.get("loggedReps"),
+                                is_unilat=ca.is_unilateral_exercise(eff_ex_id, id_name),
+                                clip_dur=orig_dur,
+                                zero_roi=True,
+                                out_artifacts=recount_art,
+                            )
+                            if rec_reps:
+                                if recount_art.get("pose_frames"):
+                                    pose_artifacts["pose_frames"] = recount_art["pose_frames"]
+                                raw_rec = ca.summarize_reps_payload(
+                                    rec_reps,
+                                    clip_path=mp4_path,
+                                    clip_dur_sec=orig_dur,
+                                    ex_id=eff_ex_id,
+                                    ex_name=id_name,
+                                    camera="",
+                                    method=rec_meth,
+                                    confidence=rec_conf,
+                                    logged_reps=meta.get("loggedReps"),
+                                )
+                                analytics_doc = re_mod.build_analytics_sidecar(
+                                    raw_rec,
+                                    clip_id=cid,
+                                    pose_backend=str(analytics_doc.get("poseBackend") or meta.get("poseBackend") or self.default_pose_backend),
+                                    bar_path=analytics_doc.get("barPath"),
+                                )
+                                det_meth_now = rec_meth
+                                det_sec = clip_doc.setdefault("detection", {})
+                                det_sec["detector"] = rec_meth
+                                det_sec["confidence"] = round(max(0.0, min(1.0, float(rec_conf))), 3)
+                                det_sec["repCount"] = float(len(rec_reps))
+                                det_sec["lowRepVerified"] = (1 <= len(rec_reps) <= 2)
+                                det_sec["isUnilateral"] = bool(analytics_doc.get("unilateral"))
+                                win_s = clip_doc.setdefault("window", {})
+                                if analytics_doc.get("firstRepStartSec") is not None:
+                                    win_s["unrackSec"] = round(float(analytics_doc["firstRepStartSec"]), 2)
+                                if analytics_doc.get("lastRepEndSec") is not None:
+                                    win_s["rerackSec"] = round(float(analytics_doc["lastRepEndSec"]), 2)
+                                sidecars_dirty = True
+                        except Exception as exc:
+                            self.log.debug("PhoneClip Pose-v3.1 recount skipped for %s/%s: %s", sid, cid, exc)
+
+                    if pose_artifacts.get("pose_frames"):
+                        pf = pose_artifacts["pose_frames"]
+                        pref_ch = re_mod.select_pose_bar_path_channel(
+                            pf,
+                            ex_id=eff_ex_id,
+                            ex_name=id_name,
+                            equipment=str((clip_doc.get("lift") or {}).get("equipment") or "other"),
+                            detected_method=det_meth_now,
+                        )
+                        cur_bp = analytics_doc.get("barPath")
+                        cur_src = str(cur_bp[0].get("source") or "") if (isinstance(cur_bp, list) and cur_bp) else ""
+                        if cur_src != pref_ch or sidecars_dirty:
+                            alt_ch = "wrist" if pref_ch == "hip" else "hip"
+                            new_bp = re_mod.extract_bar_path_from_pose(pf, channel=pref_ch) or re_mod.extract_bar_path_from_pose(pf, channel=alt_ch)
+                            if new_bp:
+                                analytics_doc["barPath"] = new_bp
+                                sidecars_dirty = True
 
             # Optional Auto-Trim: trim dead lead-in / walkout when confident rep bounds save >= 1.5 s
             auto_trim_enabled = bool(meta.get("autoTrim", True))
