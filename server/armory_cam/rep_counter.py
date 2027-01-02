@@ -140,6 +140,7 @@ def count_reps_phase_locked(
     edge_setup_ratio: float = 0.62,
     adapt_frac: float = 0.48,
     ref_percentile: float = 72.0,
+    prune_huge_edge_spikes: bool = True,
 ) -> tuple[list[tuple[int, int, int]], dict[str, Any]]:
     """Strict turnaround-peak + enclosing-trough rep counter returning `(start_i, turn_i, end_i)` triplets.
 
@@ -249,13 +250,15 @@ def count_reps_phase_locked(
         med_c2 = float(np.median([min(r[3], r[4]) for r in kept[1:-1]]))
         while len(kept) >= 4:
             _, _, _, a_in, a_out, _dt_in, _dt_out = kept[0]
-            if (a_in < edge_setup_ratio * med_c2 and a_out >= 0.82 * med_c2) or (a_in > 2.4 * med_c2 and a_out > 1.8 * med_c2):
+            huge_spike = prune_huge_edge_spikes and (a_in > 2.4 * med_c2 and a_out > 1.8 * med_c2)
+            if (a_in < edge_setup_ratio * med_c2 and a_out >= 0.82 * med_c2) or huge_spike:
                 kept = kept[1:]
             else:
                 break
         while len(kept) >= 4:
             _, _, _, a_in, a_out, _dt_in, dt_out = kept[-1]
-            if (a_out < 0.55 * med_c2 and a_in >= 0.82 * med_c2 and dt_out < 0.45) or (a_in > 2.4 * med_c2 and a_out > 1.8 * med_c2):
+            huge_spike = prune_huge_edge_spikes and (a_in > 2.4 * med_c2 and a_out > 1.8 * med_c2)
+            if (a_out < 0.55 * med_c2 and a_in >= 0.82 * med_c2 and dt_out < 0.45) or huge_spike:
                 kept = kept[:-1]
             else:
                 break
@@ -508,6 +511,7 @@ def extract_dual_roi_equipment_reps(
             edge_setup_ratio=0.55,
             adapt_frac=0.45,
             ref_percentile=65.0,
+            prune_huge_edge_spikes=False,
         )
         if not trips:
             continue
@@ -830,11 +834,44 @@ def _interp_smooth(vals: np.ndarray, valid: np.ndarray, fps: float, win_sec: flo
     return savgol_filter(med, sg, 2) if sg >= 5 else med
 
 
+def _track_facing_sign(track: dict[str, Any]) -> float:
+    """Detect lifter horizontal facing direction (`+1` facing right, `-1` facing left) from wrists vs shoulders."""
+    diffs: list[float] = []
+    for det in track["frames"].values():
+        kp = det["kp"]
+        cf = det["cf"]
+        sh_xs = [float(kp[j, 0]) for j in (5, 6) if float(cf[j]) >= 0.25 and float(kp[j, 0]) > 0.001]
+        wr_xs = [float(kp[j, 0]) for j in (9, 10) if float(cf[j]) >= 0.25 and float(kp[j, 0]) > 0.001]
+        if sh_xs and wr_xs:
+            diffs.append(float(np.mean(wr_xs)) - float(np.mean(sh_xs)))
+    if not diffs:
+        return -1.0
+    return 1.0 if float(np.median(diffs)) > 0.0 else -1.0
+
+
+def _track_near_side(track: dict[str, Any], *, joints: tuple[int, ...] = (7, 9)) -> str:
+    """Pick the higher-confidence camera-facing arm (`'l'` vs `'r'`), invariant to camera mounting side."""
+    r_joints = tuple(j + 1 for j in joints)
+    l_vals: list[float] = []
+    r_vals: list[float] = []
+    for det in track["frames"].values():
+        cf = det["cf"]
+        l_vals.append(float(sum(float(cf[j]) for j in joints)))
+        r_vals.append(float(sum(float(cf[j]) for j in r_joints)))
+    if not l_vals:
+        return "l"
+    return "l" if float(np.mean(l_vals)) >= float(np.mean(r_vals)) else "r"
+
+
 def build_track_channels(track: dict[str, Any], n: int, fps: float) -> dict[str, tuple[np.ndarray, float]]:
     """Build smoothed biomechanical 1D channels strictly over one track's local span."""
     names = (
         "sh_y", "sh_x", "hip_y", "torso_ang", "nose_y",
         "wrist_y", "l_wrist_y", "r_wrist_y", "wrist_x",
+        "l_elbow_y", "r_elbow_y",
+        "l_pull_wrist_x", "r_pull_wrist_x",
+        "l_pull_elbow_x", "r_pull_elbow_x",
+        "l_pull_elbow_to_sh_x", "r_pull_elbow_to_sh_x",
         "elbow_x", "elbow_to_sh_x",
         "l_elbow_ang", "r_elbow_ang", "elbow_ang",
         "wrist_spread", "elbow_spread", "wrist_to_hip_x", "wrist_to_sh_y",
@@ -842,6 +879,7 @@ def build_track_channels(track: dict[str, Any], n: int, fps: float) -> dict[str,
     )
     raw = {k: np.zeros(n, dtype=np.float64) for k in names}
     val = {k: np.zeros(n, dtype=bool) for k in names}
+    facing_sign = _track_facing_sign(track)
 
     for fi, det in track["frames"].items():
         if fi < 0 or fi >= n:
@@ -874,6 +912,22 @@ def build_track_channels(track: dict[str, Any], n: int, fps: float) -> dict[str,
             dy = float(hp[1] - sh[1])
             raw["torso_ang"][fi] = math.degrees(math.atan2(abs(dx), max(1e-4, dy)))
             val["torso_ang"][fi] = True
+        if _ok(7):
+            raw["l_elbow_y"][fi] = float(kp[7, 1])
+            val["l_elbow_y"][fi] = True
+            raw["l_pull_elbow_x"][fi] = -facing_sign * float(kp[7, 0])
+            val["l_pull_elbow_x"][fi] = True
+            if _ok(5):
+                raw["l_pull_elbow_to_sh_x"][fi] = -facing_sign * float(kp[7, 0] - kp[5, 0])
+                val["l_pull_elbow_to_sh_x"][fi] = True
+        if _ok(8):
+            raw["r_elbow_y"][fi] = float(kp[8, 1])
+            val["r_elbow_y"][fi] = True
+            raw["r_pull_elbow_x"][fi] = -facing_sign * float(kp[8, 0])
+            val["r_pull_elbow_x"][fi] = True
+            if _ok(6):
+                raw["r_pull_elbow_to_sh_x"][fi] = -facing_sign * float(kp[8, 0] - kp[6, 0])
+                val["r_pull_elbow_to_sh_x"][fi] = True
         if ep_pts:
             ex_m = float(np.mean([p[0] for p in ep_pts]))
             raw["elbow_x"][fi] = ex_m
@@ -886,12 +940,16 @@ def build_track_channels(track: dict[str, Any], n: int, fps: float) -> dict[str,
         if lw_ok:
             raw["l_wrist_y"][fi] = float(kp[9, 1])
             val["l_wrist_y"][fi] = True
+            raw["l_pull_wrist_x"][fi] = -facing_sign * float(kp[9, 0])
+            val["l_pull_wrist_x"][fi] = True
             if sh is not None:
                 raw["l_wrist_to_sh_y"][fi] = float(kp[9, 1] - sh[1])
                 val["l_wrist_to_sh_y"][fi] = True
         if rw_ok:
             raw["r_wrist_y"][fi] = float(kp[10, 1])
             val["r_wrist_y"][fi] = True
+            raw["r_pull_wrist_x"][fi] = -facing_sign * float(kp[10, 0])
+            val["r_pull_wrist_x"][fi] = True
             if sh is not None:
                 raw["r_wrist_to_sh_y"][fi] = float(kp[10, 1] - sh[1])
                 val["r_wrist_to_sh_y"][fi] = True
@@ -954,10 +1012,10 @@ def biomechanical_channel_spec(ex_id: str = "", ex_name: str = "") -> tuple[str,
             ("elbow_spread", "max", 0.09, False),
         ]
     if "seated-cable-row" in ex or "seated cable row" in ex or ("cable" in ex and "row" in ex):
-        return "ordered", [
-            ("elbow_to_sh_x", "max", 0.055, False),
-            ("elbow_x", "max", 0.055, False),
-            ("wrist_to_sh_x", "max", 0.065, False),
+        return "side_best", [
+            ("l_pull_wrist_x", "r_pull_wrist_x", "min", 0.055, False, (7, 9)),
+            ("l_pull_elbow_x", "r_pull_elbow_x", "min", 0.055, False, (7, 9)),
+            ("l_pull_elbow_to_sh_x", "r_pull_elbow_to_sh_x", "min", 0.055, False, (7, 9)),
         ]
     if any(k in ex for k in ("pull-up", "pull up", "pullup", "chin-up", "chin up", "chinup")):
         return "ordered", [
@@ -977,10 +1035,10 @@ def biomechanical_channel_spec(ex_id: str = "", ex_name: str = "") -> tuple[str,
             ("wrist_spread", "min", 0.11, False),
         ]
     if "rear-delt" in ex or "rear delt" in ex or "reverse-pec" in ex or "reverse pec" in ex:
-        return "ordered", [
-            ("wrist_y", "max", 0.075, False),
-            ("wrist_spread", "min", 0.10, False),
-            ("elbow_spread", "min", 0.08, False),
+        return "side_best", [
+            ("l_elbow_y", "r_elbow_y", "max", 0.050, False, (7,)),
+            ("l_wrist_y", "r_wrist_y", "max", 0.075, False, (9,)),
+            ("wrist_spread", "", "min", 0.10, False, (9,)),
         ]
     if "c-mwvgpumaysu" in ex or "sit-up" in ex or "sit up" in ex or "situp" in ex:
         return "ordered", [
@@ -1012,6 +1070,128 @@ def biomechanical_channel_spec(ex_id: str = "", ex_name: str = "") -> tuple[str,
         ("sh_y", "min", 0.065, False),
         ("wrist_y", "min", 0.070, False),
     ]
+
+
+def filter_stationary_posture_reps(
+    trips: Sequence[tuple[int, int, int]],
+    sig: np.ndarray,
+    sub_times: np.ndarray,
+    sub_frames: dict[int, dict[str, Any]],
+    *,
+    start_pol: str,
+    ex_id: str = "",
+    ex_name: str = "",
+) -> list[tuple[int, int, int]]:
+    """Prune non-rep setup, rest-breather, and dismount peaks where body posture leaves the working anchor.
+
+    Applies purely biomechanical anchor consistency to stationary arm-isolation lifts and decline sit-up
+    dismounts (never touches full-body squats, deadlifts, or pull-ups where torso height IS the signal).
+    """
+    kept = list(trips)
+    if len(kept) < 4:
+        return kept
+    ex = f"{ex_id} {ex_name}".strip().lower()
+    is_row = "seated-cable-row" in ex or "seated cable row" in ex or ("cable" in ex and "row" in ex)
+    is_rear_delt = "rear-delt" in ex or "rear delt" in ex or "reverse-pec" in ex or "reverse pec" in ex
+    is_arm_iso = is_row or is_rear_delt or any(
+        k in ex for k in ("curl", "lateral-raise", "lateral raise", "shoulder-press", "shoulder press", "chest-fly", "chest fly", "pec-deck", "pec deck")
+    )
+    is_situp = "c-mwvgpumaysu" in ex or "sit-up" in ex or "sit up" in ex or "situp" in ex
+    if not is_arm_iso and not is_situp:
+        return kept
+
+    work = np.asarray(sig, dtype=np.float64) if start_pol == "min" else (-np.asarray(sig, dtype=np.float64))
+    sl = kept[2:-2] if len(kept) >= 7 else kept[1:-1]
+    core_ims = [im for _, im, _ in sl]
+    core_amps = [min(float(work[im] - work[i0]), float(work[im] - work[i1])) for i0, im, i1 in sl]
+    med_amp = float(np.median(core_amps))
+    if not math.isfinite(med_amp) or med_amp <= 1e-6:
+        return kept
+    core_pk = float(np.median([float(work[im]) for im in core_ims]))
+
+    def _sh_y(det: dict[str, Any]) -> float | None:
+        kp, cf = det["kp"], det["cf"]
+        ys = [float(kp[j, 1]) for j in (5, 6) if float(cf[j]) >= 0.25 and float(kp[j, 1]) > 0.001]
+        return float(np.mean(ys)) if ys else None
+
+    c_cx = [float(sub_frames[im]["cx"]) for im in core_ims if im in sub_frames]
+    c_cy = [float(sub_frames[im]["cy"]) for im in core_ims if im in sub_frames]
+    c_bh = [float(sub_frames[im]["bh"]) for im in core_ims if im in sub_frames]
+    c_sy = [v for im in core_ims if im in sub_frames for v in (_sh_y(sub_frames[im]),) if v is not None]
+    if not c_cx or not c_cy or not c_bh:
+        return kept
+    m_cx, m_cy, m_bh = float(np.median(c_cx)), float(np.median(c_cy)), float(np.median(c_bh))
+    m_sy = float(np.median(c_sy)) if c_sy else None
+
+    m_wy: float | None = None
+    wr_i = 9
+    if is_row:
+        side = _track_near_side({"frames": sub_frames}, joints=(9,))
+        wr_i = 9 if side == "l" else 10
+        c_wy = [
+            float(sub_frames[im]["kp"][wr_i, 1])
+            for im in core_ims
+            if im in sub_frames and float(sub_frames[im]["cf"][wr_i]) >= 0.25 and float(sub_frames[im]["kp"][wr_i, 1]) > 0.001
+        ]
+        if c_wy:
+            m_wy = float(np.median(c_wy))
+
+    # 1. Remove peaks (interior or edge) where lifter stood up, sat tall on a rest pause, or bent to floor for DBs
+    if is_arm_iso:
+        cleaned: list[tuple[int, int, int]] = []
+        for i0, im, i1 in kept:
+            det = sub_frames.get(im)
+            if det is None:
+                cleaned.append((i0, im, i1))
+                continue
+            d_cy = abs(float(det["cy"]) - m_cy)
+            d_bh = abs(float(det["bh"]) - m_bh)
+            sy = _sh_y(det)
+            d_sy = abs(sy - m_sy) if (sy is not None and m_sy is not None) else 0.0
+            d_wy = (
+                abs(float(det["kp"][wr_i, 1]) - m_wy)
+                if (m_wy is not None and float(det["cf"][wr_i]) >= 0.25 and float(det["kp"][wr_i, 1]) > 0.001)
+                else 0.0
+            )
+            out_posture = (
+                (d_cy > 0.075 and d_sy > 0.075)
+                or d_sy > 0.14
+                or (is_rear_delt and d_bh > 0.09 and d_sy > 0.055)
+                or (is_row and (d_bh > 0.055 or d_wy > 0.045))
+            )
+            if out_posture:
+                continue
+            cleaned.append((i0, im, i1))
+        if len(cleaned) >= 3:
+            kept = cleaned
+
+    # 2. Edge peak consistency (first & last peaks only): catch walk-aways, post-rack empty sit-ups, & bench dismounts
+    if len(kept) >= 4:
+        cad = float(np.median(np.diff([float(sub_times[im]) for _, im, _ in kept])))
+        for side in ("first", "last"):
+            while len(kept) >= 4:
+                i0, im, i1 = kept[0] if side == "first" else kept[-1]
+                adj_im = kept[1][1] if side == "first" else kept[-2][1]
+                gap_r = abs(float(sub_times[adj_im] - sub_times[im])) / max(0.3, cad)
+                a_in = float(work[im] - work[i0]) / med_amp
+                a_out = float(work[im] - work[i1]) / med_amp
+                d_pk = float(work[im] - core_pk) / med_amp
+                cxs_r = [float(sub_frames[k]["cx"]) for k in range(i0, i1 + 1) if k in sub_frames]
+                cx_dev = max((abs(x - m_cx) for x in cxs_r), default=0.0)
+                det = sub_frames.get(im)
+                d_cx = abs(float(det["cx"]) - m_cx) if det is not None else 0.0
+
+                drop = False
+                if is_arm_iso and (cx_dev > 0.22 or d_pk < -0.28):
+                    drop = True
+                elif is_situp and min(a_in, a_out) < 0.62 and (gap_r > 1.55 or d_cx > 0.10):
+                    drop = True
+
+                if drop:
+                    kept = kept[1:] if side == "first" else kept[:-1]
+                else:
+                    break
+    return kept
 
 
 def extract_pose_v3_reps(
@@ -1102,18 +1282,23 @@ def extract_pose_v3_reps(
                     if not reps_hyb and not reps_bi and not reps_l and not reps_r:
                         continue
 
-                    # Check balanced anti-phase alternating vs hybrid/bilateral
+                    # Check balanced anti-phase alternating vs strong bilateral vs hybrid
                     is_alt = False
+                    corr_lr = 0.0
                     if l_ch in chans and r_ch in chans and len(reps_l) >= 3 and len(reps_r) >= 3:
                         ratio_lr = min(len(reps_l), len(reps_r)) / max(len(reps_l), len(reps_r))
                         a0_c = min(reps_l[0][0], reps_r[0][0])
                         a1_c = max(reps_l[-1][2], reps_r[-1][2])
-                        if ratio_lr >= 0.65 and a1_c > a0_c + 6:
+                        if a1_c > a0_c + 6:
                             c = float(np.corrcoef(chans[l_ch][0][a0_c:a1_c], chans[r_ch][0][a0_c:a1_c])[0, 1])
-                            is_alt = math.isfinite(c) and c < 0.15
+                            if math.isfinite(c):
+                                corr_lr = c
+                                is_alt = ratio_lr >= 0.65 and c < 0.15
 
                     if is_alt and hyb_sig is not None and len(reps_hyb) >= max(len(reps_l), len(reps_r)):
                         use_trips, use_sig, use_info, ch_tag = reps_hyb, hyb_sig, info_hyb, f"alt_{bi_ch}"
+                    elif corr_lr >= 0.75 and reps_bi and len(reps_bi) >= min(len(reps_l), len(reps_r)) - 1:
+                        use_trips, use_sig, use_info, ch_tag = reps_bi, chans[bi_ch][0], info_bi, f"bi_{bi_ch}"
                     elif hyb_sig is not None and len(reps_hyb) >= max(len(reps_bi), len(reps_l), len(reps_r)):
                         use_trips, use_sig, use_info, ch_tag = reps_hyb, hyb_sig, info_hyb, f"hyb_{bi_ch}"
                     elif reps_bi and len(reps_bi) >= max(len(reps_l), len(reps_r)) - 1:
@@ -1123,6 +1308,9 @@ def extract_pose_v3_reps(
                     else:
                         use_trips, use_sig, use_info, ch_tag = reps_r, chans[r_ch][0], info_r, f"r_{bi_ch}"
 
+                    use_trips = filter_stationary_posture_reps(
+                        use_trips, use_sig, sub_times, sub_frames, start_pol=pol, ex_id=ex_id, ex_name=ex_name
+                    )
                     if not use_trips:
                         continue
                     a0, a1 = use_trips[0][0], use_trips[-1][2]
@@ -1155,6 +1343,75 @@ def extract_pose_v3_reps(
                     })
                     if p_idx == 0 and len(kin_reps) >= 4:
                         break
+            elif mode == "side_best":
+                for p_idx, (l_ch, r_ch, pol, rel_st, is_ang, side_joints) in enumerate(specs):
+                    if r_ch:
+                        pref = _track_near_side(sub_tr, joints=side_joints)
+                        ch_order = [l_ch, r_ch] if pref == "l" else [r_ch, l_ch]
+                    else:
+                        ch_order = [l_ch]
+                    chosen_ch = None
+                    for cname in ch_order:
+                        if cname in chans and chans[cname][1] >= 0.45:
+                            chosen_ch = cname
+                            break
+                    if chosen_ch is None:
+                        continue
+                    sig, vfrac = chans[chosen_ch]
+                    min_st = float(rel_st) if is_ang else max(0.018, float(rel_st) * med_bh)
+                    trips, info = count_reps_phase_locked(
+                        sig,
+                        sub_times,
+                        start_pol=pol,
+                        min_stroke=min_st,
+                        edge_setup_ratio=edge_ratio,
+                        adapt_frac=0.48,
+                    )
+                    trips = filter_stationary_posture_reps(
+                        trips, sig, sub_times, sub_frames, start_pol=pol, ex_id=ex_id, ex_name=ex_name
+                    )
+                    if not trips:
+                        continue
+                    a0, a1 = trips[0][0], trips[-1][2]
+                    act_cxs = [sub_frames[k]["cx"] for k in range(a0, a1 + 1) if k in sub_frames]
+                    if len(act_cxs) >= 6 and float(np.std(act_cxs)) > 0.14:
+                        continue
+                    dur_set = float(sub_times[a1] - sub_times[a0])
+                    if len(trips) >= 3 and (dur_set / len(trips)) < 0.72:
+                        continue
+                    ext = triplets_to_extrema(trips, sig, start_pol=pol)
+                    grav_y = chosen_ch.endswith("_y")
+                    kin_reps = ca._extrema_to_kinematic_reps(
+                        ext,
+                        sig,
+                        sub_times,
+                        ex_id=ex_id,
+                        ex_name=ex_name,
+                        gravity_vertical_y=grav_y,
+                        clip_dur_sec=clip_dur,
+                    )
+                    if not kin_reps:
+                        continue
+                    if len(kin_reps) >= 3:
+                        dts = np.diff([float(r["turnSec"]) for r in kin_reps])
+                        reg = 1.0 / (1.0 + float(np.std(dts) / max(0.2, float(np.mean(dts)))))
+                        cnt_w = 1.0
+                    else:
+                        reg = 0.35
+                        cnt_w = 0.30
+                    snr = float(info.get("med_amp") or 0.0) / max(1e-6, min_st)
+                    prio = 1.0 - 0.20 * p_idx
+                    score = prio * cnt_w * vfrac * (0.5 + 0.5 * reg) * min(3.5, snr) * math.log1p(len(sub_frames))
+                    all_hits.append({
+                        "score": score,
+                        "reps": kin_reps,
+                        "method": f"pose_v3:{chosen_ch}",
+                        "track": tr,
+                        "cv_amp": float(info.get("cv_amp") or 0.25),
+                        "p_idx": p_idx,
+                    })
+                    if p_idx == 0 and len(kin_reps) >= 3 and reg >= 0.65 and snr >= 1.2 and not targets:
+                        break
             else:
                 for p_idx, (ch_name, pol, rel_st, is_ang) in enumerate(specs):
                     if ch_name not in chans:
@@ -1170,6 +1427,9 @@ def extract_pose_v3_reps(
                         min_stroke=min_st,
                         edge_setup_ratio=edge_ratio,
                         adapt_frac=0.48,
+                    )
+                    trips = filter_stationary_posture_reps(
+                        trips, sig, sub_times, sub_frames, start_pol=pol, ex_id=ex_id, ex_name=ex_name
                     )
                     if not trips:
                         continue

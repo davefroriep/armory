@@ -474,6 +474,106 @@ class TestClipAnalyticsCore(unittest.TestCase):
         self.assertTrue(rc.should_prefer_pose_v3("Fly Machine Cam", "chest-fly-machine", "Chest Fly Machine"))
         self.assertEqual(ca.map_station_for_clip("Smith Cam", "seated-cable-row", "Seated Cable Row"), "marcy_cable_stack")
 
+    def test_rep_counter_pose_v3_1_facing_invariance_posture_anchor_and_equip_edge(self) -> None:
+        import rep_counter as rc
+
+        # 1) Equipment Rep 1 floor-pull (>2.4x working stroke) survives when prune_huge_edge_spikes=False
+        fps_eq = 12.0
+        t_eq = np.arange(0, int(24.0 * fps_eq)) / fps_eq
+        y_eq = np.full_like(t_eq, 100.0)
+        for rep_i in range(10):
+            ts0 = 2.0 + rep_i * 1.8
+            amp = 25.0 if rep_i == 0 else 9.0
+            for idx, tv in enumerate(t_eq):
+                if ts0 <= tv < ts0 + 1.8:
+                    u = (tv - ts0) / 1.8
+                    y_eq[idx] = 100.0 - amp * np.sin(np.pi * u)
+        tr_pose, _ = rc.count_reps_phase_locked(y_eq, t_eq, start_pol="max", min_stroke=4.0, prune_huge_edge_spikes=True)
+        tr_equip, _ = rc.count_reps_phase_locked(y_eq, t_eq, start_pol="max", min_stroke=4.0, prune_huge_edge_spikes=False)
+        self.assertEqual(len(tr_pose), 9)
+        self.assertEqual(len(tr_equip), 10)
+
+        # 2) Seated Cable Row facing-invariance (facing LEFT or RIGHT produces identical 'min' pull polarity)
+        fps_p = 6.0
+        n_p = int(32.0 * fps_p)
+        t_p = np.arange(n_p) / fps_p
+        for facing in (-1.0, 1.0):
+            frames = {}
+            for fi, tv in enumerate(t_p):
+                kp = np.zeros((17, 2), dtype=np.float32)
+                cf = np.zeros(17, dtype=np.float32)
+                sh_x = 0.55
+                # Extended toward cable = sh_x + facing*0.18; pulled to ribs = sh_x + facing*0.04
+                if 4.0 <= tv < 24.0:
+                    u = ((tv - 4.0) % 2.0) / 2.0
+                    pull = 0.5 - 0.5 * np.cos(2.0 * np.pi * u)  # 0 at start/end, 1 at peak pull
+                    wr_x = sh_x + facing * (0.18 - 0.14 * pull)
+                    bh = 0.40
+                    wr_y = 0.65
+                elif 25.5 <= tv < 28.5:
+                    # Post-rack empty-handed sit-up (never reaches working pull depth + stands up taller)
+                    u = (tv - 25.5) / 3.0
+                    wr_x = sh_x + facing * (0.28 - 0.12 * np.sin(np.pi * u))
+                    bh = 0.40 + 0.08 * np.sin(np.pi * u)
+                    wr_y = 0.65
+                else:
+                    wr_x = sh_x + facing * 0.18
+                    bh = 0.40
+                    wr_y = 0.65
+                # Near-side left arm clean (conf 0.95), far-side right arm occluded (conf 0.15)
+                kp[5] = [sh_x, 0.55]; cf[5] = 0.95
+                kp[7] = [wr_x - facing * 0.05, 0.62]; cf[7] = 0.95
+                kp[9] = [wr_x, wr_y]; cf[9] = 0.95
+                kp[6] = [sh_x, 0.55]; cf[6] = 0.40
+                kp[8] = [sh_x, 0.62]; cf[8] = 0.15
+                kp[10] = [sh_x, 0.65]; cf[10] = 0.15
+                frames[fi] = {"cx": 0.55, "cy": 0.65, "bw": 0.20, "bh": bh, "kp": kp, "cf": cf}
+            tr = {"frames": frames}
+            self.assertEqual(rc._track_facing_sign(tr), facing)
+            self.assertEqual(rc._track_near_side(tr, joints=(7, 9)), "l")
+            chans = rc.build_track_channels(tr, n_p, fps_p)
+            sig, _ = chans["l_pull_wrist_x"]
+            trips, _ = rc.count_reps_phase_locked(sig, t_p, start_pol="min", min_stroke=0.025)
+            trips_f = rc.filter_stationary_posture_reps(
+                trips, sig, t_p, frames, start_pol="min", ex_id="seated-cable-row"
+            )
+            self.assertEqual(len(trips_f), 10, f"facing={facing} raw={len(trips)} filtered={len(trips_f)}")
+
+        # 3) Rear Delt Fly sitting-tall setup peak (d_bh > 0.09 & d_sy > 0.055) is pruned while real reps survive
+        frames_rd = {}
+        for fi, tv in enumerate(t_p):
+            kp = np.zeros((17, 2), dtype=np.float32)
+            cf = np.zeros(17, dtype=np.float32)
+            if 1.0 <= tv < 3.4:
+                # Sitting upright before bending over
+                u = (tv - 1.0) / 2.4
+                el_y = 0.72 - 0.12 * np.sin(np.pi * u)
+                sh_y = 0.50
+                cy = 0.60
+                bh = 0.58
+            elif 6.0 <= tv < 26.0:
+                u = ((tv - 6.0) % 2.0) / 2.0
+                el_y = 0.74 - 0.14 * (0.5 - 0.5 * np.cos(2.0 * np.pi * u))
+                sh_y = 0.58
+                cy = 0.68
+                bh = 0.45
+            else:
+                el_y = 0.74; sh_y = 0.58; cy = 0.68; bh = 0.45
+            kp[5] = [0.50, sh_y]; cf[5] = 0.90
+            kp[6] = [0.52, sh_y]; cf[6] = 0.95
+            kp[8] = [0.54, el_y]; cf[8] = 0.96
+            kp[7] = [0.48, 0.70]; cf[7] = 0.18
+            frames_rd[fi] = {"cx": 0.52, "cy": cy, "bw": 0.22, "bh": bh, "kp": kp, "cf": cf}
+        tr_rd = {"frames": frames_rd}
+        self.assertEqual(rc._track_near_side(tr_rd, joints=(7,)), "r")
+        chans_rd = rc.build_track_channels(tr_rd, n_p, fps_p)
+        sig_rd, _ = chans_rd["r_elbow_y"]
+        trips_rd, _ = rc.count_reps_phase_locked(sig_rd, t_p, start_pol="max", min_stroke=0.025)
+        trips_rd_f = rc.filter_stationary_posture_reps(
+            trips_rd, sig_rd, t_p, frames_rd, start_pol="max", ex_id="rear-delt-fly"
+        )
+        self.assertEqual(len(trips_rd_f), 10)
+
 
 if __name__ == "__main__":
     unittest.main()
